@@ -5,7 +5,7 @@ after the fast regex/known-entity pass, an LLM call extracts entities that
 regex misses — Chinese names, lowercase hosts, domains, projects, etc.
 
 Implementation: standalone OpenAI-compatible HTTP call that REUSES Hermes'
-provider machinery (hermes_cli.providers) to resolve base_url + api_key for
+custom provider registry to resolve the endpoint and credential for
 the configured model provider. No separate LLM credentials needed.
 """
 
@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 import urllib.request
 from typing import Optional
@@ -84,89 +83,31 @@ _DESCRIPTION_PROMPT = (
 )
 
 
-def _resolve_endpoint() -> tuple[str, str, str]:
-    """Resolve (base_url, api_key, model) for the configured provider via Hermes.
-
-    Uses hermes_cli.providers.get_provider() to read the provider's
-    base_url_env_var, then reads that env var (or .env) for the value.
-    Falls back to deepseek if resolution fails.
-    """
+def _resolve_endpoint() -> tuple[str, str, str, str]:
+    """Resolve the configured custom provider; fail closed instead of changing providers."""
     try:
-        from hermes_cli.config import load_config_readonly, cfg_get
-        from hermes_cli.providers import get_provider
+        from hermes_cli.config import get_env_value, load_config_readonly
+        from hermes_cli.config_providers import get_compatible_custom_providers
 
-        all_config = load_config_readonly()
-        model = cfg_get(all_config, "model", "default", default="") or ""
-        provider = cfg_get(all_config, "model", "provider", default="") or ""
-        if not model or not provider:
-            return "", "", ""
-
-        # Custom providers (config `custom_providers`, referenced as
-        # custom:<name>) are NOT registered in hermes_cli.providers —
-        # get_provider() returns None for them, which silently sent every
-        # extraction to the deepseek fallback (and 402 once that balance ran
-        # out). Resolve them directly from config instead.
-        if provider.startswith("custom:"):
+        cfg = load_config_readonly()
+        route = cfg.get("model", {})
+        provider = route.get("provider", "")
+        model = route.get("default", "")
+        if model and provider.startswith("custom:"):
             name = provider.split(":", 1)[1]
-            for cp in cfg_get(all_config, "custom_providers", default=[]) or []:
-                if not isinstance(cp, dict) or cp.get("name") != name:
+            for entry in get_compatible_custom_providers(cfg):
+                if entry.get("name") != name:
                     continue
-                cp_base = cp.get("base_url", "") or ""
-                key_env = cp.get("api_key_env", "") or ""
-                cp_key = ""
-                if key_env:
-                    cp_key = os.environ.get(key_env, "") or _read_env_file(key_env)
-                if cp_base and cp_key:
-                    return cp_base, cp_key, model
-                break  # provider found but incomplete → don't scan others
-            return _fallback_deepseek()
-
-        # Get provider def (base_url_env_var + api key env var)
-        pdef = get_provider(provider)
-        base_url_env = pdef.base_url_env_var if pdef else ""
-        api_key_envs = pdef.api_key_env_vars if pdef else ()
-
-        base_url = ""
-        if base_url_env:
-            base_url = os.environ.get(base_url_env, "")
-            if not base_url:
-                base_url = _read_env_file(base_url_env)
-        api_key = ""
-        for env_var in api_key_envs:
-            api_key = os.environ.get(env_var, "") or _read_env_file(env_var)
-            if api_key:
+                base_url = entry.get("base_url", "")
+                key_env = entry.get("key_env", "")
+                api_key = get_env_value(key_env) if key_env else None
+                mode = route.get("api_mode") or entry.get("api_mode")
+                if base_url and api_key and mode == "codex_responses":
+                    return base_url, api_key, model, mode
                 break
-
-        # opencode-go/zen are aggregators without a fixed base URL — fall back
-        # to deepseek for extraction in that case.
-        if provider in ("opencode-go", "opencode-zen") or not base_url or not api_key:
-            return _fallback_deepseek()
-
-        return base_url, api_key, model
     except Exception as e:
-        logger.debug("Seraph provider resolution failed: %s", e)
-        return _fallback_deepseek()
-
-
-def _fallback_deepseek() -> tuple[str, str, str]:
-    """Fallback: deepseek-chat via api.deepseek.com (env DEEPSEEK_API_KEY)."""
-    api_key = os.environ.get("DEEPSEEK_API_KEY", "") or _read_env_file("DEEPSEEK_API_KEY")
-    if not api_key:
-        return "", "", ""
-    return "https://api.deepseek.com/v1", api_key, "deepseek-chat"
-
-
-def _read_env_file(key: str) -> str:
-    try:
-        hermes_home = os.path.expanduser("~/.hermes")
-        with open(os.path.join(hermes_home, ".env")) as f:
-            for line in f:
-                line = line.strip()
-                if line.startswith(key + "="):
-                    return line.split("=", 1)[1].strip()
-    except Exception:
-        pass
-    return ""
+        logger.debug("Seraph provider resolution failed (%s)", type(e).__name__)
+    return "", "", "", ""
 
 
 def extract_entities_llm(text: str) -> list[tuple[str, str]]:
@@ -260,24 +201,19 @@ def generate_entity_description(entity: str, facts: list[str], relations: list[t
 
 
 def _chat(text: str, system_prompt: str) -> str:
-    """Send a chat completion to the configured Hermes model, return raw text."""
-    base_url, api_key, model = _resolve_endpoint()
-    if not base_url or not api_key or not model:
+    """Send a non-stored Responses request, returning only assistant output text."""
+    base_url, api_key, model, mode = _resolve_endpoint()
+    if not base_url or not api_key or not model or mode != "codex_responses":
         return ""
 
-    url = base_url.rstrip("/") + "/chat/completions"
+    url = base_url.rstrip("/") + "/responses"
     payload = {
         "model": model,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": f"Extract from: {text}"},
-        ],
-        "temperature": 0.1,
-        # mimo is a reasoning model: its reasoning tokens are drawn from this
-        # budget, so a 300 cap lets finish_reason=length return an EMPTY
-        # content and every extraction silently yields []. 1500 gives headroom
-        # (measured: 5/5 finish=stop vs 300 giving 'length').
-        "max_tokens": 1500,
+        "instructions": system_prompt,
+        "input": [{"role": "user", "content": f"Extract from: {text}"}],
+        "reasoning": {"effort": "low"},
+        "max_output_tokens": 1500,
+        "store": False,
     }
     req = urllib.request.Request(
         url,
@@ -291,9 +227,17 @@ def _chat(text: str, system_prompt: str) -> str:
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
             data = json.loads(resp.read().decode())
-        return data["choices"][0]["message"]["content"]
+        if data.get("status") != "completed":
+            return ""
+        return "".join(
+            part["text"]
+            for item in data.get("output", [])
+            if item.get("type") == "message" and item.get("role") == "assistant"
+            for part in item.get("content", [])
+            if part.get("type") == "output_text" and isinstance(part.get("text"), str)
+        )
     except Exception as e:
-        logger.debug("Seraph LLM call failed: %s", e)
+        logger.debug("Seraph LLM call failed (%s)", type(e).__name__)
         return ""
 
 
@@ -306,7 +250,7 @@ _NOISE_PROMPT = (
     "port/number, a file name that is not a durable resource, a package version string, "
     "or a vague category. IMPORTANT: shape alone is not decisive — '/PikPak' is a real "
     "storage mount (keep), '~/.ssh/silk' is a config detail (noise), '8080' alone is "
-    "noise, 'deepseek-v4-flash' is a model (keep). Trust the facts when they show real "
+    "noise, 'qwen-v4-flash' is a model (keep). Trust the facts when they show real "
     "usage. Return ONLY a JSON object mapping each exact entity name to "
     '{"keep": true} or {"noise": true, "reason": "..."}, e.g. '
     '{"host-a": {"keep": true}, "8080": {"noise": true, "reason": "raw port"}}. '
@@ -371,7 +315,7 @@ _CLASSIFY_PROMPT = (
     "resource, company, system, user, package, account, file. "
     "Judge by meaning, not by shape (a name that looks like a hostname may "
     "really be a service; an IP is usually a resource; a model name like "
-    "deepseek-v4-flash is a tool/model; a channel like qqbot is a service). "
+    "qwen-v4-flash is a tool/model; a channel like qqbot is a service). "
     "If the facts clearly show what it is, trust the facts. "
     "Return ONLY a JSON object mapping each exact entity name to a type, e.g. "
     '{"host-a": "server", "app.example.com": "domain"}. '
