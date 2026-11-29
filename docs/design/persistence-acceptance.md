@@ -1,0 +1,105 @@
+# 持久化核心第一阶段验收
+
+日期：2026-11-29。实现入口为 `seraph_platform/`，数据库 schema v1。本阶段是可离线调用的后端核心库，不启动服务，不修改既有 Python 插件入口或浏览器原型的数据源。
+
+## 验收目标
+
+### 数据持久化与身份
+
+- [x] 显式指定本地数据库；重新打开以及新 Python 进程均能读取已提交的完整来源正文。
+- [x] 新库默认权限 0600；SQLite 启用外键、WAL、FULL 同步和 busy timeout。
+- [x] 初始化 schema 在事务内完成，并发首次打开不会重复初始化；记录 schema 版本与定义摘要，拒绝未知版本、摘要不一致及缺失核心表；注入迁移语句不完整后，所有建表回滚。
+- [x] 拒绝既有 Hermes/其他数据库，不自动迁移；用模拟旧库检查拒绝前后文件字节不变。
+- [x] 实体、断言、来源使用稳定 UUID；强外部键/规范断言键由唯一索引约束。
+- [x] 同名但不同强键的实体不合并；相同强键类型不一致返回身份冲突。
+- [x] 历史修订追加保存，SQL 触发器阻止来源、实体、断言、接受历史与 outbox 的原地修改/删除。
+- [x] L2 当前候选与 L3 接受指针独立；接受/争议/撤回均有独立历史。新候选不覆盖已接受正文。
+
+### 事务与权限
+
+- [x] 每次请求重查 principal 及 scope 权限；撤销授权后幂等回放和 worker 提交同样被拒绝。
+- [x] 跨 scope 来源/实体引用拒绝；不以去重结果泄露其他 scope 对象。
+- [x] 同一 principal 的 operation_id 与输入摘要绑定；重复输入返回原结果，不同输入拒绝复用。
+- [x] expected_revision 做并发比较更新；竞争同一版本只有一个成功。
+- [x] 业务写入、操作结果和 outbox 同一事务提交；注入异常后全部回滚；当前修订指针另受延迟外键约束，指向不存在的历史版本时提交失败并回滚。
+- [x] 支持嵌套本地事务，使用 SAVEPOINT；外层失败回滚多个已执行的内部命令和任务。
+- [x] 实际子进程在未提交事务中退出后，数据库没有半写入记录且完整性检查通过。
+
+### 队列与恢复
+
+- [x] scope 内 dedupe_key 唯一，相同任务不重复创建，不同输入复用相同键会被拒绝。
+- [x] 任务保存输入版本、到期时间、次数、租约 owner、lease_until 和 fencing_token。
+- [x] 多连接同时领取同一任务，只有一个 worker 成功。
+- [x] 支持续租、指数退避、最大尝试次数、终止失败和取消；重试回执可安全回放。
+- [x] 进程退出后，未过期租约不被抢占；到期后可由其他 worker 领取，fencing_token 增长。
+- [x] 过期或旧 fencing token 不能续租、提交或重试；没有新 worker 接手时，过期 owner 仍不能提交；处理 effect 中途租约过期时也回滚该次业务和任务完成记录。
+- [x] 输入版本落后则任务 superseded，不执行提交 effect。
+- [x] L3 acceptance 单独作为任务版本引用，L2 新候选不错误作废仍有效的 L3 任务。
+- [x] 完成任务及其本地业务 effect 原子提交；effect 抛错则业务、operation、事件和完成状态一起回滚。
+- [x] outbox 转任务与 delivery 标记同事务提交；重复 dispatcher 不重复投递。
+
+## 本次验证结果
+
+执行：
+
+```sh
+python3 -m unittest discover -s tests -p 'test_platform_core.py' -v
+python3 -m unittest discover -s tests -p 'test_*.py' -q
+node --test --test-reporter=dot prototype/*.test.mjs
+git diff --check
+```
+
+最终验收结果：新增核心验收 47 项通过，Python 总计 67 项通过，浏览器原型模型 78 项通过，共 145 项。测试使用仓库 `artifacts/platform-core-tests/` 下的独立临时数据库，结束后自动清理。并发检查使用独立连接；崩溃检查实际启动子进程并异常退出，不仅是 mock 健康检查。
+
+## 使用方式
+
+无需安装新依赖，使用 Python 标准库。仅由可信本地调用者初始化一个新的独立数据库：
+
+```python
+from pathlib import Path
+from seraph_platform import PlatformStore, Session, JobQueue
+
+# 示例路径；真实运行由本地管理员明确选定，不能指向 Hermes 原库。
+path = Path('artifacts/local-platform.db')
+store = PlatformStore(path)
+try:
+    # bootstrap 仅允许空平台首次运行。后续复用既有 principal ID，不再 bootstrap。
+    owner = store.bootstrap('个人空间', '本地管理员')
+    session = Session(owner['principal_id'])
+    scope_id = store.create_scope(session, '共同记忆')
+    with store.transaction():
+        source = store.record_source(
+            session, scope_id, system='local-example', external_id='observation-1',
+            content='仅用于本地验证的观察。', operation_id='example-source-1')
+        assertion = store.create_assertion(
+            session, scope_id, body={'text': '仅用于本地验证的观察。'},
+            source_id=source['source_id'], source_revision=source['revision'],
+            operation_id='example-assertion-1')
+    queue = JobQueue(store)
+    jobs = queue.dispatch(session, scope_id, consumer='extract.v1',
+                          event_types=['source.recorded'])
+finally:
+    store.close()
+```
+
+此示例仅说明调用方式，不作为反复初始化脚本。bootstrap 返回的 principal ID 是本地身份标识，不是 API Token。
+
+## 调用约束
+
+- `Session` 是可信进程内身份，不是 HTTP/MCP 认证。不得直接把客户端传入的 principal_id 包装为 Session。
+- admin 在其 workspace 内有管理权限；普通身份使用 `read / write / accept / work` 显式授权。没有普通 Agent 默认 accept 权限。
+- `accept()` 仅为策略引擎/授权人工编辑提供原子接受原语，本阶段不计算证据分、不自动批准模型结论。
+- `create_entity()` 接收可信 namespace 适配器已规范化的强键；尚未实现名称消歧、领域规范化、自动合并或拆分。
+- `assertion_evidence` 当前仅绑定同 scope 的完整来源修订，不代表来源已被查实，也没有 strong 或可信度字段。
+- 来源正文首期保存在 SQLite 的不可变修订中，以保证归档与事务一致；后续再接外部内容寻址 blob。未实现附件存储。
+- 当前跨 scope 实体引用全部拒绝；公共身份目录与跨范围授权解析待后续实现。
+- 队列版本引用支持 source、entity、assertion、acceptance；策略、Skill 和模型版本可放在不可变 payload 中，但专用配置版本校验尚未接入。
+- `complete(..., effect=...)` 只接收可信应用层本地数据库回调，须使用同一个 store 和正常授权命令。模型输出、插件脚本和网络请求不能作为 effect 执行。重试完成提交必须提供相同的 result 输入摘要。
+- 队列为至少一次领取和幂等提交，不承诺外部网络操作 exactly-once。worker 应在数据库事务外计算、在完成事务中检查版本并应用本地结果。
+- 当前仅初始化 schema v1；未来 schema 更新须添加明确版本化迁移，不允许修改旧定义后直接覆盖已有数据库。
+
+## 未纳入本阶段
+
+真实模型与 Embedding、证据评级和阈值评估、自动晋升策略、L1 客户端文件投递、HTTP/MCP 认证与服务、常驻 worker 调度器、Trilium/Git 插件运行、画像/Skill/图谱布局后端持久化、旧库数据迁移、备份恢复工具及线上部署均未启用。
+
+现有 `store.py / api_server.py / retrieval.py / llm_extract.py / plugin.yaml` 未修改。第一阶段核心验证通过不等于真实 Agent 接入或生产迁移完成。

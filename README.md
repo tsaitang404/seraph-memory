@@ -152,3 +152,27 @@ python3 -m unittest discover -s tests -p 'test_regressions.py' -v
 - 数据库、凭据、运行配置及本地 `artifacts/` 盘点资料不属于发布源码，不随源码同步覆盖。
 
 完整离线检查：`python3 -m unittest discover -s tests -p 'test_*.py' -v`。
+
+## 独立平台原型
+
+三层共同记忆、统一纠错、Agent 共享范围与技能版本管理的本地交互原型见
+[设计与使用说明](docs/platform-prototype.md)。
+运行 `python3 -m http.server 8765 --bind 127.0.0.1 --directory prototype` 后打开本地页面。
+原型支持演示资料或本机脱敏快照，页面操作仅修改内存，不回写线上记忆或技能。
+只读导入现有资料：`python3 scripts/export_prototype.py`；生成的 `prototype/data/` 不纳入 Git。
+原型行为验证：`node --test prototype/model.test.mjs`。
+
+## 独立平台详细设计
+
+[详细设计与实施顺序](docs/design/seraph-platform-detail.md) 定义三层持久化、自动策略、唯一性、证据评分、Agent 工具、插件和迁移边界。
+[模型知识提案 Schema](docs/design/contracts/knowledge-proposal.schema.json) 为目标 v2 契约，尚未接入现有运行服务；当前原型仍使用 v1。
+
+## 本地持久化核心
+
+`seraph_platform/` 提供显式路径的 SQLite 核心库：稳定身份、不可变修订、独立 L3 接受版本、scope 授权、幂等事务、outbox 和带租约/fencing 的任务队列。无需新增依赖，不导入 Hermes provider，也不启动网络服务。
+
+[第一阶段验收与调用方式](docs/design/persistence-acceptance.md)。该核心拒绝自动迁移旧 Hermes 数据库；现有插件及线上调用入口保持不变。
+
+离线验收：`python3 -m unittest discover -s tests -p 'test_platform_core.py' -v`。
+
+[迁移可行性与放行条件](docs/design/migration-feasibility.md) 包含已有脱敏快照的隔离试导入结果；未执行线上迁移。

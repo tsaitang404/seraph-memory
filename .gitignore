@@ -5,3 +5,9 @@ __pycache__/
 dist/
 build/
 
+# Local redacted user-data snapshots; never publish them with prototype source.
+/prototype/data/
+
+
+# Local inventories, screenshots, logs and disposable test databases are not release sources.
+/artifacts/

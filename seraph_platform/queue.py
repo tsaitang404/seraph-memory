@@ -1,0 +1,220 @@
+"""Database-backed at-least-once jobs and transactional outbox dispatch.
+
+Effects passed to complete() are trusted, local database commands only. They run
+inside the completion transaction, never as HTTP callbacks or external I/O.
+"""
+from __future__ import annotations
+import json
+import math
+from .core import PlatformStore, digest, encode, fail, identifier, revision, text
+
+
+class JobQueue:
+    def __init__(self, store: PlatformStore):
+        self.store = store
+
+    def _versions(self, scope_id, versions):
+        if not isinstance(versions, list) or len(versions) > 100:
+            fail('INPUT_INVALID', 'Input versions must be a list of at most 100 references.')
+        seen = set()
+        current = True
+        for ref in versions:
+            if not isinstance(ref, dict) or set(ref) != {'type', 'id', 'revision'} or ref['type'] not in ('source', 'entity', 'assertion', 'acceptance'):
+                fail('INPUT_INVALID', 'Invalid version reference.')
+            text(ref['id'], 'input id')
+            revision(ref['revision'])
+            key = (ref['type'], ref['id'])
+            if key in seen:
+                fail('INPUT_INVALID', 'Duplicate input version reference.')
+            seen.add(key)
+            table = {'source': 'sources', 'entity': 'entities', 'assertion': 'assertions', 'acceptance': 'acceptances'}[ref['type']]
+            id_column, version_column = ('assertion_id', 'revision') if ref['type']=='acceptance' else ('id', 'current_revision')
+            row = self.store.db.execute(f'SELECT {version_column} FROM {table} WHERE {id_column}=? AND scope_id=?', (ref['id'], scope_id)).fetchone()
+            if not row:
+                fail('NOT_FOUND', 'Task input is unavailable in this scope.')
+            if row[0] != ref['revision']:
+                current = False
+        return current
+
+    def _enqueue(self, scope_id, *, kind, dedupe_key, payload, input_versions, max_attempts=3, run_after=None):
+        # Called only in an authorized transaction.
+        kind, dedupe_key = text(kind, 'kind'), text(dedupe_key, 'dedupe_key', 500)
+        if type(max_attempts) is not int or not 1 <= max_attempts <= 100:
+            fail('INPUT_INVALID', 'max_attempts must be 1–100.')
+        now = self.store.clock()
+        requested_run_after = run_after
+        run_after = now if run_after is None else run_after
+        if type(run_after) not in (int, float) or not math.isfinite(run_after):
+            fail('INPUT_INVALID', 'run_after must be a finite timestamp.')
+        payload_json, versions_json = encode(payload), encode(input_versions)
+        fingerprint = digest({'kind': kind, 'payload': payload, 'input_versions': input_versions,
+                              'max_attempts': max_attempts, 'run_after': requested_run_after})
+        old = self.store.db.execute('SELECT * FROM jobs WHERE scope_id=? AND dedupe_key=?', (scope_id, dedupe_key)).fetchone()
+        if old:
+            if old['input_digest'] != fingerprint:
+                fail('JOB_KEY_REUSED', 'Task dedupe key has different input; do not create a replacement blindly.')
+            return self._decode(old)
+        current = self._versions(scope_id, input_versions)
+        key = identifier()
+        self.store.db.execute('''INSERT INTO jobs
+            (id,scope_id,kind,dedupe_key,input_digest,payload_json,input_versions_json,state,max_attempts,run_after,created_at,updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)''',
+            (key, scope_id, kind, dedupe_key, fingerprint, payload_json, versions_json,
+             'queued' if current else 'superseded', max_attempts, run_after, now, now))
+        return self._decode(self.store.db.execute('SELECT * FROM jobs WHERE id=?', (key,)).fetchone())
+
+    def enqueue(self, session, scope_id, *, kind, dedupe_key, payload, input_versions=None, max_attempts=3, run_after=None):
+        with self.store.transaction():
+            self.store._authorize(session, scope_id, 'write')
+            return self._enqueue(scope_id, kind=kind, dedupe_key=dedupe_key, payload=payload,
+                                 input_versions=[] if input_versions is None else input_versions,
+                                 max_attempts=max_attempts, run_after=run_after)
+
+    @staticmethod
+    def _decode(row):
+        result = dict(row)
+        for key in ('payload', 'input_versions', 'result'):
+            raw = result.pop(key+'_json')
+            result[key] = json.loads(raw) if raw is not None else None
+        return result
+
+    def get(self, session, scope_id, job_id):
+        with self.store._lock:
+            self.store._authorize(session, scope_id, 'read')
+            return self._read(scope_id, job_id)
+
+    def _read(self, scope_id, job_id):
+        # Internal helper only after a caller checked read/work/write permission.
+        row = self.store.db.execute('SELECT * FROM jobs WHERE id=? AND scope_id=?', (job_id, scope_id)).fetchone()
+        if not row:
+            fail('NOT_FOUND', 'Task is unavailable.')
+        return self._decode(row)
+
+    def claim(self, session, scope_id, *, kinds=None, lease_seconds=60):
+        if type(lease_seconds) is not int or not 1 <= lease_seconds <= 3600:
+            fail('INPUT_INVALID', 'Lease must be 1–3600 seconds.')
+        if kinds is not None and (not isinstance(kinds, list) or not kinds or len(kinds)>100 or any(not isinstance(k,str) or not k.strip() for k in kinds)):
+            fail('INPUT_INVALID', 'kinds must be a nonempty list of task kinds.')
+        with self.store.transaction():
+            self.store._authorize(session, scope_id, 'work')
+            now = self.store.clock()
+            # Exhausted leases become failed, not immortal running tasks.
+            self.store.db.execute("UPDATE jobs SET state='failed',error_code='LEASE_EXHAUSTED',lease_until=NULL,updated_at=? WHERE scope_id=? AND state='running' AND lease_until<=? AND attempts>=max_attempts", (now, scope_id, now))
+            query = "SELECT * FROM jobs WHERE scope_id=? AND attempts<max_attempts AND ((state IN ('queued','retry_wait') AND run_after<=?) OR (state='running' AND lease_until<=?))"
+            params = [scope_id, now, now]
+            if kinds is not None:
+                query += ' AND kind IN ('+','.join('?' for _ in kinds)+')'
+                params += kinds
+            query += ' ORDER BY run_after,created_at,id'
+            for row in self.store.db.execute(query, params).fetchall():
+                if not self._versions(scope_id, json.loads(row['input_versions_json'])):
+                    self.store.db.execute("UPDATE jobs SET state='superseded',lease_until=NULL,updated_at=? WHERE id=?", (now, row['id']))
+                    continue
+                self.store.db.execute("UPDATE jobs SET state='running',attempts=attempts+1,fencing_token=fencing_token+1,lease_owner=?,lease_until=?,retry_digest=NULL,updated_at=? WHERE id=?", (session.principal_id, now+lease_seconds, now, row['id']))
+                return self._decode(self.store.db.execute('SELECT * FROM jobs WHERE id=?', (row['id'],)).fetchone())
+            return None
+
+    def _owned(self, session, scope_id, job_id, fencing_token):
+        revision(fencing_token)
+        self.store._authorize(session, scope_id, 'work')
+        row = self.store.db.execute('SELECT * FROM jobs WHERE id=? AND scope_id=?', (job_id, scope_id)).fetchone()
+        if not row:
+            fail('NOT_FOUND', 'Task is unavailable.')
+        if row['lease_owner'] != session.principal_id or row['fencing_token'] != fencing_token:
+            fail('STALE_LEASE', 'Worker no longer owns this task generation.')
+        return row
+
+    def _running(self, row):
+        if row['state'] != 'running' or row['lease_until'] <= self.store.clock():
+            fail('STALE_LEASE', 'Task lease has expired or task is not running.')
+
+    def heartbeat(self, session, scope_id, job_id, fencing_token, *, lease_seconds=60):
+        if type(lease_seconds) is not int or not 1 <= lease_seconds <= 3600:
+            fail('INPUT_INVALID', 'Lease must be 1–3600 seconds.')
+        with self.store.transaction():
+            row = self._owned(session, scope_id, job_id, fencing_token)
+            self._running(row)
+            now = self.store.clock()
+            self.store.db.execute('UPDATE jobs SET lease_until=?,updated_at=? WHERE id=?', (now+lease_seconds, now, job_id))
+            return self._read(scope_id, job_id)
+
+    def complete(self, session, scope_id, job_id, fencing_token, *, result=None, effect=None):
+        """Commit result and optional local effect atomically, after lease/version checks.
+
+        Effect must call authorized commands using this same store. A thrown
+        exception rolls back knowledge, operations, outbox and job completion.
+        Input result acts as the stable completion fingerprint for retry recovery.
+        """
+        fingerprint = digest(result)
+        with self.store.transaction():
+            row = self._owned(session, scope_id, job_id, fencing_token)
+            if row['state'] == 'succeeded':
+                if row['completion_digest'] != fingerprint:
+                    fail('COMPLETION_REUSED', 'Completion retry has different input.')
+                return self._decode(row)
+            self._running(row)
+            now = self.store.clock()
+            if not self._versions(scope_id, json.loads(row['input_versions_json'])):
+                self.store.db.execute("UPDATE jobs SET state='superseded',lease_until=NULL,updated_at=? WHERE id=?", (now, job_id))
+                return self._read(scope_id, job_id)
+            outcome = effect() if effect is not None else result
+            encoded = encode(outcome)
+            # A callback may not consume its own lease or mutate its generation.
+            fresh = self._owned(session, scope_id, job_id, fencing_token)
+            self._running(fresh)
+            self.store.db.execute("UPDATE jobs SET state='succeeded',result_json=?,completion_digest=?,lease_until=NULL,updated_at=? WHERE id=?", (encoded, fingerprint, now, job_id))
+            return self._read(scope_id, job_id)
+
+    def retry(self, session, scope_id, job_id, fencing_token, *, error_code, retryable=True, base_delay=5):
+        error_code = text(error_code, 'error_code', 80)
+        if not all(c.isupper() or c.isdigit() or c=='_' for c in error_code):
+            fail('INPUT_INVALID', 'Persist a safe error code, not response bodies or credentials.')
+        if type(retryable) is not bool or type(base_delay) is not int or not 1 <= base_delay <= 3600:
+            fail('INPUT_INVALID', 'Invalid retry policy.')
+        with self.store.transaction():
+            row = self._owned(session, scope_id, job_id, fencing_token)
+            retry_digest=digest({'error_code':error_code,'retryable':retryable,'base_delay':base_delay})
+            if row['state'] in ('retry_wait','failed') and row['retry_digest'] is not None:
+                if row['retry_digest']!=retry_digest:
+                    fail('RETRY_REUSED','Retry receipt has different input.')
+                return self._decode(row)
+            self._running(row)
+            now = self.store.clock()
+            state = 'retry_wait' if retryable and row['attempts'] < row['max_attempts'] else 'failed'
+            delay = min(3600, base_delay * 2 ** min(row['attempts']-1, 12))
+            self.store.db.execute('UPDATE jobs SET state=?,run_after=?,lease_until=NULL,error_code=?,retry_digest=?,updated_at=? WHERE id=?', (state, now+delay, error_code, retry_digest, now, job_id))
+            return self._read(scope_id, job_id)
+
+    def cancel(self, session, scope_id, job_id):
+        with self.store.transaction():
+            self.store._authorize(session, scope_id, 'write')
+            row = self._read(scope_id, job_id)
+            if row['state'] in ('succeeded', 'failed', 'superseded', 'cancelled'):
+                return row
+            self.store.db.execute("UPDATE jobs SET state='cancelled',fencing_token=fencing_token+1,lease_until=NULL,updated_at=? WHERE id=?", (self.store.clock(), job_id))
+            return self._read(scope_id, job_id)
+
+    def dispatch(self, session, scope_id, *, consumer, event_types, limit=100):
+        """Durably turn outbox events into jobs; no external delivery in a DB transaction.
+
+        Consumer includes handler version, e.g. extraction.v1. Each event has one
+        durable delivery per consumer; concurrent dispatchers cannot duplicate it.
+        """
+        consumer = text(consumer, 'consumer')
+        if not isinstance(event_types, list) or not event_types or len(event_types)>100 or any(not isinstance(t,str) or not t for t in event_types):
+            fail('INPUT_INVALID', 'Provide explicit subscribed event types.')
+        if type(limit) is not int or not 1 <= limit <= 1000:
+            fail('INPUT_INVALID', 'Dispatch limit must be 1–1000.')
+        with self.store.transaction():
+            self.store._authorize(session, scope_id, 'work')
+            query = '''SELECT o.* FROM outbox o WHERE o.scope_id=? AND o.event_type IN ('''+','.join('?' for _ in event_types)+''') AND NOT EXISTS
+                (SELECT 1 FROM outbox_deliveries d WHERE d.event_id=o.event_id AND d.consumer=?) ORDER BY o.sequence LIMIT ?'''
+            rows = self.store.db.execute(query, [scope_id]+event_types+[consumer,limit]).fetchall()
+            results = []
+            for row in rows:
+                versions = [{'type':row['aggregate_type'],'id':row['aggregate_id'],'revision':row['aggregate_revision']}]
+                job = self._enqueue(scope_id, kind=consumer, dedupe_key=encode([row['event_id'],consumer]),
+                                    payload={'event_id':row['event_id'],'event_type':row['event_type']}, input_versions=versions)
+                self.store.db.execute('INSERT INTO outbox_deliveries VALUES (?,?,?)', (row['event_id'], consumer, job['id']))
+                results.append(job)
+            return results
