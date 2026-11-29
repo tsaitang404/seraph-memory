@@ -1,5 +1,5 @@
 """Host-owned Trilium observations; callers cannot supply alleged remote content."""
-from .core import fail, text, revision, digest
+from .core import fail, text, revision, digest, PlatformError
 from .client import ClientError
 from .trilium_connections import TriliumConnections
 from .trilium_mapping import TriliumMapping
@@ -137,3 +137,73 @@ class TriliumTools:
             return self.push_queue.delivery.reconcile(session, scope_id, attempt_id=attempt_id)
         except ClientError as exc:
             fail(exc.code, 'Trilium reconciliation failed; no remote write was sent.')
+
+
+    def bind_observed(self,session,scope_id,*,instance_id,entity_id,note_id,
+                      configuration_revision,reason,operation_id):
+        """Bind an existing managed note only after real host observation."""
+        from .privacy import credential_like
+        from .trilium_html import decode
+        instance_id=text(instance_id,'instance_id');entity_id=text(entity_id,'entity_id')
+        note_id=text(note_id,'note_id');revision(configuration_revision)
+        reason=text(reason,'reason',1500)
+        if credential_like(reason):fail('CREDENTIAL_CONTENT','Do not store credentials in reasons.')
+        if not isinstance(operation_id,str) or operation_id!=operation_id.strip():
+            fail('INPUT_INVALID','Use a stable operation ID.')
+        operation_id=text(operation_id,'operation_id')
+        payload=dict(instance_id=instance_id,entity_id=entity_id,note_id=note_id,
+                     configuration_revision=configuration_revision,reason=reason)
+        def inputs():
+            self.store._admin(session);self.store._authorize(session,scope_id,'write')
+            self.adoption._existing(session,scope_id,instance_id,entity_id,note_id)
+            if self.store.db.execute('SELECT 1 FROM trilium_adoptions a WHERE scope_id=? AND instance_id=? AND '
+                    '(entity_id=? OR note_id=?) AND NOT EXISTS '
+                    '(SELECT 1 FROM trilium_adoption_cancellations c WHERE c.adoption_id=a.id)',
+                    (scope_id,instance_id,entity_id,note_id)).fetchone():
+                fail('TRILIUM_ADOPTION_EXISTS','Recover the existing adoption instead of bypassing it.')
+            config=self.connections.get(session,scope_id,instance_id=instance_id)
+            if config['revision']!=configuration_revision or not config['values']['enabled']:
+                fail('TRILIUM_CONNECTION_INACTIVE','Use the current enabled connection.')
+            snapshot=self.mapping.snapshot(session,scope_id,entity_id)
+            note_entities={note_id:entity_id}
+            for row in self.store.db.execute('SELECT id FROM trilium_sync_maps WHERE scope_id=? AND instance_id=?',
+                                            (scope_id,instance_id)).fetchall():
+                try:bound=self.mapping._get(session,scope_id,row['id'])
+                except PlatformError as exc:
+                    if exc.code=='TRILIUM_MAPPING_STALE':continue
+                    raise
+                note_entities[bound['note_id']]=bound['entity_id']
+            return config,snapshot,note_entities
+        with self.store.transaction():
+            self.store._admin(session);self.store._authorize(session,scope_id,'write')
+            previous=self.adoption._receipt(session,scope_id,operation_id,'trilium.bind_observed',payload)
+            if previous is not None:return previous
+            config,snapshot,note_entities=inputs()
+        if not self._read_enabled:fail('TRILIUM_HOST_READ_DISABLED','Host observations are disabled.')
+        values=config['values']
+        client=TriliumConnector(values['endpoint'],instance_id,values['credential_ref'],self._resolver,timeout=values['timeout'])
+        try:
+            observed=client.observe(note_id)
+            if len(observed.content.encode())>500000:
+                fail('TRILIUM_OBSERVATION_TOO_LARGE','Retain complete evidence; no truncation is permitted.')
+            parsed=decode(observed.content,note_entities=note_entities)
+        except ClientError as exc:fail(exc.code,'Existing managed note needs review; no remote write was sent.')
+        if digest(parsed.document)!=digest(snapshot['document']):
+            fail('TRILIUM_BASELINE_MISMATCH','Existing note and native knowledge must agree before binding.')
+        def action():
+            if digest(inputs())!=digest((config,snapshot,note_entities)):
+                fail('REVISION_CONFLICT','Binding inputs changed during observation.')
+            bound=self.mapping.bind(session,scope_id,instance_id=instance_id,entity_id=entity_id,note_id=note_id,
+                note_document=parsed.document,manual_html=parsed.manual_html,remote_revision=observed.blob_id,
+                operation_id='trilium-observed-bind:'+digest(operation_id))
+            source=self.store.record_source(session,scope_id,system='trilium.observation/1',
+                external_id=digest([instance_id,note_id,observed.blob_id]),external_revision=observed.blob_id,
+                content=observed.content,operation_id='trilium-bind-source:'+digest(operation_id))
+            plan=self.mapping.prepare_html(session,scope_id,mapping_id=bound['mapping_id'],expected_revision=1,
+                raw_content=observed.content,remote_revision=observed.blob_id,
+                operation_id='trilium-bind-observation:'+digest(operation_id))
+            self.store.db.execute('INSERT INTO trilium_sync_sources VALUES (?,?,?,?)',
+                                 (source['source_id'],scope_id,bound['mapping_id'],plan['plan_id']))
+            return {**bound,'source_id':source['source_id'],'remote_revision':observed.blob_id,
+                    'observed_content_hash':parsed.content_hash,'reason':reason,'remote_write_sent':False}
+        return self.store._command(session,scope_id,'admin',operation_id,'trilium.bind_observed',payload,action)
