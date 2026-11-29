@@ -50,6 +50,9 @@ GET /v1/queue/status，使用既有 SERAPH_API_TOKEN；GET /health 也有旧契�
 这只代表采集时状态，不是当前线上队列已排空。138 条历史保留在原始
 SQLite 快照，当前离线领域导入器不将它们重调度为新平台任务；该边界须
 继续保留在对账与旧接口迁移计划中。最终停写前重新核实运行队列及提交水位。
+源码新增 queue-audit 与 plan/import 同事务门禁：有 pending/processing/failed
+就拒绝领域导入，不能忽略待办、重置预算或把状态手改为 done。此门禁尚不在
+0.3.0-7 包中；最终需使用含门禁的已验证修订，见 legacy-queue-drain.md。
 
 Trilium 接线进展：本地 ToolService 已暴露配置、映射读取、知识快照及
 受认证的实际观察入口；观察须显式 --enable-trilium-read 和独立私有

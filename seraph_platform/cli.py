@@ -25,6 +25,8 @@ def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--version',action='version',version=f'%(prog)s {__version__}')
     subs=parser.add_subparsers(dest='command',required=True)
+    queue_audit=subs.add_parser('queue-audit',help='Read-only old HTTP queue counts; not proof of live drain or task resumption')
+    queue_audit.add_argument('--legacy-db',required=True,type=Path)
     init=subs.add_parser('init',help='Explicitly initialize a NEW local target')
     init.add_argument('--database',required=True,type=Path)
     init.add_argument('--workspace',required=True);init.add_argument('--owner',required=True);init.add_argument('--scope',required=True)
@@ -72,7 +74,10 @@ def main(argv=None):
     diff.add_argument('--output',type=Path,required=True);diff.add_argument('--verify-existing',action='store_true')
     args=parser.parse_args(argv)
     try:
-        if args.command=='init':
+        if args.command=='queue-audit':
+            from .legacy_queue_audit import read_queue_audit
+            output=read_queue_audit(args.legacy_db)
+        elif args.command=='init':
             if args.database.exists():raise PlatformError('TARGET_EXISTS','Reuse existing local identities; initialization requires a new path.')
             store=PlatformStore(args.database)
             try:

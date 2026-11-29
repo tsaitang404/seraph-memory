@@ -42,6 +42,8 @@ def read_legacy_sqlite(path, notes=None):
         tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if not {'facts','entities'} <= tables:
             fail('IMPORT_FORMAT','Source is not a supported legacy memory database.')
+        from .legacy_queue_audit import inspect_connection,require_drained
+        require_drained(inspect_connection(db,tables))
         result={}
         for source,target in [('facts','facts'),('entities','entities'),('entity_relations','relations'),
                               ('fact_entities','fact_entities'),('note_map','note_map')]:
@@ -61,6 +63,9 @@ class OfflineImporter:
     def _rows(self, data):
         if not isinstance(data,dict) or not {'facts','entities'} <= set(data):
             fail('IMPORT_FORMAT','Use a raw legacy export with facts and entities, not a prototype snapshot.')
+        if 'pending_extractions' in data:
+            from .legacy_queue_audit import summarize_rows,require_drained
+            require_drained(summarize_rows(data['pending_extractions']))
         groups=[('entity','entities','entity_id'),('fact','facts','fact_id'),
                 ('relation','relations','relation_id'),('fact_entity','fact_entities',None),
                 ('note_map','note_map',None),('note','notes','noteId')]
