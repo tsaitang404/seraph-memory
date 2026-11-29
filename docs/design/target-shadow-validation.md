@@ -61,3 +61,7 @@
 脚本已对本地解包模块验证，并验证旧目录不被覆盖、摘要不符时不创建
 数据。未在目标执行。具体动作与摘要见私有 installation-review.json；
 其中 execution_authorized=false。此记录不是安装许可。
+
+传输步骤已由 prepare_package_transfer.py 本地生成可条件回放的指令，
+详见 package-transfer-plan.md。真实目标文件尚未写入；通道接受尺寸只
+通过无副作用探针验证。私有 package-transfer.json 仍为未授权清单。
