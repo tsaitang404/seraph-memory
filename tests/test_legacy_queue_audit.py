@@ -2,6 +2,7 @@
 from contextlib import closing
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -33,7 +34,13 @@ class QueueAuditTests(unittest.TestCase):
             db.execute('UPDATE pending_extractions SET status=?,retries=?',(status,retries))
 
     def cli(self,*args):
-        return subprocess.run([sys.executable,'-m','seraph_platform',*args],cwd=ROOT,capture_output=True,text=True,timeout=30)
+        site=os.environ.get('SERAPH_PLATFORM_TEST_SITE',str(ROOT))
+        runner=('import sys;from pathlib import Path;site=Path(sys.argv.pop(1)).resolve();'
+                'sys.path.insert(0,str(site));import seraph_platform;'
+                'assert Path(seraph_platform.__file__).resolve().is_relative_to(site);'
+                'from seraph_platform.cli import main;raise SystemExit(main())')
+        return subprocess.run([sys.executable,'-I','-c',runner,site,*args],cwd=self.temp.name,
+                              capture_output=True,text=True,timeout=30)
 
     def test_drained_queue_is_read_only_and_does_not_change_domain_export_identity(self):
         before=hashlib.sha256(self.source.read_bytes()).hexdigest()

@@ -62,7 +62,7 @@ old=json.load(sys.stdin);s=PlatformStore(sys.argv[2]);before=snapshot(s)
 assert all(before[table]==state for table,state in old['tables'].items()),'Existing table data changed during upgrade'
 meta=dict(s.db.execute('SELECT key,value FROM platform_meta'))
 assert all(meta[key]==value for key,value in old['meta'].items() if key!='schema_version')
-assert int(s.SCHEMA_VERSION)>int(old['schema'])
+assert int(s.SCHEMA_VERSION)>=int(old['schema'])
 assert not s.db.execute('PRAGMA foreign_key_check').fetchall()
 owner=Session(old['owner']);agent=Session(old['agent']);scope=old['scope']
 assert s.get_accepted(agent,scope,old['assertion'])['assertion_id']==old['assertion']
@@ -111,10 +111,20 @@ print(json.dumps({'from_schema':old['schema'],'to_schema':new_schema,'preserved_
  'entity_type_history_and_identity_verified':type_history_verified}))
 '''
 DOWNGRADE='''
-try:PlatformStore(sys.argv[2])
-except PlatformError as exc:assert exc.code=='SCHEMA_VERSION'
-else:raise AssertionError('Old code unexpectedly opened the newer schema')
-assert origins();print(json.dumps({'unsafe_downgrade_refused':True}))
+target=int(json.load(sys.stdin)['schema'])
+if int(PlatformStore.SCHEMA_VERSION)<target:
+    try:PlatformStore(sys.argv[2])
+    except PlatformError as exc:assert exc.code=='SCHEMA_VERSION'
+    else:raise AssertionError('Old code unexpectedly opened the newer schema')
+    result={'unsafe_downgrade_refused':True,'same_schema_compatibility_checked':False}
+else:
+    assert int(PlatformStore.SCHEMA_VERSION)==target
+    s=PlatformStore(sys.argv[2])
+    assert s.db.execute('PRAGMA integrity_check').fetchone()[0]=='ok'
+    assert not s.db.execute('PRAGMA foreign_key_check').fetchall()
+    s.close()
+    result={'schema_downgrade_attempted':False,'same_schema_compatibility_checked':True}
+assert origins();print(json.dumps(result))
 '''
 
 
@@ -140,6 +150,8 @@ def main():
     for package in packages:
         assert package.is_relative_to(OUT/'packages') and re.fullmatch(r'seraph-memory-\d+\.\d+\.\d+-\d+-any.pkg.tar.zst',package.name)
     assert packages[0]!=packages[1]
+    def release_key(path):return tuple(map(int,re.fullmatch(r'seraph-memory-(\d+)\.(\d+)\.(\d+)-(\d+)-any.pkg.tar.zst',path.name).groups()))
+    assert release_key(packages[1])>release_key(packages[0]),'New release must be strictly newer'
     report_path=OUT/(packages[1].name.removesuffix('-any.pkg.tar.zst')+'.upgrade-from-'+packages[0].name.removeprefix('seraph-memory-').removesuffix('-any.pkg.tar.zst')+'.verification.json')
     if report_path.exists():raise SystemExit('Upgrade report already exists; preserve the original evidence.')
     hashes=[hashlib.sha256(package.read_bytes()).hexdigest() for package in packages]
@@ -161,8 +173,8 @@ def main():
         with sqlite3.connect(old_db.as_uri()+'?mode=ro',uri=True) as source,sqlite3.connect(new_db) as target:source.backup(target)
         report=run(sites[1],UPGRADE,new_db,state)
         new_hash=hashlib.sha256(new_db.read_bytes()).hexdigest()
-        report.update(run(sites[0],DOWNGRADE,new_db))
-        assert hashlib.sha256(new_db.read_bytes()).hexdigest()==new_hash,'Rejected downgrade changed the database'
+        report.update(run(sites[0],DOWNGRADE,new_db,{'schema':report['to_schema']}))
+        assert hashlib.sha256(new_db.read_bytes()).hexdigest()==new_hash,'Compatibility/downgrade inspection changed the database'
         assert hashlib.sha256(old_db.read_bytes()).hexdigest()==old_hash,'Original database changed'
         assert hashes==[hashlib.sha256(package.read_bytes()).hexdigest() for package in packages]
         report.update(old_package=packages[0].name,new_package=packages[1].name,old_package_sha256=hashes[0],new_package_sha256=hashes[1],
