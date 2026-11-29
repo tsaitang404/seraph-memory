@@ -20,7 +20,10 @@ spec.loader.exec_module(llm_extract)
 
 class FakeResponse:
     def __init__(self, payload):
-        self.payload = json.dumps(payload).encode()
+        if isinstance(payload, bytes):
+            self.payload = payload
+        else:
+            self.payload = json.dumps(payload).encode()
 
     def __enter__(self):
         return self
@@ -33,6 +36,11 @@ class FakeResponse:
 
 
 class CodexResponsesRouteTests(unittest.TestCase):
+    def setUp(self):
+        llm_extract._resolve_endpoint = Mock(
+            return_value=("https://codex.example/v1/", "offline-key", "gpt-6-luna", "codex_responses")
+        )
+
     def test_chat_posts_codex_responses_payload_and_extracts_assistant_text(self):
         llm_extract._resolve_endpoint = Mock(
             return_value=("https://codex.example/v1/", "offline-key", "gpt-6-luna", "codex_responses")
@@ -60,7 +68,7 @@ class CodexResponsesRouteTests(unittest.TestCase):
         self.assertEqual(request.get_header("Authorization"), "Bearer offline-key")
         payload = json.loads(request.data)
         self.assertEqual(set(payload), {
-            "model", "instructions", "input", "reasoning", "max_output_tokens", "store"
+            "model", "instructions", "input", "reasoning", "max_output_tokens", "store", "stream"
         })
         self.assertEqual(payload, {
             "model": "gpt-6-luna",
@@ -69,7 +77,26 @@ class CodexResponsesRouteTests(unittest.TestCase):
             "reasoning": {"effort": "low"},
             "max_output_tokens": 1500,
             "store": False,
+            "stream": True,
         })
+
+    def test_streaming_responses_sse_collects_text_and_requires_completed_event(self):
+        events = [
+            {"type": "response.created", "response": {"status": "in_progress"}},
+            {"type": "response.output_text.delta", "delta": '{"node-a": {"keep": '},
+            {"type": "response.output_text.delta", "delta": "true}}"},
+            {"type": "response.output_text.done", "text": '{"node-a": {"keep": true}}'},
+            {"type": "response.completed", "response": {"status": "completed"}},
+        ]
+        body = "".join(f"data: {json.dumps(event)}\n\n" for event in events).encode()
+        with patch.object(llm_extract.urllib.request, "urlopen", return_value=FakeResponse(body)):
+            self.assertEqual(llm_extract._chat("fact", "rules"), '{"node-a": {"keep": true}}')
+
+        incomplete = "".join(
+            f"data: {json.dumps(event)}\n\n" for event in events[:-1]
+        ).encode()
+        with patch.object(llm_extract.urllib.request, "urlopen", return_value=FakeResponse(incomplete)):
+            self.assertEqual(llm_extract._chat("fact", "rules"), "")
 
     def test_non_completed_response_is_ignored(self):
         llm_extract._resolve_endpoint = Mock(

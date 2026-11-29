@@ -139,3 +139,16 @@ git checkout upstream/main -- plugins/memory/holographic/  # 手动合并
 ```bash
 python3 -m unittest discover -s tests -p 'test_regressions.py' -v
 ```
+
+## 代码与部署来源
+
+本仓库是 Seraph 代码的统一来源。线上临时修复应回收到这里，经测试和提交后同步，
+避免只凭部署目录的提交号判断文件已经一致。
+
+- `llm_extract.py` 支持 Codex Responses 的完整 JSON 与 SSE 输出；不完整的流式结果不作为最终答案。
+- `scripts/hermes-memory-sync.py` 纳入现有 Trilium 同步脚本，保留人工维护实体正文的保护。
+  soul 当前运行路径仍为 `/home/joy/.hermes/scripts/hermes-memory-sync.py`，该文件是部署副本；
+  后续修改以仓库文件为准，并核对部署副本的 SHA-256。
+- 数据库、凭据、运行配置及本地 `artifacts/` 盘点资料不属于发布源码，不随源码同步覆盖。
+
+完整离线检查：`python3 -m unittest discover -s tests -p 'test_*.py' -v`。

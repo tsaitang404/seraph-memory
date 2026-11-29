@@ -200,8 +200,47 @@ def generate_entity_description(entity: str, facts: list[str], relations: list[t
     return desc[:800]
 
 
+def _extract_response_text(data: dict) -> str:
+    """Extract assistant text from a completed JSON response or Responses SSE body."""
+    if data.get("status") == "completed":
+        return "".join(
+            part["text"]
+            for item in data.get("output", [])
+            if item.get("type") == "message" and item.get("role") == "assistant"
+            for part in item.get("content", [])
+            if part.get("type") == "output_text" and isinstance(part.get("text"), str)
+        )
+
+    text_parts: list[str] = []
+    completed = False
+    for line in data.get("_sse_lines", []):
+        if not line.startswith("data:"):
+            continue
+        event_data = line[5:].strip()
+        if event_data == "[DONE]":
+            break
+        try:
+            event = json.loads(event_data)
+        except (TypeError, ValueError):
+            continue
+        event_type = event.get("type")
+        if event_type == "response.output_text.delta":
+            delta = event.get("delta")
+            if isinstance(delta, str):
+                text_parts.append(delta)
+        elif event_type == "response.output_text.done":
+            final_text = event.get("text")
+            if isinstance(final_text, str):
+                text_parts = [final_text]
+        elif event_type == "response.completed":
+            completed = True
+        elif event_type in {"response.failed", "response.incomplete"}:
+            return ""
+    return "".join(text_parts) if completed else ""
+
+
 def _chat(text: str, system_prompt: str) -> str:
-    """Send a non-stored Responses request, returning only assistant output text."""
+    """Send a non-stored streaming Responses request, returning assistant output text."""
     base_url, api_key, model, mode = _resolve_endpoint()
     if not base_url or not api_key or not model or mode != "codex_responses":
         return ""
@@ -214,6 +253,7 @@ def _chat(text: str, system_prompt: str) -> str:
         "reasoning": {"effort": "low"},
         "max_output_tokens": 1500,
         "store": False,
+        "stream": True,
     }
     req = urllib.request.Request(
         url,
@@ -226,16 +266,12 @@ def _chat(text: str, system_prompt: str) -> str:
     )
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
-            data = json.loads(resp.read().decode())
-        if data.get("status") != "completed":
-            return ""
-        return "".join(
-            part["text"]
-            for item in data.get("output", [])
-            if item.get("type") == "message" and item.get("role") == "assistant"
-            for part in item.get("content", [])
-            if part.get("type") == "output_text" and isinstance(part.get("text"), str)
-        )
+            body = resp.read().decode()
+        try:
+            response = json.loads(body)
+        except json.JSONDecodeError:
+            response = {"_sse_lines": body.splitlines()}
+        return _extract_response_text(response)
     except Exception as e:
         logger.debug("Seraph LLM call failed (%s)", type(e).__name__)
         return ""
