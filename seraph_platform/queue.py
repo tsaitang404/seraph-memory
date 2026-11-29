@@ -19,7 +19,7 @@ class JobQueue:
         seen = set()
         current = True
         for ref in versions:
-            if not isinstance(ref, dict) or set(ref) != {'type', 'id', 'revision'} or ref['type'] not in ('source', 'entity', 'assertion', 'acceptance'):
+            if not isinstance(ref, dict) or set(ref) != {'type', 'id', 'revision'} or ref['type'] not in ('source', 'entity', 'assertion', 'acceptance', 'review', 'model_configuration', 'cache', 'source_attestation', 'identity_attestation', 'promotion_policy'):
                 fail('INPUT_INVALID', 'Invalid version reference.')
             text(ref['id'], 'input id')
             revision(ref['revision'])
@@ -27,8 +27,12 @@ class JobQueue:
             if key in seen:
                 fail('INPUT_INVALID', 'Duplicate input version reference.')
             seen.add(key)
-            table = {'source': 'sources', 'entity': 'entities', 'assertion': 'assertions', 'acceptance': 'acceptances'}[ref['type']]
-            id_column, version_column = ('assertion_id', 'revision') if ref['type']=='acceptance' else ('id', 'current_revision')
+            table = {'source': 'sources', 'entity': 'entities', 'assertion': 'assertions', 'acceptance': 'acceptances', 'review': 'review_heads', 'model_configuration': 'model_configuration_heads', 'cache': 'memory_caches','source_attestation':'source_attestation_heads','identity_attestation':'identity_attestation_heads','promotion_policy':'promotion_policy_heads'}[ref['type']]
+            id_column, version_column = ('assertion_id', 'revision') if ref['type'] in ('acceptance','review') else ('id', 'current_revision')
+            if ref['type']=='source_attestation': id_column,version_column='source_id','revision'
+            if ref['type']=='identity_attestation': id_column,version_column='entity_id','revision'
+            if ref['type']=='promotion_policy': id_column,version_column='scope_id','revision'
+            if ref['type']=='model_configuration': id_column,version_column='scope_id','revision'
             row = self.store.db.execute(f'SELECT {version_column} FROM {table} WHERE {id_column}=? AND scope_id=?', (ref['id'], scope_id)).fetchone()
             if not row:
                 fail('NOT_FOUND', 'Task input is unavailable in this scope.')

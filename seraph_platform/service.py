@@ -1,0 +1,534 @@
+"""Authenticated local tool service. Production TLS remains separate; MCP shares this authority.
+
+Credentials contain only SHA-256 digests of high-entropy bearer tokens. The
+calling identity and credential scope ceiling are server-controlled.
+"""
+from dataclasses import dataclass
+import hashlib
+import hmac
+from http.server import HTTPServer, BaseHTTPRequestHandler
+import inspect
+import json
+import math
+import re
+from .core import Session, PlatformError, fail, encode
+from .retrieval import Retrieval
+from .legacy_access import LegacyAccess
+from .legacy_fact_tools import LegacyFactTools
+from .review import KnowledgeReview
+from .verification import Verification
+from .automation import AutomationPolicy
+from .models import ModelConfiguration, ModelTransport, configuration_schema
+from .vectors import VectorIndex
+from .extraction import Extraction
+from .worker import PipelineWorker, load_secret_map
+from .skills import SkillRegistry
+from .cache import MemoryCache
+from .trust import EvidenceTrust
+from .promotion import Promotion
+
+
+@dataclass(frozen=True)
+class Credential:
+    digest: str
+    principal_id: str
+    scope_ids: frozenset
+    expires_at: float
+
+    def __post_init__(self):
+        if not re.fullmatch('[0-9a-f]{64}', self.digest) or not isinstance(self.principal_id, str):
+            raise ValueError('Invalid credential metadata')
+        if not isinstance(self.scope_ids, frozenset) or not self.scope_ids or not all(isinstance(s,str) and s for s in self.scope_ids):
+            raise ValueError('Explicit credential scope ceiling is required')
+        if type(self.expires_at) not in (float, int) or not math.isfinite(self.expires_at):
+            raise ValueError('Finite credential expiry is required')
+
+
+class ToolService:
+    def __init__(self, store, credentials, *, model_transport=None,legacy_http_bindings=None,
+                 trilium_resolver=None,trilium_read_enabled=False,trilium_write_enabled=False):
+        self.store = store
+        self.credentials = tuple(credentials)
+        if len({c.digest for c in self.credentials}) != len(self.credentials):
+            raise ValueError('Duplicate credential digest')
+        from .legacy_http import LegacyHTTP
+        self.legacy_http=LegacyHTTP(store,self.credentials,legacy_http_bindings) if legacy_http_bindings is not None else None
+        from .maintenance import ScopeMaintenance
+        self.maintenance = ScopeMaintenance(store)
+        self.retrieval = Retrieval(store)
+        from .conflicts import KnowledgeConflicts
+        self.conflicts = KnowledgeConflicts(store)
+        from .migration_quarantine import MigrationQuarantine
+        self.quarantine=MigrationQuarantine(store)
+        from .sessions import SessionSnapshots
+        self.sessions = SessionSnapshots(store)
+        self.legacy = LegacyAccess(store)
+        self.legacy_facts = LegacyFactTools(store)
+        from .legacy_entity_tools import LegacyEntityTools
+        self.legacy_entities = LegacyEntityTools(store)
+        self.review = KnowledgeReview(store)
+        self.verification = Verification(store)
+        self.automation = AutomationPolicy(store)
+        self.models = ModelConfiguration(store)
+        self.vectors = VectorIndex(store,transport=model_transport)
+        self.extraction = Extraction(store,transport=model_transport)
+        self.pipeline = PipelineWorker(store,transport=model_transport)
+        self.skills = SkillRegistry(store)
+        self.caches = MemoryCache(store,transport=model_transport)
+        self.trust = EvidenceTrust(store)
+        self.promotion = Promotion(store)
+        from .trilium_connections import TriliumConnections
+        from .trilium_mapping import TriliumMapping
+        self.trilium_connections = TriliumConnections(store)
+        self.trilium_mapping = TriliumMapping(store)
+        from .trilium_tools import TriliumTools
+        self.trilium_tools = TriliumTools(store,resolver=trilium_resolver,read_enabled=trilium_read_enabled,write_enabled=trilium_write_enabled)
+        self.tools = {
+            'trilium_adoption_cancel': (self.trilium_tools.adoption.cancel, 'Administrator-only cancellation of an unattempted first-adoption intent using its reviewed content digest. Retains all evidence and permits a fresh plan; any remote attempt or confirmation blocks cancellation. No remote request.'),
+            'trilium_adoption_stage': (self.trilium_tools.adoption.stage, 'Administrator-only first adoption plan for one existing unambiguous imported note/entity. Actually observes the note, retains complete rich text and stages a managed template around it without a remote write. Pending identities and existing mappings/templates are rejected; reuse the staged intent.'),
+            'trilium_adoption_get': (self.trilium_tools.adoption.get, 'Read exact original and proposed rich text, pinned knowledge/configuration versions and any confirmed mapping for a staged first adoption. Does not authorize sending.'),
+            'trilium_adoption_send': (self.trilium_tools.adoption.send, 'Explicit administrator CAS delivery of a staged first adoption; host write and read gates required. Persists attempt before network, freshly observes before binding, preserves manual rich text. Unresolved attempts are observed rather than blindly resent. Existing confirmation is historical proof, not a fresh read.'),
+            'trilium_adoption_confirm': (self.trilium_tools.adoption.confirm, 'Administrator-only fresh read to recover a first adoption after interruption. Creates the initial local mapping only if exact proposed content is present and knowledge/identity/configuration still match. Never sends a remote write; expected/conflict results leave mapping absent.'),
+            'trilium_push_stage': (self.trilium_tools.intents.stage, 'Administrator-only stage of an existing conflict-free platform-to-note plan. Preserves complete manual HTML and pins mapping/configuration/knowledge versions. No remote write; reuse the existing intent ID.'),
+            'trilium_push_get': (self.trilium_tools.intents.get, 'Read a scoped immutable write intent including exact expected and target HTML for review. Does not prove delivery.'),
+            'trilium_push_enqueue': (self.trilium_tools.push_queue.enqueue, 'Administrator-only enqueue of one reviewed existing write intent under current writable connection. Deduplicates intent, preserves trusted producer receipt. No immediate remote request.'),
+            'trilium_push_run_one': (self.trilium_tools.push_run_one, 'Explicitly process one trusted push job for the submitting administrator. Host write gate defaults off; connection must also be enabled read_write. Performs remote compare-and-set and fresh confirmation, with durable attempts and fenced task lease. No automatic retry of unresolved writes.'),
+            'trilium_push_confirm': (self.trilium_tools.push_confirm, 'Administrator-only fresh remote observation to confirm a previously staged target and advance its local baseline. Host read gate required. Sends no remote write; caller cannot supply alleged observation.'),
+            'trilium_push_reconcile': (self.trilium_tools.push_reconcile, 'Administrator-only read-only remote diagnosis of an existing unresolved attempt. Host read gate required. Persists observed expected/target/conflict state without resending or inventing success.'),
+            'trilium_pull_apply': (self.trilium_tools.apply_pull, 'Administrator-only application of a reviewed conflict-free note correction to native L3. Re-reads exact remote content and blob before committing, checks configuration/mapping/knowledge revisions, and preserves source history. Requires host read enablement; never sends remote writes. Stable operation_id replays committed receipt without another remote read. Not automatic approval of pending migration identities.'),
+            'trilium_note_observe': (self.trilium_tools.observe, 'Administrator-only observation through the host credential resolver and current configured connector. Requires an explicit host read gate as well as an enabled connection; caller cannot submit alleged remote HTML or credentials. Persists a version-bound sync plan only, no remote write or L3 edit. Existing managed-template mapping required.'),
+            'trilium_connection_get': (self.trilium_connections.get, 'Read existing versioned Trilium configuration and credential reference only; does not resolve credentials or contact a server.'),
+            'trilium_connection_configure': (self.trilium_connections.configure, 'Administrator-only CAS configuration for an existing imported Trilium instance. Supply secret:// credential reference, never a token. Defaults disabled and read_only. Configuration alone does not enable host network access, observe notes or authorize remote writes.'),
+            'trilium_mapping_get': (self.trilium_mapping.get, 'Read an existing local note mapping and baseline. Pending-review identities remain blocked; this is not a fresh remote observation.'),
+            'trilium_entity_snapshot': (self.trilium_mapping.snapshot, 'Read a scoped native L3 entity document and revision watermark for synchronization. Does not bind a note, accept knowledge or contact Trilium.'),
+            'scope_maintenance_get': (self.maintenance.get, 'Read the current persistent maintenance revision and scoped write barrier. Reads remain available; a prior configure receipt is not proof of the current state.'),
+            'scope_maintenance_configure': (self.maintenance.configure, 'Administrator-only persistent freeze/resume with expected_revision and stable operation_id. Rejects unresolved remote attempts; fences running local job generations without resetting retry budgets. Does not stop Agent files, old Hermes or remote users. Fresh status read required after a receipt.'),
+            'session_stage': (self.sessions.stage, 'Stage one bounded session part with declared whole-document hash and size. Parts do not become L1 evidence before finalization.'),
+            'session_finalize': (self.sessions.finalize, 'Verify all parts and atomically publish L1 sources. Incomplete, changed or credential-like documents cannot finalize.'),
+            'session_get': (self.sessions.get, 'Read your own staged or completed snapshot manifest within the authorized scope.'),
+            'session_part': (self.sessions.part, 'Read one original part of your own snapshot, including ordinal and hash, for lossless reconstruction.'),
+            'source_attestation_get': (self.trust.source_get, 'Read source verification and declared origin metadata. Distinct source UUIDs do not prove independence.'),
+            'source_attest': (self.trust.source_attest, 'Privileged revision-bound verification of source origin and derivation parents. Requires accept permission and traceable non-secret origin references.'),
+            'entity_identity_get': (self.trust.identity_get, 'Read available stable entity identity keys and current identity verification status.'),
+            'entity_identity_attest': (self.trust.identity_attest, 'Privileged identity attestation against an existing external key; never resolves identity from name alone.'),
+            'promotion_policy_get': (self.promotion.policy_get, 'Read versioned automatic L3 promotion thresholds.'),
+            'promotion_policy_configure': (self.promotion.policy_configure, 'Administrator-only promotion policy update. Manual holds are preserved; lower source-count requirements are explicit policy changes.'),
+            'promotion_check': (self.promotion.check, 'Explain readiness for L3 using current reviewed evidence, source families, identity attestations and confidence. Read-only, not an approval.'),
+            'promotion_run_one': (self.promotion.run_one, 'Process one bounded source/identity/policy promotion task. Requires read, accept and work; source retractions can dispute prior automatic acceptance.'),
+            'memory_cache_list': (self.caches.list, 'List authorized logical L1 cache identities with pagination; no host files are scanned.'),
+            'memory_cache_get': (self.caches.get, 'Read full cache content or historical revision, character capacity and provenance. Model summaries remain unverified working context.'),
+            'memory_cache_create': (self.caches.create, 'Create one logical L1 cache; archive its source and queue configured capacity compression. Existing names cannot be overwritten.'),
+            'memory_cache_write': (self.caches.write, 'Version-checked cache edit retaining original archives. Does not modify an Agent host file.'),
+            'memory_cache_configure': (self.caches.configure, 'Set character capacity, threshold and extractive/abstractive compression mode with expected revision.'),
+            'memory_cache_restore': (self.caches.restore, 'Restore historical cache content as a new revision; never delete history or overwrite a concurrent edit.'),
+            'memory_cache_compress_enqueue': (self.caches.enqueue_compression, 'Queue a source/model/Skill-pinned compression job. Force requests manual compression below the automatic threshold.'),
+            'memory_cache_compress_run_one': (self.caches.run_one, 'Process one compression under a fenced lease; source and cache revision changes supersede the result.'),
+            'skill_list': (self.skills.list, 'List authorized processing Skills and draft/published revision metadata with pagination; does not publish or execute them.'),
+            'skill_get': (self.skills.get, 'Read a published processing Skill, exact immutable revision or draft. Built-in templates are explicit revision zero.'),
+            'skill_save_draft': (self.skills.save_draft, 'Save a versioned draft with expected revision. A draft never changes the published prompt or grants model permissions.'),
+            'skill_publish': (self.skills.publish, 'Administrator-only immutable Skill release with a unique major.minor.patch version. Existing tasks remain pinned to their old release.'),
+            'pipeline_dispatch': (self.pipeline.dispatch, 'Durably archive explicit memory.l1/1 source versions and queue extraction/embedding from outbox events. Requires read, write and work; no provider calls.'),
+            'pipeline_run_once': (self.pipeline.step, 'Run one bounded dispatch/extraction/embedding cycle. Default model transport is disabled; never treats pending proposals as accepted knowledge.'),
+            'extraction_enqueue': (self.extraction.enqueue, 'Queue source-version and model-version bound L1 to L2 extraction. Entity IDs must already exist in this scope; no name-based creation or promotion.'),
+            'extraction_get': (self.extraction.get, 'Read extraction state, ingested claim IDs, evidence review items and failures. Success does not mean all proposals were approved.'),
+            'extraction_run_one': (self.extraction.run_one, 'Process at most one extraction job using the host-enabled model adapter. Requires read, write and work; no accept or L3 side effects.'),
+            'vector_build': (self.vectors.build, 'Build a revision and model-generation bound embedding. Network execution is disabled unless the host explicitly supplies a model transport; saving configuration alone does not enable it.'),
+            'memory_semantic_search': (self.vectors.search, 'Cosine retrieval with the same scope, evidence, validity and review guards as lexical search. Reports unindexed coverage; does not claim complete recall.'),
+            'model_configuration_get': (self.models.get, 'Read per-scope language and embedding metadata, credential references and embedding generation. No credential values are returned.'),
+            'model_configuration_configure': (self.models.configure, 'Administrator-only versioned model metadata update. Supply credential references, never API keys. Saving metadata does not execute a network call.'),
+            'automation_policy_get': (self.automation.get, 'Read persisted per-scope verification thresholds and policy revision. Defaults are explicit revision zero.'),
+            'automation_policy_configure': (self.automation.configure, 'Administrator-only complete policy update with expected revision, reason and retry-safe operation ID.'),
+            'automation_evaluate': (self.automation.evaluate, 'Page through current knowledge and apply the configured low-confidence verification gate. Never raises confidence or promotes to L3.'),
+            'verification_claim': (self.verification.claim, 'Claim a verification lease. Adjudication stage additionally requires accept permission. None means no eligible task.'),
+            'verification_get': (self.verification.get, 'Read verification task state and evidence report. A succeeded proposal is not an approved assessment.'),
+            'verification_heartbeat': (self.verification.heartbeat, 'Extend an owned live lease using its fencing token; expired generations cannot report.'),
+            'verification_retry': (self.verification.retry, 'Retry an owned task with a safe uppercase error code; never submit provider bodies or credentials.'),
+            'verification_report': (self.verification.report, 'Submit a version-bound evidence report. Ordinary workers create adjudication proposals; apply_assessment requires accept permission and does not promote L3.'),
+            'knowledge_feedback': (self.review.feedback, 'Submit revision-bound wrong, uncertain or helpful feedback. Negative feedback pauses recall and queues verification; helpful feedback does not raise confidence.'),
+            'knowledge_assess': (self.review.assess, 'Privileged evidence-backed confidence assessment with expected review revision. Requires accept grant; does not promote L3 or authorize model self-rating.'),
+            'knowledge_review_get': (self.review.get, 'Read confidence and review status for the current knowledge revision; unknown confidence is null.'),
+            'knowledge_conflicts': (self.conflicts.find, 'Read explicit opposite-polarity candidates for the same structured claim in eligible L2 or accepted L3. Exact identities, predicate, typed target, qualifiers and episode must match. Candidates are not verified contradictions; text-only or semantic conflicts are not examined, and zero results do not prove consistency. No confidence changes, feedback, promotion or model calls. Use limit and inspect truncated.'),
+            'migration_quarantine_list': (self.quarantine.list, 'Inspect retained migration items held for later review. No automatic identity binding, entity creation, promotion, extraction or Trilium writeback. Raw sources remain available for inspection; listing never releases a hold.'),
+            'migration_quarantine_get': (self.quarantine.get, 'Read one held item with its current source revision, decision head, exact ledger digest and compact single-item report/pending decision template. This avoids resending an entire migration inventory. Inspect source evidence and explicitly review the decision before resolving; the template is never approval.'),
+            'migration_quarantine_resolve': (self.quarantine.resolve, 'Administrator-only explicit review of one held migration item. Supply the complete selected-item evidence report and decision document, expected hold operation/digest, reviewed source revision and current decision head. All other decisions must remain pending. Invalid references can only be retained as historical/retracted evidence. Independent entity creation requires allow_create=true. Resolution is atomic and audited; does not verify dependent knowledge, promote L3, start processing or reuse old sync intents.'),
+            'legacy_resolve': (self.legacy.resolve, 'Resolve an exact old ID within its original instance and authorized scope. May return multiple fact chunks. Identity lookup is not retrieval approval; do not infer trust or merge by name.'),
+            'legacy_entity_get': (self.legacy_entities.get, 'Read one imported integer entity ID and its current entity_revision. Fixed instance and scope identity mapping only, never resolve by name. Identity metadata is not retrieval approval.'),
+            'legacy_entity_retype': (self.legacy_entities.retype, 'Correct a previously read integer entity type. Supply its entity_revision as expected_revision, reason and stable operation_id. Preserves identity, history and relation endpoints. Accepted knowledge requires accept permission; no implicit merge or promotion. Read again after writing.'),
+            'legacy_fact_read': (self.legacy_facts.read, 'Read imported integer fact IDs with search/list/probe/related/reason and contradict availability diagnostics. Contradict returns empty results with analysis_performed=false only when archived HRR values are absent; present values explicitly fail until a validated implementation exists. It never proves consistency. Related follows eligible explicit native relations one hop; not old HRR similarity. All current fact chunks must pass native eligibility. Exact unambiguous entity names only. category/tags/trust_score are historical metadata; min_trust filters that historical score and never sets native confidence. Lexical projection, not old hybrid ranking. No legacy writes or maintenance actions.'),
+            'legacy_fact_feedback': (self.legacy_facts.feedback, 'Record helpful/unhelpful feedback on an imported integer fact ID. Supply the complete native_revisions map returned by legacy_fact_read as expected_revisions and a stable operation_id. Atomically reject any changed part. Helpful never raises confidence; unhelpful requests verification. Does not change historical trust metadata.'),
+            'legacy_fact_update': (self.legacy_facts.update, 'Correct content or change tags/category of one previously read integer fact. Requires complete expected_revisions, expected_fact_revision and stable operation_id. Keeps integer identity and immutable history, supersedes old source and dependent relations, never edits shared assertion bodies. Content corrections reset historical trust metadata to null and remain L2 candidates. No trust_delta or implicit merge; fresh read required.'),
+            'legacy_fact_remove': (self.legacy_facts.remove, 'Withdraw one previously read integer fact and its original source. Requires all expected_revisions, stable operation_id and reason. Preserves history and IDs; shared independent evidence remains valid. Re-added unsupported content requires review; this is not physical deletion.'),
+            'legacy_fact_add': (self.legacy_facts.add, 'Add a candidate legacy fact with a persistent integer ID in one existing imported instance. Stable operation_id is required. Deduplicates exact current legacy content, keeps full source and chunks atomically, and does not promote or invent trust. New facts have trust_score=null; min_trust filters historical import scores only. Does not create entities by name.'),
+            'note_targets': (self.legacy.note_targets, 'Resolve Trilium note identity within an imported instance, applying explicit migration dispositions. No note write or automatic binding.'),
+            'memory_search': (self.retrieval.search, 'Search authorized current L2 or accepted L3 knowledge with source revisions. Lexical baseline; disputed, retracted, expired and stale-source records are excluded.'),
+            'source_record': (self._record_source, 'Archive source evidence. operation_id is required for retry safety; expected_revision protects edits.'),
+            'source_get': (store.get_source, 'Read an explicitly identified source revision in an authorized scope.'),
+            'entity_create': (store.create_entity, 'Register an entity with a verified namespace and external key. A name alone is not identity evidence.'),
+            'entity_get': (store.get_entity, 'Read an entity and its revision without changing identity.'),
+            'entity_revise': (store.revise_entity, 'Revise entity content with expected_revision and a reason; identity is preserved.'),
+            'entity_retype': (store.retype_entity, 'Change an existing entity type using expected_revision and a reason. Preserves identity, keys, links and historical types; accepted knowledge requires accept permission. No automatic merge or promotion.'),
+            'assertion_create': (store.create_assertion, 'Create candidate L2 knowledge from archived evidence. Does not accept or promote to L3.'),
+            'assertion_get': (store.get_assertion, 'Read a current or explicit assertion revision with source evidence. Historical reads are for audit.'),
+            'assertion_revise': (store.revise_assertion, 'Correct a candidate assertion with evidence, expected_revision and a reason. L3 acceptance is separate.'),
+            'assertion_accept': (store.accept, 'Privileged acceptance or dispute/retraction. Requires accept grant and expected assertion/acceptance revisions. Model confidence is not authorization.'),
+            'accepted_get': (store.get_accepted, 'Read the independent L3 accepted revision for audit; invalid automatic provenance pauses this read. Use memory_search layer L3 for current valid recall.'),
+        }
+
+    def _record_source(self, session, scope_id, *, system, external_id, content, operation_id,
+                       expected_revision=0, external_revision=None, observed_at=None):
+        with self.store.transaction():
+            self.store._authorize(session,scope_id,'write')
+            if not isinstance(system,str) or not isinstance(external_id,str): fail('INPUT_INVALID','Source identity must be text.')
+            managed=self.store.db.execute('SELECT 1 FROM sources s JOIN memory_caches c ON c.source_id=s.id WHERE s.scope_id=? AND s.system=? AND s.external_id=?',(scope_id,system.strip(),external_id.strip())).fetchone()
+            snapshot=self.store.db.execute('SELECT 1 FROM sources s JOIN session_snapshot_parts p ON p.source_id=s.id WHERE s.scope_id=? AND s.system=? AND s.external_id=?',(scope_id,system.strip(),external_id.strip())).fetchone()
+            trilium=self.store.db.execute('SELECT 1 FROM sources s JOIN trilium_sync_sources p ON p.source_id=s.id WHERE s.scope_id=? AND s.system=? AND s.external_id=?',(scope_id,system.strip(),external_id.strip())).fetchone()
+            legacy=self.store.db.execute('SELECT 1 FROM sources s JOIN legacy_tool_facts f ON f.source_id=s.id AND f.scope_id=s.scope_id WHERE s.scope_id=? AND s.system=? AND s.external_id=?',(scope_id,system.strip(),external_id.strip())).fetchone()
+            edited=self.store.db.execute('SELECT 1 FROM sources s JOIN legacy_fact_edits e ON e.source_id=s.id AND e.scope_id=s.scope_id WHERE s.scope_id=? AND s.system=? AND s.external_id=?',(scope_id,system.strip(),external_id.strip())).fetchone()
+            ingress=self.store.db.execute('SELECT 1 FROM sources s JOIN legacy_http_revisions r ON r.source_id=s.id AND r.scope_id=s.scope_id WHERE s.scope_id=? AND s.system=? AND s.external_id=?',(scope_id,system.strip(),external_id.strip())).fetchone()
+            if managed or snapshot or trilium or legacy or edited or ingress or system.strip()=='memory.archive/1': fail('CACHE_MANAGED','Use managed operations; archived evidence cannot be overwritten through generic source tools.')
+            return self.store.record_source(session,scope_id,system=system,external_id=external_id,content=content,operation_id=operation_id,
+                expected_revision=expected_revision,external_revision=external_revision,observed_at=observed_at)
+
+    def authenticate(self, authorization):
+        if not isinstance(authorization, str) or not authorization.startswith('Bearer '):
+            fail('UNAUTHENTICATED', 'Authentication required.')
+        token = authorization[7:]
+        if not 32 <= len(token) <= 512 or not token.isascii() or any(c.isspace() for c in token):
+            fail('UNAUTHENTICATED', 'Authentication required.')
+        hashed = hashlib.sha256(token.encode()).hexdigest()
+        matched = None
+        for credential in self.credentials:
+            if hmac.compare_digest(credential.digest, hashed): matched = credential
+        if matched is None or matched.expires_at <= self.store.clock():
+            fail('UNAUTHENTICATED', 'Authentication required.')
+        with self.store._lock: self.store._principal(Session(matched.principal_id))
+        return matched
+
+    def descriptors(self):
+        result = []
+        for name, (method, description) in self.tools.items():
+            properties, required = {}, []
+            for key, param in inspect.signature(method).parameters.items():
+                if key == 'session': continue
+                if key == 'entities' and name == 'legacy_fact_read':
+                    properties[key] = {'type':['array','null'],'items':{'type':'string','minLength':1,'maxLength':500},'minItems':1,'maxItems':20}
+                elif key == 'entity_ids':
+                    properties[key] = {'type':['array','null'],'items':{'type':'string'},'maxItems':80,'uniqueItems':True}
+                elif key in {'apply_assessment','retryable','published','auto_compress','force','frozen','allow_create','enabled'}:
+                    properties[key] = {'type':'boolean'}
+                elif key in {'lease_seconds','fencing_token'}:
+                    properties[key] = {'type':'integer','minimum':1}
+                    if key == 'lease_seconds': properties[key]['maximum'] = 3600
+                elif key == 'timeout' and name == 'trilium_connection_configure':
+                    properties[key] = {'type':'number','minimum':1,'maximum':300}
+                elif key == 'mode' and name == 'trilium_connection_configure':
+                    properties[key] = {'type':'string','enum':['read_only','read_write']}
+                elif key == 'capacity_chars':
+                    properties[key] = {'type':'integer','minimum':64,'maximum':100000}
+                elif key == 'compress_at':
+                    properties[key] = {'type':'number','minimum':.1,'maximum':1}
+                elif key in {'confidence','min_confidence','min_trust'}:
+                    properties[key] = {'type':['number','null'] if param.default is None else 'number','minimum':0,'maximum':1}
+                elif key in {'evidence','parents'}:
+                    properties[key] = {'type':'array','items':{'type':'object','properties':{'source_id':{'type':'string'},'source_revision':{'type':'integer','minimum':1}},'required':['source_id','source_revision'],'additionalProperties':False},'minItems':0 if key=='parents' else 1,'maxItems':16 if key=='parents' else 100}
+                    if key=='parents': properties[key]['type']=['array','null']
+                elif key == 'values' and name == 'promotion_policy_configure':
+                    properties[key] = {'type':'object','properties':{'enabled':{'type':'boolean'},'min_confidence':{'type':'number','minimum':0,'maximum':1},'min_independent_sources':{'type':'integer','minimum':1,'maximum':10},'require_structured':{'type':'boolean'}},'required':['enabled','min_confidence','min_independent_sources','require_structured'],'additionalProperties':False}
+                elif key == 'values' and name == 'model_configuration_configure':
+                    properties[key] = configuration_schema()
+                elif key == 'values':
+                    properties[key] = {'type':'object','properties':{'auto_verify':{'type':'boolean'},'verify_below':{'type':'number','minimum':0,'maximum':1}},'required':['auto_verify','verify_below'],'additionalProperties':False}
+                elif key == 'expected_revisions' and name in ('legacy_fact_feedback','legacy_fact_remove','legacy_fact_update'):
+                    properties[key] = {'type':'object','minProperties':1,'maxProperties':1000,
+                        'propertyNames':{'pattern':'^[0-9a-f-]{36}$'},'additionalProperties':{'type':'integer','minimum':1}}
+                elif (key == 'fact_id' and name in ('legacy_fact_feedback','legacy_fact_remove','legacy_fact_update')
+                      or key == 'entity_id' and name in ('legacy_entity_get','legacy_entity_retype')):
+                    properties[key] = {'type':'integer','minimum':0,'maximum':9223372036854775807}
+                elif key in {'body'}:
+                    properties[key] = {'type':'object', 'description':'Core assertion body; evidence and identities must be verified independently.'}
+                elif key in {'report','document'} and name=='migration_quarantine_resolve':
+                    properties[key] = {'type':'object','description':'Complete evidence-bound migration review document; core validates exact fields and hashes.'}
+                elif key in {'configuration_revision','reviewed_source_revision','expected_fact_revision','source_revision','expected_revision','entity_revision','assertion_revision','expected_assertion_revision','expected_acceptance_revision','expected_review_revision','expected_model_revision','model_revision','skill_revision','cache_revision','target_revision','entity_revision','expected_attestation_revision'}:
+                    properties[key] = {'type':['integer','null'] if param.default is None else 'integer', 'minimum':0 if key in ('expected_acceptance_revision','expected_review_revision','expected_attestation_revision') or param.default == 0 else 1}
+                elif key == 'limit':
+                    properties[key] = {'type':'integer','minimum':1,'maximum':100}
+                elif key in {'total_bytes','part_count','ordinal'}:
+                    properties[key] = {'type':'integer','minimum':0 if key=='ordinal' else 1,
+                                       'maximum':8388608 if key=='total_bytes' else 256 if key=='part_count' else 255}
+                else:
+                    properties[key] = {'type':['string','null'] if param.default is None else 'string'}
+                if key == 'expected_revision' and name in ('automation_policy_configure','model_configuration_configure','skill_save_draft','promotion_policy_configure','trilium_connection_configure'): properties[key]['minimum'] = 0
+                if key == 'skill_revision': properties[key]['minimum'] = 0
+                if key == 'operation_id':
+                    properties[key]['description'] = 'Stable request identity. Reuse exactly for retries; never reuse for different input.'
+                if key == 'scope_id':
+                    properties[key]['description'] = 'Existing authorized scope; server credential ceiling and live grants both apply.'
+                if key == 'evidence' and name == 'verification_report': properties[key]['maxItems'] = 98
+                if key == 'compression_mode': properties[key]['enum'] = ['extractive','abstractive']
+                if key == 'purpose': properties[key]['enum'] = ['extract','compress']
+                if key == 'stage': properties[key]['enum'] = ['verify','adjudicate']
+                if key == 'layer': properties[key]['enum'] = ['L2','L3']
+                if key == 'action' and name == 'legacy_fact_read': properties[key]['enum']=['search','list','probe','related','reason','contradict']
+                if key == 'action' and name == 'legacy_fact_feedback': properties[key]['enum']=['helpful','unhelpful']
+                if param.default is inspect.Parameter.empty: required.append(key)
+            result.append({'name': name, 'description': description,
+                'inputSchema': {'type':'object', 'properties':properties, 'required':required, 'additionalProperties':False}})
+        return result
+
+    def call(self, credential, name, arguments):
+        if self.legacy_http is not None and credential.digest in self.legacy_http.bindings:
+            fail('FORBIDDEN','A legacy HTTP credential is limited to its transport envelope.')
+        if not isinstance(name, str) or name not in self.tools or not isinstance(arguments, dict):
+            fail('INPUT_INVALID', 'Unknown tool or invalid arguments.')
+        method = self.tools[name][0]
+        signature = inspect.signature(method)
+        if 'session' in arguments or 'principal_id' in arguments:
+            fail('INPUT_INVALID', 'Identity is server-controlled.')
+        scope = arguments.get('scope_id')
+        if not isinstance(scope, str) or scope not in credential.scope_ids:
+            fail('NOT_FOUND', 'Scope is unavailable.')
+        try: signature.bind(Session(credential.principal_id), **arguments)
+        except TypeError: fail('INPUT_INVALID', 'Tool arguments do not match its schema.')
+        return method(Session(credential.principal_id), **arguments)
+
+
+def unique_object(pairs):
+    value = {}
+    for key, item in pairs:
+        if key in value: raise ValueError('Duplicate JSON field')
+        value[key] = item
+    return value
+
+
+def local_server(service, *, port=0):
+    """Explicit loopback only; no startup side effects, global config or daemon."""
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.0'
+        def log_message(self, *_): pass
+        def setup(self):
+            super().setup()
+            self.connection.settimeout(3)
+
+        def reply(self, status, value):
+            data = b'' if value is None else encode(value).encode()
+            self.send_response(status)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.send_header('Content-Length', str(len(data)))
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Connection', 'close')
+            if status == 405: self.send_header('Allow', 'POST')
+            self.end_headers()
+            self.wfile.write(data)
+            self.close_connection = True
+
+        def check_origin(self):
+            allowed = {f'127.0.0.1:{self.server.server_port}', f'localhost:{self.server.server_port}'}
+            if len(self.headers.get_all('Host', [])) != 1 or self.headers.get('Host') not in allowed or self.headers.get_all('Origin'):
+                fail('FORBIDDEN', 'Request origin is not allowed.')
+
+        def authenticated(self):
+            self.check_origin()
+            if len(self.headers.get_all('Authorization', [])) != 1:
+                fail('UNAUTHENTICATED', 'Authentication required.')
+            return service.authenticate(self.headers.get('Authorization'))
+
+        def do_POST(self):
+            try:
+                credential = self.authenticated()
+                if (service.legacy_http is not None and credential.digest in service.legacy_http.bindings
+                        and self.path!='/v1/memories'):
+                    fail('FORBIDDEN','Legacy transport credentials do not authorize native tools.')
+                if self.path not in ('/v1/tools/list', '/v1/tools/call', '/mcp','/v1/memories'):
+                    self.reply(404, {'error':'NOT_FOUND'}); return
+                lengths = self.headers.get_all('Content-Length', [])
+                if len(lengths) != 1 or self.headers.get('Transfer-Encoding') is not None:
+                    fail('INPUT_INVALID', 'A bounded request body is required.')
+                try: length = int(lengths[0])
+                except ValueError: fail('INPUT_INVALID', 'Invalid body size.')
+                if not 0 <= length <= 262144:
+                    self.reply(413, {'error':'REQUEST_TOO_LARGE'}); return
+                if self.headers.get_content_type() != 'application/json':
+                    fail('INPUT_INVALID', 'JSON content is required.')
+                try:
+                    raw = self.rfile.read(length)
+                    if len(raw) != length: raise ValueError()
+                    data = json.loads(raw, object_pairs_hook=unique_object,
+                                      parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
+                except (ValueError, UnicodeError):
+                    if self.path == '/mcp':
+                        from .mcp import error
+                        self.reply(400, error(None, -32700, 'Parse error')); return
+                    fail('INPUT_INVALID', 'Invalid JSON body.')
+                if self.path == '/mcp':
+                    from .mcp import VERSIONS, dispatch
+                    accepts = {v.split(';')[0].strip() for v in self.headers.get('Accept','').split(',')}
+                    if not {'application/json','text/event-stream'} <= accepts:
+                        self.reply(406, {'error':'MCP_ACCEPT_REQUIRED'}); return
+                    versions = self.headers.get_all('MCP-Protocol-Version', [])
+                    if len(versions) > 1 or (versions and versions[0] not in VERSIONS):
+                        self.reply(400, {'error':'MCP_VERSION_UNSUPPORTED'}); return
+                    result = dispatch(service, credential, data)
+                    self.reply(202 if result is None else 200, result)
+                    return
+                if not isinstance(data, dict): fail('INPUT_INVALID', 'JSON object required.')
+                if self.path=='/v1/memories':
+                    if service.legacy_http is None:fail('NOT_FOUND','Legacy HTTP is not enabled.')
+                    keys=self.headers.get_all('Idempotency-Key',[])
+                    if len(keys)>1:fail('INPUT_INVALID','Use exactly one idempotency key.')
+                    self.reply(202,service.legacy_http.ingest(credential,data,idempotency_key=keys[0] if keys else None))
+                    return
+                if self.path == '/v1/tools/list':
+                    if data: fail('INPUT_INVALID', 'No listing arguments accepted.')
+                    result = {'tools':service.descriptors()}
+                else:
+                    if set(data) != {'name', 'arguments'}: fail('INPUT_INVALID', 'Invalid call fields.')
+                    result = service.call(credential, data['name'], data['arguments'])
+                self.reply(200, {'result':result})
+            except PlatformError as exc:
+                status = 401 if exc.code == 'UNAUTHENTICATED' else 403 if exc.code == 'FORBIDDEN' else 404 if exc.code == 'NOT_FOUND' else 400
+                self.reply(status, {'error':exc.code})
+            except (TimeoutError, ConnectionError):
+                self.close_connection = True
+            except Exception:
+                self.reply(500, {'error':'INTERNAL_ERROR'})
+
+        def do_GET(self):
+            try:
+                if self.path=='/health' and service.legacy_http is not None and service.legacy_http.bindings:
+                    self.check_origin();self.reply(200,{'status':'ok','scope':'legacy_http_transport_only'});return
+                credential=self.authenticated()
+                if self.path=='/v1/queue/status':
+                    if service.legacy_http is None:fail('NOT_FOUND','Legacy HTTP is not enabled.')
+                    self.reply(200,service.legacy_http.status(credential));return
+                self.reply(405, {'error':'METHOD_NOT_ALLOWED'})
+            except PlatformError as exc:
+                self.reply(401 if exc.code == 'UNAUTHENTICATED' else 404 if exc.code=='NOT_FOUND' else 403, {'error':exc.code})
+            except (TimeoutError,ConnectionError):self.close_connection=True
+            except Exception:self.reply(500,{'error':'INTERNAL_ERROR'})
+
+        do_DELETE = do_GET
+
+    return HTTPServer(('127.0.0.1', port), Handler)
+
+
+def _load_private_metadata(path):
+    """Read an explicitly supplied private metadata file; never print contents."""
+    import os
+    from pathlib import Path
+    import stat
+    flags = os.O_RDONLY | os.O_NOFOLLOW
+    fd = os.open(Path(path), flags)
+    with os.fdopen(fd, 'r', encoding='utf-8') as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_uid not in (os.getuid(), 0):
+            raise ValueError('Credential metadata must be a private owned regular file')
+        if info.st_size > 1048576:
+            raise ValueError('Credential metadata is too large')
+        data = json.load(source, object_pairs_hook=unique_object)
+    return data
+
+
+def load_credentials(path):
+    data=_load_private_metadata(path)
+    if not isinstance(data, dict) or set(data) != {'credentials'} or not isinstance(data['credentials'], list):
+        raise ValueError('Invalid credential document')
+    records = []
+    for record in data['credentials']:
+        if not isinstance(record, dict) or set(record) != {'sha256','principal_id','scope_ids','expires_at'}:
+            raise ValueError('Invalid credential record')
+        if not isinstance(record['scope_ids'], list): raise ValueError('Invalid credential scope list')
+        records.append(Credential(record['sha256'], record['principal_id'], frozenset(record['scope_ids']), record['expires_at']))
+    if not records: raise ValueError('At least one explicit credential is required')
+    return records
+
+
+def load_legacy_http_bindings(path):
+    data=_load_private_metadata(path)
+    if not isinstance(data,dict) or set(data)!={'bindings'} or not isinstance(data['bindings'],list):
+        raise ValueError('Invalid legacy HTTP bindings document')
+    return data['bindings']
+
+
+def _serve_until_signal(server):
+    """Stop admission on SIGINT/TERM; let the serial current request finish.
+
+    BaseServer.shutdown must run outside its serving thread. Signal handlers
+    only set a flag: they never acquire locks, interrupt a transaction or close it.
+    """
+    import signal
+    import threading
+    stopping=False;finished=threading.Event()
+    previous={};verify=server.verify_request
+    def request_stop(*_):
+        nonlocal stopping
+        stopping=True
+    def admitted(request,address):
+        return not stopping and verify(request,address)
+    def shutdown():
+        while not stopping:
+            if finished.wait(.05):return
+        if not finished.is_set():server.shutdown()
+    watcher=None
+    try:
+        for value in (signal.SIGINT,signal.SIGTERM):
+            previous[value]=signal.signal(value,request_stop)
+        server.verify_request=admitted
+        watcher=threading.Thread(target=shutdown,name='seraph-service-stop',daemon=True)
+        watcher.start()
+        server.serve_forever(poll_interval=.1)
+    finally:
+        finished.set()
+        if watcher is not None and watcher.ident is not None:watcher.join()
+        server.verify_request=verify
+        for value,handler in previous.items():signal.signal(value,handler)
+
+
+def main(argv=None):
+    import argparse
+    from pathlib import Path
+    import sys
+    from .core import PlatformStore
+    parser = argparse.ArgumentParser(description='Explicit loopback-only Seraph tool service; no deployment or background installation.')
+    parser.add_argument('--database', required=True, type=Path)
+    parser.add_argument('--credentials', required=True, type=Path, help='Private JSON containing token digests, principal IDs, scope ceilings and finite expiry')
+    parser.add_argument('--port', type=int, default=8766)
+    parser.add_argument('--enable-model-network',action='store_true')
+    parser.add_argument('--model-secrets',type=Path)
+    parser.add_argument('--enable-trilium-read',action='store_true',help='Allow administrator observation through configured existing Trilium instances; never enables remote writes')
+    parser.add_argument('--enable-trilium-write',action='store_true',help='Explicitly permit trusted queued CAS delivery; also requires --enable-trilium-read and a writable connection')
+    parser.add_argument('--trilium-secrets',type=Path,help='Private secret-reference map for Trilium observations; not shared implicitly with model credentials')
+    parser.add_argument('--legacy-http-bindings',type=Path,help='Optional private explicit credential/scope/import-instance bindings; legacy routes are disabled by default')
+    args = parser.parse_args(argv)
+    store = server = None
+    try:
+        if not args.database.is_file() or args.database.is_symlink() or not 1 <= args.port <= 65535:
+            raise ValueError('An existing database and valid local port are required')
+        if args.enable_trilium_write and not args.enable_trilium_read:
+            raise ValueError('Trilium writes require the explicit read gate')
+        if args.enable_trilium_read and args.trilium_secrets is None:
+            raise ValueError('Explicit Trilium credential map is required for host observations')
+        credentials = load_credentials(args.credentials)
+        store = PlatformStore(args.database)
+        secrets = {} if args.model_secrets is None else load_secret_map(args.model_secrets)
+        transport = ModelTransport(enabled=args.enable_model_network,resolve_secret=lambda ref:secrets.get(ref))
+        bindings=None if args.legacy_http_bindings is None else load_legacy_http_bindings(args.legacy_http_bindings)
+        trilium_secrets = None if args.trilium_secrets is None else load_secret_map(args.trilium_secrets)
+        service = ToolService(store, credentials, model_transport=transport,legacy_http_bindings=bindings,
+            trilium_resolver=None if trilium_secrets is None else lambda ref:trilium_secrets.get(ref),
+            trilium_read_enabled=args.enable_trilium_read,trilium_write_enabled=args.enable_trilium_write)
+        # Refuse credentials for nonexistent or disabled principals at startup.
+        for credential in credentials: store._principal(Session(credential.principal_id))
+        server = local_server(service, port=args.port)
+        _serve_until_signal(server)
+    except KeyboardInterrupt:
+        return 0
+    except Exception:
+        print('Seraph local service could not start or continue; check private configuration and port availability.', file=sys.stderr)
+        return 1
+    finally:
+        if server is not None: server.server_close()
+        if store is not None: store.close()
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

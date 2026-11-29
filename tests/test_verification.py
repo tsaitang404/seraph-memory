@@ -1,0 +1,103 @@
+"""A real leased two-stage review loop over the persistent database."""
+import unittest
+from test_knowledge_review import ReviewTests
+from seraph_platform.verification import Verification
+from seraph_platform import Session, PlatformError
+
+
+class VerificationTests(ReviewTests):
+    def setUp(self):
+        super().setUp()
+        self.verification=Verification(self.store)
+        self.feedback()
+        self.other=Session(self.store.provision_principal(self.admin,'Other worker'))
+        self.store.set_grants(self.admin,self.other.principal_id,self.scope,['read','work'])
+
+    def report(self,session,job,**kwargs):
+        values=dict(outcome='verified',confidence=.9,evidence=[{'source_id':self.source['source_id'],'source_revision':1}],reason='Source checked')
+        values.update(kwargs)
+        return self.verification.report(session,self.scope,job['id'],job['fencing_token'],**values)
+
+    def test_worker_proposal_then_privileged_adjudication(self):
+        job=self.verification.claim(self.agent,self.scope)
+        proposed=self.report(self.agent,job)
+        self.assertEqual(proposed,self.report(self.agent,job))
+        self.assertFalse(proposed['result']['applied'])
+        self.assertEqual(self.search()['total'],0)
+        with self.assertRaises(PlatformError): self.verification.claim(self.agent,self.scope,stage='adjudicate')
+        adjudication=self.verification.claim(self.admin,self.scope,stage='adjudicate')
+        self.assertEqual(adjudication['id'],proposed['result']['adjudication_job_id'])
+        approved=self.report(self.admin,adjudication,apply_assessment=True)
+        self.assertEqual(approved['state'],'succeeded')
+        self.assertTrue(approved['result']['applied'])
+        self.assertEqual(self.search(min_confidence=.8)['total'],1)
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM acceptances').fetchone()[0],0)
+
+    def test_expired_generation_and_wrong_owner_cannot_report(self):
+        job=self.verification.claim(self.agent,self.scope)
+        with self.assertRaises(PlatformError): self.report(self.other,job)
+        self.store.clock=lambda:1800000100
+        replacement=self.verification.claim(self.other,self.scope)
+        self.assertEqual(replacement['id'],job['id'])
+        self.assertGreater(replacement['fencing_token'],job['fencing_token'])
+        with self.assertRaises(PlatformError): self.report(self.agent,job)
+        self.assertEqual(self.review.get(self.admin,self.scope,self.id)['status'],'needs_review')
+
+    def test_correction_supersedes_report_without_applying_it(self):
+        job=self.verification.claim(self.agent,self.scope)
+        self.store.revise_assertion(self.admin,self.scope,self.id,body={'text':'memory corrected'},source_id=self.source['source_id'],source_revision=1,expected_revision=1,reason='Correction',operation_id='correct')
+        result=self.report(self.agent,job)
+        self.assertEqual(result['state'],'superseded')
+        self.assertIsNone(result['result'])
+        self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM jobs WHERE kind='knowledge.adjudicate'").fetchone()[0],0)
+
+    def test_invalid_evidence_is_atomic_and_worker_cannot_self_apply(self):
+        job=self.verification.claim(self.agent,self.scope)
+        for values in ({'apply_assessment':True},{'evidence':[{'source_id':'missing','source_revision':1}]}):
+            with self.assertRaises(PlatformError): self.report(self.agent,job,**values)
+        current=self.verification.get(self.agent,self.scope,job['id'])
+        self.assertEqual(current['state'],'running')
+        self.assertIsNone(current['result'])
+
+    def test_heartbeat_retry_and_reclaim_preserve_task(self):
+        job=self.verification.claim(self.agent,self.scope,lease_seconds=5)
+        extended=self.verification.heartbeat(self.agent,self.scope,job['id'],job['fencing_token'],lease_seconds=20)
+        self.assertGreater(extended['lease_until'],job['lease_until'])
+        retry=self.verification.retry(self.agent,self.scope,job['id'],job['fencing_token'],error_code='SOURCE_UNAVAILABLE')
+        self.assertEqual(retry['state'],'retry_wait')
+        self.store.clock=lambda:1800000010
+        reclaimed=self.verification.claim(self.other,self.scope)
+        self.assertEqual(reclaimed['id'],job['id'])
+        self.assertGreater(reclaimed['fencing_token'],job['fencing_token'])
+
+    def test_adjudication_is_superseded_when_evidence_source_changes(self):
+        job=self.verification.claim(self.agent,self.scope)
+        proposal=self.report(self.agent,job)
+        self.store.record_source(self.admin,self.scope,system='test',external_id='1',content='Updated evidence',expected_revision=1,operation_id='source-change')
+        self.assertIsNone(self.verification.claim(self.admin,self.scope,stage='adjudicate'))
+        current=self.verification.get(self.admin,self.scope,proposal['result']['adjudication_job_id'])
+        self.assertEqual(current['state'],'superseded')
+        self.assertEqual(self.review.get(self.admin,self.scope,self.id)['status'],'needs_review')
+
+    def test_completion_failure_rolls_back_applied_review_and_operation(self):
+        import sqlite3
+        job=self.verification.claim(self.admin,self.scope)
+        self.store.db.execute("CREATE TRIGGER fail_completion BEFORE UPDATE OF state ON jobs WHEN NEW.state='succeeded' BEGIN SELECT RAISE(ABORT,'synthetic completion failure'); END")
+        with self.assertRaises(sqlite3.IntegrityError): self.report(self.admin,job,apply_assessment=True)
+        self.assertEqual(self.review.get(self.admin,self.scope,self.id)['status'],'needs_review')
+        self.assertEqual(self.verification.get(self.admin,self.scope,job['id'])['state'],'running')
+        operation=f"verification:{job['id']}:{job['fencing_token']}"
+        self.assertFalse(self.store.db.execute('SELECT 1 FROM operations WHERE operation_id=?',(operation,)).fetchone())
+        self.store.db.execute('DROP TRIGGER fail_completion')
+        self.assertTrue(self.report(self.admin,job,apply_assessment=True)['result']['applied'])
+
+
+def load_tests(loader,tests,pattern):
+    return unittest.TestSuite(VerificationTests(name) for name in (
+        'test_worker_proposal_then_privileged_adjudication',
+        'test_expired_generation_and_wrong_owner_cannot_report',
+        'test_correction_supersedes_report_without_applying_it',
+        'test_invalid_evidence_is_atomic_and_worker_cannot_self_apply',
+        'test_heartbeat_retry_and_reclaim_preserve_task',
+        'test_adjudication_is_superseded_when_evidence_source_changes',
+        'test_completion_failure_rolls_back_applied_review_and_operation'))

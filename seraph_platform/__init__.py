@@ -1,4 +1,6 @@
 """Local persistent Seraph core. Importing this package never opens a database."""
+__version__ = '0.3.0'
+
 from .core import PlatformStore, PlatformError, Session
 from .queue import JobQueue
 

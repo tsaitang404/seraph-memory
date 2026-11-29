@@ -1,0 +1,46 @@
+# Local source release prepared by scripts/build_arch_package.py.
+# Standard makepkg recipe: no downloads, dependency installation or service hooks.
+pkgname=seraph-memory
+pkgver=0.3.0
+pkgrel=7
+pkgdesc='Independent memory platform core and offline migration tools (preview)'
+arch=('any')
+url='https://github.com/tsaitang404/seraph-memory'
+license=('MIT')
+_py_minor=$(/usr/bin/python -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
+_py_next=$(/usr/bin/python -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor+1}")')
+depends=("python>=${_py_minor}" "python<${_py_next}")
+checkdepends=('nodejs')
+optdepends=('nodejs: generate optional Trilium backend script modules')
+options=('!strip')
+source=("${pkgname}-${pkgver}-${pkgrel}.tar.gz")
+sha256sums=('c240db5d884ae53fea81c32554ae237b6a5df737b8ffb4b21518f07d6c81d5d1')
+
+check() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  /usr/bin/python -m unittest discover -s tests -p 'test_*.py' -q
+  node --test integrations/trilium/*.test.mjs
+}
+
+package() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  local _site="usr/lib/python${_py_minor}/site-packages"
+  local _file
+  for _file in seraph_platform/*.py seraph_platform/*.sql; do
+    install -Dm644 "${_file}" "${pkgdir}/${_site}/${_file}"
+  done
+  /usr/bin/python -m compileall -q --invalidation-mode checked-hash \
+    -d "/${_site}/seraph_platform" "${pkgdir}/${_site}/seraph_platform"
+  install -Dm755 packaging/arch/seraph-memory-migrate "${pkgdir}/usr/bin/seraph-memory-migrate"
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 RELEASE-MANIFEST.json "${pkgdir}/usr/share/doc/${pkgname}/RELEASE-MANIFEST.json"
+  install -Dm644 packaging/arch/README.package.md "${pkgdir}/usr/share/doc/${pkgname}/README.md"
+  cp -a docs "${pkgdir}/usr/share/doc/${pkgname}/docs"
+  for _file in integrations/trilium/*.mjs; do
+    [[ "${_file}" == *.test.mjs ]] && continue
+    install -Dm644 "${_file}" "${pkgdir}/usr/share/${pkgname}/${_file}"
+  done
+  for _file in packaging/hermes/seraph/__init__.py packaging/hermes/seraph/plugin.yaml; do
+    install -Dm644 "${_file}" "${pkgdir}/usr/share/${pkgname}/templates/hermes/seraph/${_file##*/}"
+  done
+}

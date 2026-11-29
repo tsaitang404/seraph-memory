@@ -65,7 +65,7 @@ class Session:
 
 
 class PlatformStore:
-    SCHEMA_VERSION = '1'
+    SCHEMA_VERSION = '29'
 
     def __init__(self, path, *, clock=time.time):
         # Explicit path only. No Hermes defaults, discovery or automatic old-schema migration.
@@ -88,11 +88,32 @@ class PlatformStore:
             self.db.execute('PRAGMA foreign_keys=ON')
             self.db.execute('PRAGMA busy_timeout=5000')
             self._migrate()
-            self.db.execute('PRAGMA journal_mode=WAL')
+            self._enable_wal(self.db)
             self.db.execute('PRAGMA synchronous=FULL')
         except BaseException:
             self.db.close()
             raise
+
+    @staticmethod
+    def _enable_wal(connection):
+        # Journal-mode conversion can race another first opener after schema commit.
+        # Retry only SQLite BUSY within the same startup deadline; never replay writes.
+        deadline = time.monotonic() + 5
+        try:
+            while True:
+                remaining = max(1, int((deadline-time.monotonic())*1000))
+                connection.execute(f'PRAGMA busy_timeout={remaining}')
+                try:
+                    mode = connection.execute('PRAGMA journal_mode=WAL').fetchone()[0]
+                    if mode.lower() != 'wal':
+                        fail('DATABASE_JOURNAL', 'Required WAL journal mode is unavailable.')
+                    return
+                except sqlite3.OperationalError as exc:
+                    if (getattr(exc, 'sqlite_errorcode', 0) & 255) != sqlite3.SQLITE_BUSY or time.monotonic() >= deadline:
+                        raise
+                    time.sleep(min(.01, max(0, deadline-time.monotonic())))
+        finally:
+            connection.execute('PRAGMA busy_timeout=5000')
 
     def _migrate(self):
         # Lock before schema discovery, so concurrent first-open cannot initialize twice.
@@ -117,13 +138,48 @@ class PlatformStore:
             elif 'platform_meta' not in tables:
                 fail('DATABASE_INCOMPATIBLE', 'Existing database is not a Seraph platform database; nothing was migrated.')
             version = self.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()
-            if not version or version[0] != self.SCHEMA_VERSION:
+            if not version or version[0] not in ('1','2','3','4','5','6','7','8','9','10','11','12','13','14','15','16','17','18','19','20','21','22','23','24','25','26','27','28',self.SCHEMA_VERSION):
                 fail('SCHEMA_VERSION', 'Unsupported platform schema version.')
             checksum = self.db.execute("SELECT value FROM platform_meta WHERE key='schema_digest'").fetchone()
             if not checksum or checksum[0] != schema_digest:
                 fail('SCHEMA_VERSION', 'Schema definition changed without a versioned migration.')
-            required={'workspaces','principals','scopes','scope_grants','sources','source_revisions','entities','entity_keys','entity_revisions','assertions','assertion_keys','assertion_revisions','assertion_evidence','acceptances','acceptance_history','operations','outbox','outbox_deliveries','jobs'}
+            current = int(version[0])
+            for number in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29):
+                extra_sql = Path(__file__).with_name(f'migration_v{number}.sql').read_text()
+                extra_digest = hashlib.sha256(extra_sql.encode()).hexdigest()
+                if current < number:
+                    statement = ''
+                    for line in extra_sql.splitlines(keepends=True):
+                        statement += line
+                        if sqlite3.complete_statement(statement):
+                            self.db.execute(statement)
+                            statement = ''
+                    if statement.strip():
+                        fail('SCHEMA_VERSION', 'Incomplete migration statement.')
+                    self.db.execute('INSERT INTO platform_meta VALUES (?,?)',
+                                    (f'migration_{number}_digest', extra_digest))
+                    self.db.execute("UPDATE platform_meta SET value=? WHERE key='schema_version'", (str(number),))
+                extra = self.db.execute('SELECT value FROM platform_meta WHERE key=?',
+                                        (f'migration_{number}_digest',)).fetchone()
+                if not extra or extra[0] != extra_digest:
+                    fail('SCHEMA_VERSION', 'Unexpected migration definition.')
+            required={'workspaces','principals','scopes','scope_grants','sources','source_revisions','entities','entity_keys','entity_revisions','entity_type_revisions','migration_review_holds','migration_review_resolutions','legacy_http_revisions','legacy_http_heads','assertions','assertion_keys','assertion_revisions','assertion_evidence','acceptances','acceptance_history','operations','outbox','outbox_deliveries','jobs'}
             present={r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            required.update({'assertion_vectors','extraction_claims','pipeline_cursors','l1_archives','skill_revisions','skill_heads','memory_caches','cache_revisions','cache_compressions','source_attestations','source_attestation_heads','identity_attestations','identity_attestation_heads','promotion_policy_revisions','promotion_policy_heads','promotion_records'})
+            required.update({'scope_maintenance_heads','scope_maintenance_revisions'})
+            required.update({'model_configurations','model_configuration_heads'})
+            required.update({'session_snapshots','session_snapshot_parts'})
+            required.update({'trilium_sync_maps','trilium_sync_baselines','trilium_sync_plans'})
+            required.update({'trilium_sync_sources'})
+            required.update({'trilium_sync_html_observations'})
+            required.update({'trilium_connection_heads','trilium_connection_revisions'})
+            required.update({'trilium_write_intents','trilium_adoptions','trilium_adoption_attempts','trilium_adoption_confirmations','trilium_adoption_cancellations'})
+            required.update({'trilium_push_attempts','trilium_push_observations'})
+            required.update({'legacy_tool_facts','legacy_tool_fact_parts','legacy_fact_withdrawals','legacy_fact_withdrawal_sources','legacy_fact_edits','legacy_fact_edit_parts','legacy_fact_superseded_sources'})
+            required.update({'automation_policy_heads','automation_policy_revisions'})
+            required.update({'knowledge_feedback','review_heads','review_revisions'})
+            required.update({'migration_decision_events','migration_decision_heads'})
+            required.update({'import_batches','import_items','legacy_refs','trilium_notes','trilium_bindings','legacy_fact_entity_links'})
             if not required <= present:
                 fail('SCHEMA_VERSION','Platform schema is incomplete.')
             self.db.commit()
@@ -198,6 +254,13 @@ class PlatformStore:
             'SELECT 1 FROM scope_grants WHERE principal_id=? AND scope_id=? AND permission=?',
             (p['id'], scope_id, permission)).fetchone():
             fail('NOT_FOUND', 'Scope is unavailable.')
+        withdrawn=self.db.execute("SELECT 1 FROM import_batches WHERE scope_id=? AND state='rolled_back'",(scope_id,)).fetchone()
+        if withdrawn:
+            fail('SCOPE_ROLLED_BACK','This isolated import was withdrawn; use migration audit tools.')
+        if permission not in ('read','maintenance'):
+            frozen=self.db.execute('SELECT r.frozen FROM scope_maintenance_heads h JOIN scope_maintenance_revisions r ON r.scope_id=h.scope_id AND r.revision=h.revision WHERE h.scope_id=?',(scope_id,)).fetchone()
+            if frozen and frozen[0]:fail('SCOPE_FROZEN','This scope is read-only for maintenance; do not retry writes until it is resumed.')
+        if permission=='maintenance' and not p['admin']:fail('FORBIDDEN','Administrative identity is required.')
         return p
 
     def _command(self, session, scope_id, permission, operation_id, kind, payload, action):
@@ -331,6 +394,7 @@ class PlatformStore:
             self.db.execute('INSERT INTO entities VALUES (?,?,?,1)', (key, scope_id, payload['type_key']))
             self.db.execute('INSERT INTO entity_keys VALUES (?,?,?,?)', (scope_id, payload['namespace'], payload['external_key'], key))
             self.db.execute('INSERT INTO entity_revisions VALUES (?,?,1,?,?,?,?,?)', (key, scope_id, payload['name'], '', 'external identity registration', operation_id, self.clock()))
+            self.db.execute('INSERT INTO entity_type_revisions VALUES (?,?,1,?)', (key, scope_id, payload['type_key']))
             self._event(scope_id, 'entity', key, 1, 'entity.created', operation_id)
             return {'entity_id': key, 'revision': 1}
         return self._command(session, scope_id, 'write', operation_id, 'entity.create', payload, action)
@@ -345,7 +409,35 @@ class PlatformStore:
             record = self.db.execute('SELECT * FROM entity_revisions WHERE entity_id=? AND revision=?', (entity_id, rev)).fetchone()
             if not record:
                 fail('NOT_FOUND', 'Entity revision is unavailable.')
-            return {**dict(record), 'type_key': row['type_key'], 'current_revision': row['current_revision']}
+            typed = self.db.execute('SELECT type_key FROM entity_type_revisions WHERE entity_id=? AND scope_id=? AND revision<=? ORDER BY revision DESC LIMIT 1', (entity_id, scope_id, rev)).fetchone()
+            if not typed:
+                fail('MAPPING_INTEGRITY', 'Entity type history is unavailable.')
+            if rev == row['current_revision'] and typed['type_key'] != row['type_key']:
+                fail('MAPPING_INTEGRITY', 'Entity type head differs from its immutable history.')
+            return {**dict(record), 'type_key': typed['type_key'], 'current_revision': row['current_revision']}
+
+    def retype_entity(self, session, scope_id, entity_id, *, type_key, expected_revision, reason, operation_id):
+        payload = dict(entity_id=text(entity_id, 'entity_id'), type_key=text(type_key, 'type_key', 100),
+                       expected_revision=revision(expected_revision), reason=text(reason, 'reason', 2000))
+        def action():
+            current = self.get_entity(session, scope_id, entity_id)
+            if current['current_revision'] != expected_revision:
+                fail('REVISION_CONFLICT', 'Entity changed.')
+            if current['type_key'] == payload['type_key']:
+                return {'entity_id':entity_id, 'revision':expected_revision, 'changed':False}
+            # Reuse the same accepted-knowledge permission boundary as ordinary
+            # entity edits. Both commands and the type transition commit together.
+            updated = self.revise_entity(session, scope_id, entity_id, name=current['name'],
+                description=current['description'], expected_revision=expected_revision,
+                reason=payload['reason'], operation_id='entity-retype-content:'+digest(operation_id))
+            rev = updated['revision']
+            self.db.execute('INSERT INTO entity_type_revisions VALUES (?,?,?,?)',
+                (entity_id, scope_id, rev, payload['type_key']))
+            self.db.execute('UPDATE entities SET type_key=? WHERE id=? AND scope_id=?',
+                (payload['type_key'], entity_id, scope_id))
+            self._event(scope_id, 'entity', entity_id, rev, 'entity.type_changed', operation_id)
+            return {'entity_id':entity_id, 'revision':rev, 'changed':True}
+        return self._command(session, scope_id, 'write', operation_id, 'entity.retype', payload, action)
 
     def revise_entity(self, session, scope_id, entity_id, *, name, description, expected_revision, reason, operation_id):
         payload = dict(entity_id=entity_id, name=text(name, 'name'), description=description,
@@ -356,6 +448,12 @@ class PlatformStore:
             current = self.get_entity(session, scope_id, entity_id)
             if current['current_revision'] != expected_revision:
                 fail('REVISION_CONFLICT', 'Entity changed.')
+            accepted_rows=self.db.execute("SELECT r.body_json FROM acceptances c JOIN assertion_revisions r ON r.assertion_id=c.assertion_id AND r.revision=c.accepted_revision WHERE c.scope_id=? AND c.status='accepted'",(scope_id,))
+            for accepted_row in accepted_rows:
+                body=json.loads(accepted_row[0])
+                if entity_id in (body.get('subject_id'),body.get('object_entity_id')):
+                    self._authorize(session,scope_id,'accept')
+                    break
             rev = expected_revision + 1
             self.db.execute('INSERT INTO entity_revisions VALUES (?,?,?,?,?,?,?,?)', (entity_id, scope_id, rev, payload['name'], description, payload['reason'], operation_id, self.clock()))
             self.db.execute('UPDATE entities SET current_revision=? WHERE id=?', (rev, entity_id))
@@ -485,6 +583,18 @@ class PlatformStore:
             m = self.get_assertion(session, scope_id, assertion_id, assertion_revision)
             if m['current_revision'] != expected_assertion_revision:
                 fail('REVISION_CONFLICT', 'Assertion changed during acceptance.')
+            held = self.db.execute('SELECT status FROM review_revisions WHERE assertion_id=? AND scope_id=? AND assertion_revision=? ORDER BY revision DESC LIMIT 1', (assertion_id,scope_id,assertion_revision)).fetchone()
+            if status == 'accepted' and held and held['status'] in ('needs_review','rejected'):
+                fail('REVIEW_REQUIRED','Resolve revision-bound review before accepting knowledge.')
+            if status == 'accepted' and self.db.execute('SELECT 1 FROM migration_review_holds WHERE scope_id=? LIMIT 1',(scope_id,)).fetchone():
+                from .trust import EvidenceTrust
+                from .migration_quarantine import source_held
+                blocked=[]
+                for ref in m['evidence']:
+                    lineage=EvidenceTrust(self).lineage(scope_id,ref['source_id'],ref['source_revision'])
+                    blocked.append(any(source_held(self,scope_id,sid) for sid in lineage['visited']))
+                if blocked and all(blocked):
+                    fail('MIGRATION_REVIEW_REQUIRED','Quarantined evidence cannot be accepted before explicit review release.')
             old = self.db.execute('SELECT * FROM acceptances WHERE assertion_id=?', (assertion_id,)).fetchone()
             if (old['revision'] if old else 0) != expected_acceptance_revision:
                 fail('REVISION_CONFLICT', 'Acceptance changed.')
@@ -498,11 +608,16 @@ class PlatformStore:
         return self._command(session, scope_id, 'accept', operation_id, 'assertion.accept', payload, action)
 
     def get_accepted(self, session, scope_id, assertion_id):
-        with self._lock:
+        with self.transaction():
             self._authorize(session, scope_id, 'read')
             row = self.db.execute("SELECT * FROM acceptances WHERE assertion_id=? AND scope_id=? AND status='accepted'", (assertion_id, scope_id)).fetchone()
             if not row:
                 fail('NOT_FOUND', 'Accepted knowledge is unavailable.')
+            automatic=self.db.execute('SELECT 1 FROM promotion_records WHERE scope_id=? AND assertion_id=? AND acceptance_revision=?',(scope_id,assertion_id,row['revision'])).fetchone()
+            if automatic:
+                from .promotion import Promotion
+                if not Promotion(self).check(session,scope_id,assertion_id,assertion_revision=row['accepted_revision'])['ready']:
+                    fail('NOT_FOUND','Automatic acceptance is awaiting renewed evidence.')
             return {**self.get_assertion(session, scope_id, assertion_id, row['accepted_revision']), 'acceptance_revision': row['revision']}
 
     def events(self, session, scope_id, *, after=0, limit=100):

@@ -1,0 +1,5 @@
+#!/usr/bin/python
+"""Installed entry point; all code and schemas are owned by pacman."""
+from seraph_platform.cli import main
+
+raise SystemExit(main())

@@ -1,0 +1,130 @@
+import json
+import unittest
+import test_platform_service as fixtures
+from seraph_platform.client import PlatformClient, ClientError
+from seraph_platform.hermes_adapter import NativeHermesProvider
+
+
+class HermesAdapterTests(unittest.TestCase):
+    def setUp(self):
+        self.fixture = fixtures.ServiceTests()
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.doCleanups)
+        self.client = PlatformClient(f'http://127.0.0.1:{self.fixture.server.server_port}',
+                                    self.fixture.scope, 'secret://agent', lambda _: self.fixture.token)
+        self.provider = NativeHermesProvider(self.client)
+
+    def call(self, name, **arguments):
+        value = json.loads(self.provider.handle_tool_call('seraph_' + name, arguments))
+        self.assertNotIn('error', value)
+        return value['result']
+
+    def test_lifecycle_native_write_replay_and_prefetch_boundary(self):
+        self.assertEqual(self.provider.system_prompt_block(), '')
+        self.provider.initialize('synthetic-session')
+        schemas = self.provider.get_tool_schemas()
+        self.assertTrue(schemas)
+        for schema in schemas:
+            self.assertNotIn('scope_id', schema['parameters']['properties'])
+            self.assertNotIn('scope_id', schema['parameters']['required'])
+        schemas.clear()
+        self.assertTrue(self.provider.get_tool_schemas())
+        args = dict(system='agent.fixture', external_id='1', content='Synthetic fact', operation_id='source')
+        source = self.call('source_record', **args)
+        self.assertEqual(source, self.call('source_record', **args))
+        fact = self.call('assertion_create', body={'text':'Synthetic fact'}, source_id=source['source_id'],
+                         source_revision=1, operation_id='fact')
+        self.assertEqual(self.call('memory_search', query='Synthetic')['items'][0]['assertion_id'], fact['assertion_id'])
+        # L2 candidates are not silently injected as accepted L3 knowledge.
+        self.assertEqual(self.provider.prefetch('Synthetic'), '')
+        self.assertIn('L2 is candidate', self.provider.system_prompt_block())
+        self.assertEqual(json.loads(self.provider.handle_tool_call('fact_store', {})), {'error':'CLIENT_UNKNOWN_TOOL'})
+        self.assertEqual(json.loads(self.provider.handle_tool_call('seraph_memory_search',
+            {'query':'Synthetic','scope_id':self.fixture.private})), {'error':'CLIENT_ARGUMENTS'})
+
+    def test_expired_session_reinitialization_fails_closed(self):
+        self.assertTrue(self.provider.is_available())
+        self.fixture.now += 3601
+        self.assertFalse(self.provider.is_available())
+        self.assertEqual(self.provider.system_prompt_block(), '')
+        self.assertEqual(self.provider.prefetch('anything'), '')
+        with self.assertRaises(ClientError):
+            self.provider.get_tool_schemas()
+        self.assertEqual(json.loads(self.provider.handle_tool_call('seraph_memory_search', {})),
+                         {'error':'CLIENT_NOT_INITIALIZED'})
+
+    def test_implicit_hooks_do_not_upload_transcripts(self):
+        self.provider.initialize('synthetic-session')
+        before = self.fixture.store.db.execute('SELECT COUNT(*) FROM sources').fetchone()[0]
+        self.provider.sync_turn('private user text', 'private assistant text')
+        self.provider.on_session_end([{'content':'private transcript'}])
+        self.provider.on_memory_write('add', 'user', 'private profile')
+        self.assertEqual(before, self.fixture.store.db.execute('SELECT COUNT(*) FROM sources').fetchone()[0])
+
+    def test_opt_in_archive_survives_ambiguous_response_and_replay(self):
+        real = self.client
+        class AmbiguousClient:
+            lost = True
+            def tools(self):
+                return real.tools()
+            def call(self, name, args):
+                result = real.call(name, args)
+                if self.lost:
+                    self.lost = False
+                    raise ClientError('CLIENT_TRANSPORT_ERROR')
+                return result
+        provider = NativeHermesProvider(AmbiguousClient(), archive_sessions=True, producer_id='hermes-fixture')
+        provider.initialize('session-1')
+        transcript = [{'role':'user', 'content':'Synthetic memory with Chinese 中文'}]
+        with self.assertRaises(ClientError):
+            provider.on_session_end(transcript)
+        self.assertEqual(provider.archive_status(), {'state':'failed','error':'CLIENT_TRANSPORT_ERROR'})
+        provider.on_session_end(transcript)
+        first = provider.archive_status()
+        self.assertEqual(first['state'], 'stored')
+        self.assertTrue(provider.is_available())
+        provider.on_session_end(transcript)
+        self.assertEqual(first, provider.archive_status())
+        self.assertEqual(self.fixture.store.db.execute('SELECT COUNT(*) FROM sources').fetchone()[0], 1)
+        transcript.append({'role':'assistant','content':'Synthetic response'})
+        provider.on_session_end(transcript)
+        self.assertNotEqual(first['source_id'], provider.archive_status()['source_id'])
+        original = self.fixture.store.db.execute('SELECT content FROM source_revisions WHERE source_id=?',
+                                                (first['source_id'],)).fetchone()[0]
+        self.assertEqual(len(json.loads(original)['messages']), 1)
+        self.assertEqual(self.fixture.store.db.execute('SELECT COUNT(*) FROM assertions').fetchone()[0], 0)
+
+    def test_archive_rejects_invalid_secret_and_oversized_without_writes(self):
+        provider = NativeHermesProvider(self.client, archive_sessions=True, producer_id='fixture')
+        provider.initialize('session')
+        for messages, error in [([{'content':'password: synthetic-value'}], 'CLIENT_TRANSCRIPT_CREDENTIAL'),
+                                ([{'content':'x'*240000}], 'CLIENT_TRANSCRIPT_TOO_LARGE'),
+                                ({'not':'messages'}, 'CLIENT_TRANSCRIPT_INVALID')]:
+            with self.assertRaises(ClientError) as caught:
+                provider.on_session_end(messages)
+            self.assertEqual(caught.exception.code, error)
+            self.assertEqual(provider.archive_status()['state'], 'failed')
+        self.assertEqual(self.fixture.store.db.execute('SELECT COUNT(*) FROM sources').fetchone()[0], 0)
+
+    def test_session_switch_rebinds_archive_and_precompression_keeps_original(self):
+        provider = NativeHermesProvider(self.client,archive_sessions=True,producer_id='fixture')
+        provider.initialize('first-session')
+        messages = [{'role':'user','content':'Synthetic precompression memory'}]
+        self.assertEqual(provider.on_pre_compress(messages),'')
+        first = provider.archive_status()['source_id']
+        provider.on_session_switch('second-session',parent_session_id='first-session')
+        provider.on_session_end(messages)
+        self.assertNotEqual(first,provider.archive_status()['source_id'])
+        with self.assertRaises(ClientError):
+            provider.on_session_switch('')
+
+    def test_registration_before_initialize_and_disabled_checkpoint(self):
+        self.assertTrue(self.provider.get_tool_schemas())
+        self.assertEqual(self.provider.pre_compress_checkpoint_api_version,1)
+        with self.assertRaises(ClientError) as caught:
+            self.provider.on_pre_compress([{'content':'Synthetic'}],require_checkpoint=True)
+        self.assertEqual(caught.exception.code,'CLIENT_CHECKPOINT_DISABLED')
+
+
+if __name__ == '__main__':
+    unittest.main()

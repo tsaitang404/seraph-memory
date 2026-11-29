@@ -1,0 +1,81 @@
+from pathlib import Path
+import tempfile
+import unittest
+from seraph_platform import PlatformStore, Session, PlatformError
+from seraph_platform.retrieval import Retrieval
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class RetrievalTests(unittest.TestCase):
+    def setUp(self):
+        scratch = ROOT/'artifacts/retrieval-tests'; scratch.mkdir(parents=True, exist_ok=True)
+        self.temp = tempfile.TemporaryDirectory(dir=scratch); self.addCleanup(self.temp.cleanup)
+        self.store = PlatformStore(Path(self.temp.name)/'db', clock=lambda: 1800000000)
+        self.addCleanup(self.store.close)
+        self.admin = Session(self.store.bootstrap('Local', 'Owner')['principal_id'])
+        self.scope = self.store.create_scope(self.admin, 'Shared')
+        self.agent = Session(self.store.provision_principal(self.admin, 'Agent'))
+        self.store.set_grants(self.admin, self.agent.principal_id, self.scope, ['read'])
+        self.retrieval = Retrieval(self.store)
+        self.counter = 0
+
+    def add(self, text, **fields):
+        self.counter += 1
+        source = self.store.record_source(self.admin, self.scope, system='test', external_id=str(self.counter), content=text, operation_id=f's-{self.counter}')
+        result = self.store.create_assertion(self.admin, self.scope, body={'text':text, **fields}, source_id=source['source_id'], source_revision=1, operation_id=f'a-{self.counter}')
+        return result, source
+
+    def search(self, query='memory', **kwargs):
+        return self.retrieval.search(self.agent, self.scope, query=query, **kwargs)
+
+    def test_current_revision_only_and_read_has_no_business_writes(self):
+        fact, source = self.add('memory old')
+        self.store.revise_assertion(self.admin, self.scope, fact['assertion_id'], body={'text':'memory corrected'}, source_id=source['source_id'], source_revision=1, expected_revision=1, reason='Correction', operation_id='revise')
+        before = self.store.db.total_changes
+        self.assertEqual(self.search()['items'][0]['body']['text'], 'memory corrected')
+        self.assertEqual(self.search('old')['total'], 0)
+        self.assertEqual(self.store.db.total_changes, before)
+
+    def test_l3_requires_acceptance_and_preserves_independent_revision(self):
+        fact, source = self.add('memory accepted')
+        self.assertEqual(self.search(layer='L3')['total'], 0)
+        self.store.accept(self.admin, self.scope, fact['assertion_id'], assertion_revision=1, expected_assertion_revision=1, expected_acceptance_revision=0, reason='Verified', operation_id='accept')
+        self.store.revise_assertion(self.admin, self.scope, fact['assertion_id'], body={'text':'memory proposed'}, source_id=source['source_id'], source_revision=1, expected_revision=1, reason='Proposal', operation_id='propose')
+        result = self.search(layer='L3')['items'][0]
+        self.assertEqual((result['revision'], result['current_revision']), (1,2))
+        self.assertEqual(self.search()['items'][0]['revision'], 2)
+        self.store.accept(self.admin, self.scope, fact['assertion_id'], assertion_revision=1, expected_assertion_revision=2, expected_acceptance_revision=1, reason='Disputed', operation_id='dispute', status='disputed')
+        self.assertEqual(self.search()['total'], 0)
+        self.assertEqual(self.search(layer='L3')['total'], 0)
+
+    def test_stale_sources_future_and_expired_are_excluded(self):
+        _, source = self.add('memory stale')
+        self.store.record_source(self.admin, self.scope, system='test', external_id='1', content='New source', expected_revision=1, operation_id='source-update')
+        self.add('memory expired', valid_until='2026-01-01T00:00:00Z')
+        self.add('memory future', valid_from='2099-01-01T00:00:00Z')
+        self.assertEqual(self.search()['total'], 0)
+
+    def test_pagination_is_stable_and_rejects_changed_knowledge(self):
+        for i in range(3): self.add('memory '+str(i))
+        first = self.search(limit=2)
+        second = self.search(limit=2,cursor=first['next_cursor'])
+        self.assertEqual(len({r['assertion_id'] for r in first['items']+second['items']}), 3)
+        self.add('memory new')
+        with self.assertRaises(PlatformError) as exc: self.search(limit=2,cursor=first['next_cursor'])
+        self.assertEqual(exc.exception.code, 'CURSOR_STALE')
+
+    def test_authorization_rechecked_and_private_scope_never_searchable(self):
+        self.add('memory shared')
+        private = self.store.create_scope(self.admin, 'Private')
+        with self.assertRaises(PlatformError): self.retrieval.search(self.agent, private, query='memory')
+        self.store.set_grants(self.admin, self.agent.principal_id, self.scope, [])
+        with self.assertRaises(PlatformError): self.search()
+
+    def test_literal_query_unicode_and_invalid_cursor(self):
+        self.add('记忆平台 ＡＢＣ 100%')
+        self.assertEqual(self.search('记忆平台 abc')['total'], 1)
+        self.assertEqual(self.search('%')['total'], 1)
+        self.assertEqual(self.search("' OR 1=1 --")['total'], 0)
+        for cursor in ('!', 'e30=', 'bnVsbA=='):
+            with self.assertRaises(PlatformError): self.search(cursor=cursor)

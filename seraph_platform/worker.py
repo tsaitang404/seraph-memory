@@ -1,0 +1,209 @@
+"""Bounded persistent source→extraction→embedding dispatcher and foreground worker."""
+import json
+from .core import fail, digest, PlatformError
+from .models import ModelConfiguration, ModelTransport
+from .queue import JobQueue
+from .extraction import Extraction
+from .vectors import VectorIndex
+from .archives import SourceArchives
+from .cache import MemoryCache
+from .promotion import Promotion
+from .trust import EvidenceTrust
+
+CONSUMER='memory-pipeline-v1'
+L1_SYSTEM='memory.l1/1'
+EXTRACTABLE_SYSTEMS=(L1_SYSTEM,'trilium.manual/1')
+
+
+class PipelineWorker:
+    def __init__(self, store, *, transport=None):
+        self.store=store;self.transport=ModelTransport() if transport is None else transport
+        self.queue=JobQueue(store);self.models=ModelConfiguration(store)
+        self.extraction=Extraction(store,transport=self.transport);self.vectors=VectorIndex(store,transport=self.transport)
+        self.cache=MemoryCache(store,transport=self.transport)
+        self.promotion=Promotion(store)
+
+    def _authorize(self, session, scope):
+        for permission in ('read','write','work'): self.store._authorize(session,scope,permission)
+
+    def _archive(self, session, scope, source_id, source_revision):
+        return SourceArchives(self.store).ensure(session,scope,source_id,source_revision)
+
+    def _embed(self, scope, assertion, model_revision, target=None):
+        row=self.store.db.execute('SELECT current_revision FROM assertions WHERE id=? AND scope_id=?',(assertion,scope)).fetchone()
+        if not row: return None
+        if target==row[0]: target=None
+        payload={'assertion_id':assertion,'expected_assertion_revision':row[0],'expected_model_revision':model_revision,'assertion_revision':target}
+        versions=[{'type':'assertion','id':assertion,'revision':row[0]},{'type':'model_configuration','id':scope,'revision':model_revision}]
+        if target is not None and target!=row[0]:
+            accepted=self.store.db.execute("SELECT revision FROM acceptances WHERE assertion_id=? AND scope_id=? AND accepted_revision=? AND status='accepted'",(assertion,scope,target)).fetchone()
+            if not accepted: return None
+            versions.append({'type':'acceptance','id':assertion,'revision':accepted[0]})
+        return self.queue._enqueue(scope,kind='knowledge.embed',dedupe_key='embed:'+digest(payload),payload=payload,input_versions=versions)
+
+    def dispatch(self, session, scope_id, *, limit=100):
+        if type(limit) is not int or not 1<=limit<=1000: fail('INPUT_INVALID','Dispatch limit must be 1 to 1000.')
+        with self.store.transaction():
+            self._authorize(session,scope_id)
+            config=self.models.get(session,scope_id)
+            if config['values'] is None: return {'state':'blocked','reason':'MODEL_UNCONFIGURED','processed':0}
+            cursor=self.store.db.execute('SELECT last_sequence FROM pipeline_cursors WHERE scope_id=? AND consumer=?',(scope_id,CONSUMER)).fetchone()
+            after=cursor[0] if cursor else 0
+            rows=self.store.db.execute('SELECT * FROM outbox WHERE scope_id=? AND sequence>? ORDER BY sequence LIMIT ?',(scope_id,after,limit)).fetchall()
+            queued=0
+            for event in rows:
+                kind=event['event_type'];key=event['aggregate_id']
+                if kind=='source.recorded':
+                    source=self.store.db.execute('SELECT * FROM sources WHERE id=? AND scope_id=?',(key,scope_id)).fetchone()
+                    derived=self.store.db.execute('SELECT 1 FROM cache_compressions c JOIN memory_caches m ON m.id=c.cache_id AND m.scope_id=c.scope_id WHERE m.source_id=? AND c.scope_id=? AND c.to_source_revision=?',(key,scope_id,event['aggregate_revision'])).fetchone()
+                    if (source and source['system'] in EXTRACTABLE_SYSTEMS and not derived
+                            and not EvidenceTrust(self.store).lineage(scope_id,key,event['aggregate_revision'])['invalid_ancestor']):
+                        original=self.store.get_source(session,scope_id,key,event['aggregate_revision'])
+                        if original['content'].strip():
+                            archived=self._archive(session,scope_id,key,event['aggregate_revision'])
+                            self.extraction.enqueue(session,scope_id,source_id=archived,source_revision=1,model_revision=config['revision'])
+                            queued+=1
+                elif kind=='cache.updated':
+                    cache=self.store.db.execute('SELECT current_revision FROM memory_caches WHERE id=? AND scope_id=?',(key,scope_id)).fetchone()
+                    if cache and cache[0]==event['aggregate_revision']:
+                        outcome=self.cache.enqueue_compression(session,scope_id,key)
+                        queued+=int('job_id' in outcome)
+                elif kind in ('assertion.created','assertion.updated'):
+                    row=self.store.db.execute('SELECT current_revision FROM assertions WHERE id=? AND scope_id=?',(key,scope_id)).fetchone()
+                    if row and row[0]==event['aggregate_revision']:
+                        self._embed(scope_id,key,config['revision']);queued+=1
+                elif kind=='acceptance.changed':
+                    accepted=self.store.db.execute("SELECT accepted_revision FROM acceptances WHERE assertion_id=? AND scope_id=? AND status='accepted'",(key,scope_id)).fetchone()
+                    if accepted and self._embed(scope_id,key,config['revision'],accepted[0]): queued+=1
+                elif kind=='model.configuration_changed':
+                    payload={'model_revision':config['revision'],'after':''}
+                    self.queue._enqueue(scope_id,kind='pipeline.rebuild',dedupe_key='rebuild:'+digest(payload),payload=payload,
+                        input_versions=[{'type':'model_configuration','id':scope_id,'revision':config['revision']}])
+                    queued+=1
+            if rows:
+                after=rows[-1]['sequence']
+                self.store.db.execute('INSERT INTO pipeline_cursors VALUES (?,?,?) ON CONFLICT(scope_id,consumer) DO UPDATE SET last_sequence=excluded.last_sequence',(scope_id,CONSUMER,after))
+            return {'state':'dispatched','processed':len(rows),'queued_references':queued,'last_sequence':after,'page_full':len(rows)==limit}
+
+    def rebuild_one(self, session, scope_id, *, limit=100):
+        if type(limit) is not int or not 1<=limit<=100: fail('INPUT_INVALID','Rebuild page limit must be 1 to 100.')
+        with self.store.transaction():
+            self._authorize(session,scope_id)
+            job=self.queue.claim(session,scope_id,kinds=['pipeline.rebuild'])
+            if job is None: return {'state':'idle'}
+            payload=job['payload']
+            def effect():
+                phase=payload.get('phase','assertions')
+                if phase not in ('assertions','caches'): fail('INPUT_INVALID','Unknown rebuild phase.')
+                table='assertions' if phase=='assertions' else 'memory_caches'
+                rows=self.store.db.execute(f'SELECT id FROM {table} WHERE scope_id=? AND id>? ORDER BY id LIMIT ?',(scope_id,payload['after'],limit+1)).fetchall()
+                for row in rows[:limit]:
+                    if phase=='caches':
+                        self.cache.enqueue_compression(session,scope_id,row['id']);continue
+                    self._embed(scope_id,row['id'],payload['model_revision'])
+                    accepted=self.store.db.execute("SELECT accepted_revision FROM acceptances WHERE assertion_id=? AND scope_id=? AND status='accepted'",(row['id'],scope_id)).fetchone()
+                    if accepted: self._embed(scope_id,row['id'],payload['model_revision'],accepted[0])
+                more=len(rows)>limit
+                if more:
+                    next_payload={**payload,'after':rows[limit-1]['id']}
+                    self.queue._enqueue(scope_id,kind='pipeline.rebuild',dedupe_key='rebuild:'+digest(next_payload),payload=next_payload,input_versions=job['input_versions'])
+                elif phase=='assertions':
+                    next_payload={**payload,'after':'','phase':'caches'}
+                    self.queue._enqueue(scope_id,kind='pipeline.rebuild',dedupe_key='rebuild:'+digest(next_payload),payload=next_payload,input_versions=job['input_versions'])
+                return {'phase':phase,'scheduled':min(len(rows),limit),'has_more':more}
+            return self.queue.complete(session,scope_id,job['id'],job['fencing_token'],result=payload,effect=effect)
+
+    def step(self, session, scope_id, *, limit=100):
+        with self.store.transaction(): self._authorize(session,scope_id)
+        if isinstance(self.transport,ModelTransport) and not self.transport.enabled:
+            return {'state':'blocked','reason':'MODEL_DISABLED'}
+        dispatched=self.dispatch(session,scope_id,limit=limit)
+        if dispatched['state']=='blocked': return dispatched
+        rebuild=self.rebuild_one(session,scope_id)
+        extraction=self.extraction.run_one(session,scope_id)
+        # Include facts produced in this cycle before embedding; cursor and jobs commit together.
+        after_extraction=self.dispatch(session,scope_id,limit=limit)
+        embedding=self.vectors.run_one(session,scope_id)
+        compression=self.cache.run_one(session,scope_id)
+        with self.store.transaction():
+            principal=self.store._principal(session)
+            can_accept=principal['admin'] or self.store.db.execute("SELECT 1 FROM scope_grants WHERE scope_id=? AND principal_id=? AND permission='accept'",(scope_id,session.principal_id)).fetchone()
+        promotion=self.promotion.run_one(session,scope_id) if can_accept else {'state':'deferred','reason':'ACCEPT_PERMISSION_REQUIRED'}
+        return {'state':'stepped','dispatch':dispatched,'after_extraction':after_extraction,
+                'rebuild':rebuild,'extraction':extraction,'embedding':embedding,'compression':compression,'promotion':promotion}
+
+
+def load_secret_map(path):
+    """Only an explicit private file; no environment or Agent credential discovery."""
+    import os
+    import stat
+    import re
+    from .models import strict_json
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(fd,'r',encoding='utf-8') as source:
+        info=os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_mode&0o077 or info.st_uid not in (os.getuid(),0) or info.st_size>1048576:
+            raise ValueError('A private owned regular credential file is required')
+        values=strict_json(source.read(1048577))
+    if not isinstance(values,dict) or any(not isinstance(k,str) or not re.fullmatch(r'secret://[A-Za-z0-9][A-Za-z0-9/_-]{0,120}',k)
+        or not isinstance(v,str) or not v or not v.isascii() or any(c.isspace() for c in v) for k,v in values.items()):
+        raise ValueError('Invalid credential reference map')
+    return values
+
+
+def main(argv=None):
+    import argparse
+    import math
+    from pathlib import Path
+    import signal
+    import sys
+    import threading
+    from .core import PlatformStore, Session
+    parser=argparse.ArgumentParser(description='Foreground Seraph memory pipeline worker; no system installation or daemon setup.')
+    parser.add_argument('--database',required=True,type=Path)
+    parser.add_argument('--principal',required=True)
+    parser.add_argument('--scope',required=True)
+    parser.add_argument('--enable-model-network',action='store_true')
+    parser.add_argument('--model-secrets',type=Path)
+    parser.add_argument('--once',action='store_true')
+    parser.add_argument('--poll-seconds',type=float,default=2.)
+    args=parser.parse_args(argv)
+    store=None;handlers={};stop=threading.Event()
+    try:
+        if not args.database.is_file() or args.database.is_symlink() or not math.isfinite(args.poll_seconds) or not .1<=args.poll_seconds<=60:
+            raise ValueError('An existing explicit database and bounded polling interval are required')
+        secrets={} if args.model_secrets is None else load_secret_map(args.model_secrets)
+        transport=ModelTransport(enabled=args.enable_model_network,resolve_secret=lambda ref:secrets.get(ref))
+        store=PlatformStore(args.database)
+        worker=PipelineWorker(store,transport=transport);session=Session(args.principal)
+        for sig in (signal.SIGINT,signal.SIGTERM):
+            handlers[sig]=signal.signal(sig,lambda *_:stop.set())
+        while not stop.is_set():
+            outcome=worker.step(session,args.scope)
+            if args.once:
+                summary={'state':outcome['state']}
+                if 'reason' in outcome: summary['reason']=outcome['reason']
+                for kind in ('extraction','embedding','rebuild','compression','promotion'):
+                    if kind in outcome: summary[kind]=outcome[kind]['state']
+                print(json.dumps(summary,sort_keys=True))
+                if outcome['state']!='stepped': return 2
+                states=[outcome[kind]['state'] for kind in ('extraction','embedding','rebuild','compression','promotion') if kind in outcome]
+                if 'failed' in states: return 1
+                if 'retry_wait' in states: return 3
+                return 0
+            if outcome['state']=='blocked':
+                print(outcome['reason'],file=sys.stderr)
+                return 2
+            stop.wait(args.poll_seconds)
+        return 0
+    except PlatformError as exc:
+        print(exc.code,file=sys.stderr);return 1
+    except Exception:
+        print('WORKER_FAILED',file=sys.stderr);return 1
+    finally:
+        for sig,handler in handlers.items(): signal.signal(sig,handler)
+        if store is not None: store.close()
+
+
+if __name__=='__main__':
+    raise SystemExit(main())

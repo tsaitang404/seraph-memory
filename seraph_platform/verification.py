@@ -1,0 +1,93 @@
+"""Agent verification leases and evidence reports; proposals do not grant trust."""
+import json
+import math
+from .core import fail, text, encode, digest
+from .queue import JobQueue
+from .review import KnowledgeReview
+
+
+class Verification:
+    KINDS = ('knowledge.verify','knowledge.adjudicate')
+
+    def __init__(self, store):
+        self.store = store
+        self.queue = JobQueue(store)
+        self.review = KnowledgeReview(store)
+
+    def _job(self, session, scope, job_id):
+        self.store._authorize(session,scope,'read')
+        job = self.queue.get(session,scope,job_id)
+        if job['kind'] not in self.KINDS:
+            fail('NOT_FOUND','Verification task is unavailable.')
+        return job
+
+    def get(self, session, scope_id, job_id):
+        with self.store.transaction():
+            return self._job(session,scope_id,job_id)
+
+    def claim(self, session, scope_id, *, stage='verify', lease_seconds=60):
+        if stage not in ('verify','adjudicate'):
+            fail('INPUT_INVALID','Unknown verification stage.')
+        with self.store.transaction():
+            self.store._authorize(session,scope_id,'read')
+            if stage == 'adjudicate': self.store._authorize(session,scope_id,'accept')
+            return self.queue.claim(session,scope_id,kinds=['knowledge.'+stage],lease_seconds=lease_seconds)
+
+    def heartbeat(self, session, scope_id, job_id, fencing_token, *, lease_seconds=60):
+        with self.store.transaction():
+            job=self._job(session,scope_id,job_id)
+            if job['kind']=='knowledge.adjudicate': self.store._authorize(session,scope_id,'accept')
+            return self.queue.heartbeat(session,scope_id,job_id,fencing_token,lease_seconds=lease_seconds)
+
+    def retry(self, session, scope_id, job_id, fencing_token, *, error_code, retryable=True):
+        with self.store.transaction():
+            job=self._job(session,scope_id,job_id)
+            if job['kind']=='knowledge.adjudicate': self.store._authorize(session,scope_id,'accept')
+            return self.queue.retry(session,scope_id,job_id,fencing_token,error_code=error_code,retryable=retryable)
+
+    def report(self, session, scope_id, job_id, fencing_token, *, outcome, confidence,
+               evidence, reason, apply_assessment=False):
+        if outcome not in ('verified','rejected','uncertain') or type(apply_assessment) is not bool:
+            fail('INPUT_INVALID','Invalid verification outcome or application mode.')
+        if type(confidence) not in (int,float) or not math.isfinite(confidence) or not 0<=confidence<=1:
+            fail('INPUT_INVALID','Explicit finite confidence is required.')
+        if not isinstance(evidence,list) or not evidence or len(evidence)>98:
+            fail('EVIDENCE_REQUIRED','Archived evidence references are required.')
+        evidence=json.loads(encode(evidence)); reason=text(reason,'reason',2000)
+        submission={'outcome':outcome,'confidence':confidence,'evidence':evidence,'reason':reason,'apply_assessment':apply_assessment}
+        with self.store.transaction():
+            job=self._job(session,scope_id,job_id)
+            if apply_assessment or job['kind']=='knowledge.adjudicate':
+                self.store._authorize(session,scope_id,'accept')
+            if job['kind']=='knowledge.adjudicate' and not apply_assessment:
+                fail('INPUT_INVALID','Adjudication must explicitly apply its reviewed assessment.')
+            def effect():
+                payload=job['payload']
+                record=self.store.get_assertion(session,scope_id,payload['assertion_id'])
+                attached={(r['source_id'],r['source_revision']) for r in record['evidence']}
+                seen=set()
+                for ref in evidence:
+                    if (not isinstance(ref,dict) or set(ref)!={'source_id','source_revision'}
+                            or not isinstance(ref['source_id'],str) or type(ref['source_revision']) is not int):
+                        fail('INPUT_INVALID','Invalid evidence reference.')
+                    key=(ref['source_id'],ref['source_revision'])
+                    if key not in attached or key in seen:
+                        fail('EVIDENCE_REQUIRED','Evidence must uniquely reference the task knowledge revision.')
+                    seen.add(key)
+                    current=self.store.db.execute('SELECT current_revision FROM sources WHERE id=? AND scope_id=?',(key[0],scope_id)).fetchone()
+                    if not current or current[0]!=key[1]: fail('REVISION_CONFLICT','Evidence changed during verification.')
+                result={'submission':submission,'reporter_id':session.principal_id,'applied':False}
+                if apply_assessment:
+                    result['review']=self.review.assess(session,scope_id,payload['assertion_id'],
+                        assertion_revision=payload['assertion_revision'],expected_review_revision=payload['review_revision'],
+                        status='needs_review' if outcome=='uncertain' else outcome,confidence=confidence,evidence=evidence,reason=reason,
+                        operation_id=f'verification:{job_id}:{fencing_token}')
+                    result['applied']=True
+                else:
+                    inputs=job['input_versions'] + [{'type':'source','id':r['source_id'],'revision':r['source_revision']} for r in evidence]
+                    followup=self.queue._enqueue(scope_id,kind='knowledge.adjudicate',dedupe_key=f'adjudicate:{job_id}:{digest(submission)}',
+                        payload={**payload,'report_job_id':job_id,'proposal':submission,'reporter_id':session.principal_id},input_versions=inputs)
+                    result['adjudication_job_id']=followup['id']
+                self.store._event(scope_id,'verification',job_id,fencing_token,'verification.reported',f'verification:{job_id}:{fencing_token}')
+                return result
+            return self.queue.complete(session,scope_id,job_id,fencing_token,result=submission,effect=effect)

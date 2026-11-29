@@ -1,0 +1,117 @@
+"""Deterministic lexical retrieval over authorized current database revisions.
+
+This baseline does not claim semantic/vector search. Results retain evidence and
+L3 acceptance revision separately from the current L2 candidate revision.
+"""
+import base64
+from datetime import datetime, timezone
+import json
+import unicodedata
+from .core import fail, digest
+
+
+def normalized(value):
+    return ' '.join(unicodedata.normalize('NFKC', value).casefold().split())
+
+
+class Retrieval:
+    def __init__(self, store):
+        self.store = store
+
+    def search(self, session, scope_id, *, query, layer='L2', limit=20, cursor=None, min_confidence=None):
+        if not isinstance(query, str) or not query.strip() or len(query) > 500:
+            fail('INPUT_INVALID', 'A query of 1 to 500 characters is required.')
+        if layer not in ('L2', 'L3') or type(limit) is not int or not 1 <= limit <= 100:
+            fail('INPUT_INVALID', 'Invalid retrieval layer or page size.')
+        import math
+        if min_confidence is not None and (type(min_confidence) not in (int,float) or not math.isfinite(min_confidence) or not 0 <= min_confidence <= 1):
+            fail('INPUT_INVALID', 'Confidence threshold must be between zero and one.')
+        terms = list(dict.fromkeys(normalized(query).split()))
+        query_digest = digest({'scope': scope_id, 'query': normalized(query), 'layer': layer, 'limit': limit, 'min_confidence': min_confidence})
+        with self.store.transaction():
+            self.store._authorize(session, scope_id, 'read')
+            watermark = self.store.db.execute('SELECT COALESCE(MAX(sequence),0) FROM outbox WHERE scope_id=?', (scope_id,)).fetchone()[0]
+            offset = 0
+            page = None
+            if cursor is not None:
+                try:
+                    if not isinstance(cursor, str) or len(cursor) > 2000: raise ValueError()
+                    page = json.loads(base64.b64decode(cursor.encode('ascii'), altchars=b'-_', validate=True))
+                    if set(page) != {'offset', 'watermark', 'query_digest', 'results_digest'} or type(page['offset']) is not int or page['offset'] < 0: raise ValueError()
+                except (ValueError, TypeError, UnicodeError):
+                    fail('INPUT_INVALID', 'Invalid retrieval cursor.')
+                if page['query_digest'] != query_digest or page['watermark'] != watermark:
+                    fail('CURSOR_STALE', 'Query or knowledge changed; restart pagination.')
+                offset = page['offset']
+            found = self._eligible(session,scope_id,layer,min_confidence,terms)
+            found.sort(key=lambda r: (-r['score'], r['assertion_id']))
+            results_digest = digest(found)
+            if page is not None and page['results_digest'] != results_digest:
+                fail('CURSOR_STALE', 'Eligible knowledge changed; restart pagination.')
+            next_cursor = None
+            if offset + limit < len(found):
+                next_cursor = base64.urlsafe_b64encode(json.dumps({'offset': offset+limit, 'watermark': watermark, 'query_digest': query_digest, 'results_digest': results_digest}, sort_keys=True).encode()).decode()
+            return {'items': found[offset:offset+limit], 'total': len(found), 'next_cursor': next_cursor,
+                    'watermark': watermark, 'method': 'lexical', 'layer': layer}
+
+
+    def _source_eligible(self,scope_id,source_id,source_revision,current_revision,trust=None):
+        from .trust import EvidenceTrust
+        trust=EvidenceTrust(self.store) if trust is None else trust
+        if source_revision!=current_revision or trust.lineage(scope_id,source_id,source_revision)['invalid_ancestor']:
+            return False
+        suppressed = self.store.db.execute('''SELECT 1 FROM trilium_notes n
+            JOIN migration_decision_heads h ON h.batch_id=n.batch_id AND (h.review_id='note:'||n.note_id OR h.review_id='invalid:note:'||n.note_id)
+            JOIN migration_decision_events e ON e.id=h.event_id
+            WHERE n.scope_id=? AND n.source_id=? AND e.action IN ('historical','retract') LIMIT 1''', (scope_id, source_id)).fetchone()
+        return not bool(suppressed)
+
+    def _eligible(self, session, scope_id, layer, min_confidence, terms=None):
+        self.store._authorize(session,scope_id,'read')
+        from .trust import EvidenceTrust
+        trust=EvidenceTrust(self.store)
+        names = {r['id']: r['name'] for r in self.store.db.execute('SELECT e.id,r.name FROM entities e JOIN entity_revisions r ON r.entity_id=e.id AND r.revision=e.current_revision WHERE e.scope_id=?', (scope_id,))}
+        sql = '''SELECT a.id,a.current_revision,c.accepted_revision,c.revision AS acceptance_revision,c.status,
+                        r.revision,r.body_json,v.assertion_revision AS reviewed_revision,v.status AS review_status,v.confidence,v.revision AS review_revision
+                 FROM assertions a LEFT JOIN acceptances c ON c.assertion_id=a.id
+                 JOIN assertion_revisions r ON r.assertion_id=a.id AND r.revision='''
+        sql += ('c.accepted_revision' if layer == 'L3' else 'a.current_revision')
+        sql += ' LEFT JOIN review_revisions v ON v.assertion_id=a.id AND v.assertion_revision=r.revision AND v.revision=(SELECT MAX(rv.revision) FROM review_revisions rv WHERE rv.assertion_id=a.id AND rv.assertion_revision=r.revision) WHERE a.scope_id=?'
+        now = datetime.fromtimestamp(self.store.clock(), timezone.utc)
+        found = []
+        for row in self.store.db.execute(sql, (scope_id,)):
+            if row['status'] in ('disputed', 'retracted') or (layer == 'L3' and row['status'] != 'accepted'):
+                continue
+            if layer=='L3':
+                managed=self.store.db.execute('SELECT 1 FROM promotion_records WHERE scope_id=? AND assertion_id=? AND acceptance_revision=?',(scope_id,row['id'],row['acceptance_revision'])).fetchone()
+                if managed:
+                    from .promotion import Promotion
+                    if not Promotion(self.store).check(session,scope_id,row['id'],assertion_revision=row['revision'])['ready']:
+                        continue
+            assessed = row['reviewed_revision'] == row['revision']
+            if assessed and row['review_status'] in ('needs_review','rejected'):
+                continue
+            if min_confidence is not None and (not assessed or row['review_status'] != 'verified' or row['confidence'] is None or row['confidence'] < min_confidence):
+                continue
+            body = json.loads(row['body_json'])
+            if any(body.get(key) and ((datetime.fromisoformat(body[key].replace('Z','+00:00')) > now) if key=='valid_from' else (datetime.fromisoformat(body[key].replace('Z','+00:00')) <= now)) for key in ('valid_from','valid_until')):
+                continue
+            evidence = []
+            for source in self.store.db.execute('''SELECT v.source_id,v.source_revision,s.current_revision
+                    FROM assertion_evidence v JOIN sources s ON s.id=v.source_id AND s.scope_id=v.scope_id
+                    WHERE v.assertion_id=? AND v.assertion_revision=?''', (row['id'], row['revision'])):
+                if self._source_eligible(scope_id,source['source_id'],source['source_revision'],source['current_revision'],trust):
+                    evidence.append({'source_id': source['source_id'], 'source_revision': source['source_revision']})
+            if not evidence:
+                continue
+            searchable = normalized(' '.join([body['text'], body.get('predicate',''), names.get(body.get('subject_id'),''), names.get(body.get('object_entity_id'),'')]))
+            if terms is not None and not all(term in searchable for term in terms):
+                continue
+            found.append({'assertion_id': row['id'], 'revision': row['revision'],
+                          'current_revision': row['current_revision'], 'layer': layer,
+                          'acceptance_revision': row['acceptance_revision'], 'body': body,
+                          'evidence': sorted(evidence, key=lambda e: (e['source_id'],e['source_revision'])),
+                          'confidence': row['confidence'] if assessed else None,
+                          'review_status': row['review_status'] if assessed else 'unassessed',
+                          'score': sum(searchable.count(term) for term in (terms or []))})
+        return found

@@ -176,3 +176,27 @@ python3 -m unittest discover -s tests -p 'test_regressions.py' -v
 离线验收：`python3 -m unittest discover -s tests -p 'test_platform_core.py' -v`。
 
 [迁移可行性与放行条件](docs/design/migration-feasibility.md) 包含已有脱敏快照的隔离试导入结果；未执行线上迁移。
+
+## 本地离线迁移器
+
+[离线迁移器与验收](docs/design/offline-importer.md) 支持旧 ID 和 Trilium noteId 持久映射、幂等导入、逐项对账及独立导入范围撤回。通过 `scripts/migrate_offline.py plan` 可先使用临时库验证；不连接线上，当前不支持增量批次或服务切换。当前持久化核心 schema 29，按版本追加升级，保留旧记录。
+
+## Arch Linux 包
+
+[PKGBUILD 与包验收说明](docs/design/arch-package.md)。`python3 scripts/build_arch_package.py` 构建包含持久化核心、离线迁移、认证工具接口与处理/同步组件的 pacman 预览包；`scripts/verify_arch_package.py` 可在项目目录解包验证，无需系统安装。包命令为 `seraph-memory-migrate`。
+
+## 本地身份核查清单
+
+[只读身份与失效引用核查](docs/design/identity-review.md)：生成笔记候选、类型/关系依据、失效引用和历史导出背景，不自动创建、合并、绑定或恢复知识。私有明细只写入项目 artifacts。
+
+## 线上迁移总目标
+
+[阶段计划与最终放行条件](docs/design/online-migration-goal.md)。总目标持续到真实 Agent 线上切换和恢复验收通过；离线工具、安装包及候选清单完成不代表迁移完成。
+
+## 本机认证工具服务
+
+[接口与检索边界](docs/design/local-tool-service.md)：以已有平台库运行 `python3 -m seraph_platform.service`，只监听本机；提供受凭据及 scope 双重约束的读写工具和当前版本关键词检索。已提供本机 MCP JSON 响应传输；已实现向量接口与 Hermes 本地适配；真实模型服务和线上接入仍待验收，未部署线上。
+
+## 自动处理工作进程
+
+[归档、提取与向量流水线](docs/design/pipeline-worker.md) 提供独立前台 worker 与单次处理工具，按事件归档 L1、提取候选知识并构建向量，支持重启续跑和模型变更后的分页重建。模型网络默认关闭；本地测试通过，不代表线上已部署。

@@ -1,0 +1,31 @@
+# 持久化反馈与置信度审核
+
+schema v4 追加 knowledge_feedback、review_revisions、review_heads。反馈与审核历史不可覆盖；单一头指针表示最新审核修订。迁移在现有核心迁移事务中追加执行，保留原始知识、旧映射和 L3 采信记录。本轮未操作线上，也未重建旧 pacman 包。
+
+MCP 暴露 knowledge_feedback、knowledge_assess、knowledge_review_get，继续使用服务器解析身份、凭据 scope 上限和实时授权。反馈要求 write，正式审核要求 accept；读取要求 read。API 不能提交 principal_id 或将模型返回的分数自动当成权限。
+
+## 状态与版本
+
+反馈 kind 为 wrong、uncertain 或 helpful，必须给 assertion_revision、理由和 operation_id。只允许对当前知识版本反馈，旧反馈不能追溯修改纠错后的版本。wrong/uncertain 将该修订置为 needs_review，清空已知置信度并暂停默认召回；helpful 只记录意见，不加分、不解除审核，也不自动晋升。
+
+首次进入 needs_review 在同一事务生成 knowledge.verify 任务。相同审核状态下的重复负面反馈保留独立意见但复用任务；同 operation_id 重试复用原收据。任务输入绑定 assertion 和 review 两种版本。人工正式查实或知识纠错后，旧任务会在领取/完成时被识别为 superseded。新反馈周期生成新审核修订和任务，不复活已完成任务。
+
+正式审核必须同时匹配 assertion_revision 和 expected_review_revision，并引用该断言修订上已归档且仍为当前修订的证据。只支持 verified、rejected、needs_review，分数必须是有限 0..1 数值；空证据、外来证据、旧来源、布尔值或 NaN 拒绝。审核者对证据真实性负责，关联证据校验不等于平台已自动查实来源。
+
+置信度目前是具权限审核者明确给出的策略分，不是经过校准的概率，也没有按反馈次数、相同文本或模型自评自动累加。自动证据评分、来源独立性、阈值配置和模型审核仍待实现。
+
+## 召回、晋升和队列
+
+默认 L2/L3 检索排除相应修订的 needs_review/rejected。未审核新修订返回 unassessed、confidence=null，不继承旧修订的分数或负面反馈。min_confidence 是明确的查询条件，指定后只返回当前对应修订已 verified 且达到阈值的记录；未设此条件的 L2 仍允许召回无争议候选，不能把它当成可信结论。
+
+L3 仍使用独立接受版本；该版本被反馈标记待核实后也退出默认召回。核心 accept 阻止将处于审核暂停或拒绝状态的修订重新采信，须先正式解除审核。verified 不自动写 L3，也不绕过现有 accept CAS 和权限。
+
+JobQueue 新增 review 版本引用，确保审核改变会使旧查实任务失效。任务产生与反馈/审核/outbox/收据共用事务，入队失败不会留下半条反馈。这里只实现持久化任务与失效机制，尚无真实 Agent 查实消费者或后台模型执行器，不能把任务入队当作查实完成。
+
+## 验收
+
+9 项审核专项测试覆盖负面暂停、重复反馈去重、正面不抬分、权限、双版本冲突、来源证据检查、纠错隔离、查询分数阈值、任务失效、L3 暂停、原子失败和不可变历史；另 1 项真实 MCP HTTP 测试验证负面反馈退出检索及普通 Agent 无法自授置信度。全仓测试结果见本轮运行记录，不代表生产或真实模型效果。
+
+后续已补 [Agent 查实与裁决工具](verification-agent-tools.md)：支持领取、续约、重试、回报和特权裁决；本地验证通过，但仍无线上真实消费者或自动模型查实服务。
+
+后续已接 [持久化阈值策略](automation-policy.md)：默认正式分数低于 0.65 时自动暂停并查实；阈值可按 scope 配置。分数本身仍来自具权限的正式审核，尚无自动证据评分或模型自评采信。

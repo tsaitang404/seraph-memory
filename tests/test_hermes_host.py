@@ -1,0 +1,296 @@
+"""Opt-in real local Hermes MemoryManager integration; no host config is reused.
+
+Run with SERAPH_HERMES_SOURCE=/absolute/checkout. Missing optional checkout skips.
+"""
+import json
+import os
+import re
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+import test_platform_service as fixtures
+
+
+@unittest.skipUnless(os.environ.get('SERAPH_HERMES_SOURCE'), 'Explicit Hermes checkout required')
+class HermesHostTests(unittest.TestCase):
+    def setUp(self):
+        self.fixture = fixtures.ServiceTests()
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.doCleanups)
+
+    def host(self, code, *, legacy_instance_id=None):
+        prefix = '''import json,os,sys
+from pathlib import Path
+d=json.load(sys.stdin)
+sys.path.insert(0,d['hermes'])
+if os.environ.get('SERAPH_PLATFORM_TEST_SITE'):
+    sys.path.insert(0,os.environ['SERAPH_PLATFORM_TEST_SITE'])
+    import seraph_platform
+    assert Path(seraph_platform.__file__).resolve().is_relative_to(Path(os.environ['SERAPH_PLATFORM_TEST_SITE']))
+os.environ['HERMES_HOME']=d['home']
+from agent.memory_manager import MemoryManager
+import agent.memory_manager,agent.memory_provider
+assert Path(agent.memory_manager.__file__).resolve().is_relative_to(Path(d['hermes']).resolve())
+assert Path(agent.memory_provider.__file__).resolve().is_relative_to(Path(d['hermes']).resolve())
+from seraph_platform.client import PlatformClient,ClientError
+from seraph_platform.delivery import SessionDelivery
+from seraph_platform.hermes_adapter import provider_class
+c=PlatformClient(d['endpoint'],d['scope'],'secret://agent',lambda _:d['token'])
+q=SessionDelivery(d['queue'],c)
+p=provider_class()(c,archive_sessions=True,producer_id='fixture',delivery=q,legacy_instance_id=d.get('legacy_instance_id'))
+m=MemoryManager()
+m.add_provider(p)
+m.initialize_all('fixture-session',hermes_home=d['home'])
+'''
+        home = Path(self.fixture.temp.name)/'hermes-profile'
+        home.mkdir(mode=0o700)
+        data = {'hermes':os.environ['SERAPH_HERMES_SOURCE'],'home':str(home),
+                'queue':str(Path(self.fixture.temp.name)/'delivery.db'),
+                'endpoint':f'http://127.0.0.1:{self.fixture.server.server_port}',
+                'scope':self.fixture.scope,'token':self.fixture.token,'legacy_instance_id':legacy_instance_id}
+        environment = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
+        executable = os.environ.get('SERAPH_HERMES_PYTHON',sys.executable)
+        run = subprocess.run([executable,'-c',prefix+code],input=json.dumps(data),
+            cwd=Path(__file__).resolve().parents[1],env=environment,
+            text=True,capture_output=True,timeout=20)
+        # Keep external host logs out of test output; failures expose only exit status.
+        frames = re.findall(r'File "([^"]+)", line (\d+)',run.stderr)[-3:]
+        error_type = run.stderr.strip().splitlines()[-1].split(':')[0] if run.stderr.strip() else 'unknown'
+        safe = error_type if re.fullmatch('[A-Za-z.]+Error',error_type) else 'host failure'
+        self.assertEqual(run.returncode,0, f'Hermes host integration failed: {safe}; '+str([(Path(p).name,n) for p,n in frames]))
+        return json.loads(run.stdout.strip().splitlines()[-1])
+
+    def test_real_registration_and_normalized_checkpoint(self):
+        result = self.host('''
+assert m.supports_pre_compress_checkpoint()
+assert m.get_provider('seraph') is p
+source=json.loads(m.handle_tool_call('seraph_source_record',{
+    'system':'host.fixture','external_id':'host-fact','content':'Synthetic host memory','operation_id':'host-source'}))['result']
+fact=json.loads(m.handle_tool_call('seraph_assertion_create',{
+    'body':{'text':'Synthetic host memory'},'source_id':source['source_id'],
+    'source_revision':1,'operation_id':'host-fact'}))['result']
+found=json.loads(m.handle_tool_call('seraph_memory_search',{'query':'Synthetic host'}))['result']
+assert found['items'][0]['assertion_id']==fact['assertion_id']
+updated=json.loads(m.handle_tool_call('seraph_assertion_revise',{
+    'assertion_id':fact['assertion_id'],'body':{'text':'Updated host fact'},
+    'source_id':source['source_id'],'source_revision':1,'expected_revision':1,
+    'reason':'Synthetic correction','operation_id':'host-correction'}))['result']
+assert json.loads(m.handle_tool_call('seraph_memory_search',{'query':'Synthetic host'}))['result']['total']==0
+assert json.loads(m.handle_tool_call('seraph_memory_search',{'query':'Updated host'}))['result']['items'][0]['revision']==2
+assert m.on_pre_compress([{'role':'user','content':'Raw-only synthetic marker'}],
+    evidence_messages=[{'role':'user','content':'Normalized synthetic evidence'}],require_checkpoint=True)==''
+print(json.dumps({'archive':p.archive_status(),'providers':len(m.providers)}))
+m.shutdown_all()
+q.close()
+''')
+        self.assertEqual(result['archive']['state'],'stored')
+        source = self.fixture.store.db.execute('SELECT content FROM source_revisions WHERE source_id=?',
+                                               (result['archive']['source_id'],)).fetchone()[0]
+        self.assertIn('Normalized synthetic evidence',source)
+        self.assertNotIn('Raw-only synthetic marker',source)
+
+    def test_real_old_tool_alias_read_and_feedback(self):
+        from seraph_platform.importer import OfflineImporter
+        OfflineImporter(self.fixture.store).import_data(self.fixture.owner,self.fixture.scope,instance_id='host-legacy',
+            data={'entities':[{'entity_id':17,'name':'Legacy host','entity_type':'unknown'}],
+                  'facts':[{'fact_id':42,'content':'Legacy host fact','trust_score':.8,'category':'project'}]})
+        result=self.host('''
+found=json.loads(m.handle_tool_call('fact_store',{'action':'search','query':'Legacy host'}))
+assert found['results'][0]['fact_id']==42
+entity=json.loads(m.handle_tool_call('fact_store',{'action':'get_entity','entity_id':17}))
+assert entity['entity_type']=='unknown' and entity['entity_revision']==1 and entity['identity_only']
+typed={'action':'update_entity_type','entity_id':17,'entity_type':'host'}
+corrected_type=json.loads(m.handle_tool_call('fact_store',typed,tool_call_id='host-entity-type'))
+assert corrected_type['updated'] and corrected_type['entity_revision']==2
+assert corrected_type==json.loads(m.handle_tool_call('fact_store',typed,tool_call_id='host-entity-type'))
+assert json.loads(m.handle_tool_call('fact_store',{'action':'get_entity','entity_id':17}))['entity_type']=='host'
+historical=c.call('entity_get',{'entity_id':entity['native_entity_id'],'entity_revision':1})
+assert historical['type_key']=='unknown'
+contradictions=json.loads(m.handle_tool_call('fact_store',{'action':'contradict'}))
+assert contradictions['results']==[] and not contradictions['analysis_performed']
+assert contradictions['reason']=='NO_ARCHIVED_HRR_VECTORS' and not contradictions['absence_proves_consistency']
+args={'action':'unhelpful','fact_id':42}
+first=json.loads(m.handle_tool_call('fact_feedback',args,tool_call_id='host-legacy-feedback'))
+assert first['review_required'] and not first['confidence_increased']
+assert first==json.loads(m.handle_tool_call('fact_feedback',args,tool_call_id='host-legacy-feedback'))
+assert json.loads(m.handle_tool_call('fact_store',{'action':'search','query':'Legacy host'}))['count']==0
+add={'action':'add','content':'Added through the old host tool','category':'project'}
+added=json.loads(m.handle_tool_call('fact_store',add,tool_call_id='host-legacy-add'))
+assert added['fact_id']==43 and added['status']=='added'
+assert added==json.loads(m.handle_tool_call('fact_store',add,tool_call_id='host-legacy-add'))
+fresh=json.loads(m.handle_tool_call('fact_store',{'action':'search','query':'old host tool'}))
+assert fresh['results'][0]['fact_id']==43 and fresh['results'][0]['trust_score'] is None
+update={'action':'update','fact_id':43,'content':'Corrected through the old host tool'}
+corrected=json.loads(m.handle_tool_call('fact_store',update,tool_call_id='host-legacy-update'))
+assert corrected['updated'] and corrected['fact_revision']==2
+assert corrected==json.loads(m.handle_tool_call('fact_store',update,tool_call_id='host-legacy-update'))
+fresh=json.loads(m.handle_tool_call('fact_store',{'action':'search','query':'old host tool'}))
+assert fresh['results'][0]['fact_id']==43 and fresh['results'][0]['fact_revision']==2
+remove={'action':'remove','fact_id':43}
+withdrawn=json.loads(m.handle_tool_call('fact_store',remove,tool_call_id='host-legacy-remove'))
+assert withdrawn['removed'] and withdrawn['history_preserved']
+assert withdrawn==json.loads(m.handle_tool_call('fact_store',remove,tool_call_id='host-legacy-remove'))
+assert json.loads(m.handle_tool_call('fact_store',{'action':'search','query':'old host tool'}))['count']==0
+again=json.loads(m.handle_tool_call('fact_store',add,tool_call_id='host-legacy-readd'))
+assert again['fact_id']==44 and again['status']=='review_required'
+print(json.dumps({'legacy_feedback':True}))
+m.shutdown_all();q.close()
+''',legacy_instance_id='host-legacy')
+        self.assertTrue(result['legacy_feedback'])
+        self.assertEqual(self.fixture.store.db.execute('SELECT COUNT(*) FROM knowledge_feedback').fetchone()[0],1)
+
+    def test_real_host_propagates_checkpoint_failure_and_keeps_pending(self):
+        result = self.host('''
+original=c._resolver
+c._resolver=lambda _: 'invalid-synthetic-credential-value'
+failed=False
+try:
+    m.on_pre_compress([{'role':'user','content':'Synthetic evidence'}],require_checkpoint=True)
+except ClientError:
+    failed=True
+assert failed
+assert q.status()['pending']==1
+c._resolver=original
+assert q.retry_pending()=={'stored':1,'failed':0}
+print(json.dumps({'failed':failed,'pending':q.status()['pending']}))
+m.shutdown_all()
+q.close()
+''')
+        self.assertEqual(result,{'failed':True,'pending':0})
+
+    def test_configured_entrypoint_via_real_provider_collector(self):
+        result = self.host('''
+import importlib.util
+spec=importlib.util.spec_from_file_location('seraph_entrypoint_fixture',Path.cwd()/'packaging/hermes/seraph/__init__.py')
+module=importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+register=module.register
+from plugins.memory import _ProviderCollector
+from tools.memory_tool_store import MemoryStore
+from seraph_platform.file_bridge import fingerprint
+store=MemoryStore()
+assert store.add('memory','Initial bound synthetic file')['success']
+memory_path=Path(d['home'])/'memories/MEMORY.md'
+cache=c.call('memory_cache_create',{'name':'bound/MEMORY.md','content':memory_path.read_text(),
+    'auto_compress':False,'operation_id':'bound-cache'})['cache_id']
+credential=Path(d['home'])/'credentials.json'
+credential.write_text(json.dumps({'secret://agent':d['token']}))
+credential.chmod(0o600)
+config={'endpoint':d['endpoint'],'scope_id':d['scope'],'credential_ref':'secret://agent',
+        'credential_file':str(credential),'archive_sessions':True,'producer_id':'entrypoint-fixture',
+        'delivery_path':str(Path(d['home'])/'pending.db'),
+        'file_bindings':{'memory':{'cache_id':cache,'state_path':str(Path(d['home'])/'file-binding.json'),
+                                 'initial_hash':fingerprint(memory_path.read_text()),'initial_revision':1}}}
+(Path(d['home'])/'config.yaml').write_text(json.dumps({'plugins':{'seraph':{'platform':config}}}))
+collector=_ProviderCollector('seraph',register_skills=False)
+collector.collect(register)
+remote=collector.provider
+assert remote is not None
+host=MemoryManager()
+host.add_provider(remote)
+host.initialize_all('entrypoint-session',hermes_home=d['home'])
+host.notify_memory_tool_write({'success':False},{'action':'add','target':'memory','content':'Not committed'})
+host.notify_memory_tool_write({'success':True,'staged':True},{'action':'add','target':'memory','content':'Only staged'})
+assert json.loads(host.handle_tool_call('seraph_file_status',{'target':'memory'}))['result']=={'state':'not_checked'}
+write=store.add('memory','Committed synthetic delta')
+host.notify_memory_tool_write(write,{'action':'add','target':'memory','content':'Committed synthetic delta'})
+assert c.call('memory_cache_get',{'cache_id':cache})['content']==memory_path.read_text()
+assert 'Initial bound synthetic file' in c.call('memory_cache_get',{'cache_id':cache})['content']
+assert json.loads(host.handle_tool_call('seraph_file_status',{'target':'memory'}))['result']['state']=='pushed'
+assert json.loads(host.handle_tool_call('seraph_file_sync',{'target':'memory','path':'forbidden'}))['error']=='CLIENT_ARGUMENTS'
+c.call('memory_cache_write',{'cache_id':cache,'content':'Divergent remote text',
+    'expected_revision':2,'reason':'Synthetic conflict','operation_id':'conflict-remote'})
+local=store.add('memory','Divergent local text')
+host.notify_memory_tool_write(local,{'action':'add','target':'memory','content':'Divergent local text'})
+status=json.loads(host.handle_tool_call('seraph_file_status',{'target':'memory'}))['result']
+assert status=={'state':'failed','error':'FILE_CONFLICT'}
+assert 'Divergent local text' in memory_path.read_text()
+assert c.call('memory_cache_get',{'cache_id':cache})['content']=='Divergent remote text'
+host.on_pre_compress([{'content':'Configured synthetic checkpoint'}],require_checkpoint=True)
+assert remote.archive_status()['state']=='stored'
+try:
+    remote.initialize('wrong-profile',hermes_home=str(Path(d['home'])/'other'))
+    raise AssertionError('Cross-profile initialization accepted')
+except ClientError as e:
+    assert e.code=='CLIENT_PROFILE_MISMATCH'
+credential.write_text(json.dumps({'secret://agent':'invalid-synthetic-credential-value'}))
+try:
+    host.on_pre_compress([{'content':'Recoverable synthetic checkpoint'}],require_checkpoint=True)
+    raise AssertionError('Failed checkpoint accepted')
+except ClientError:
+    pass
+host.shutdown_all()
+credential.write_text(json.dumps({'secret://agent':d['token']}))
+again=_ProviderCollector('seraph',register_skills=False)
+again.collect(register)
+restored=again.provider
+next_host=MemoryManager()
+next_host.add_provider(restored)
+next_host.initialize_all('next-session',hermes_home=d['home'])
+assert restored.recovery_status()=={'stored':1,'failed':0}
+print(json.dumps({'restored':restored.recovery_status(),'name':restored.name}))
+next_host.shutdown_all()
+m.shutdown_all()
+q.close()
+''')
+        self.assertEqual(result,{'restored':{'stored':1,'failed':0},'name':'seraph'})
+
+    def test_real_memory_store_lock_preserves_concurrent_local_edit(self):
+        result = self.host('''
+import threading
+from tools.memory_tool_store import MemoryStore
+from seraph_platform.file_bridge import CacheFileBridge,fingerprint
+store=MemoryStore()
+assert store.add('memory','Synthetic first entry')['success']
+path=Path(d['home'])/'memories/MEMORY.md'
+original=path.read_text()
+cache=c.call('memory_cache_create',{'name':'hermes/MEMORY.md','content':original,
+    'auto_compress':False,'operation_id':'host-file-cache'})['cache_id']
+bridge=CacheFileBridge(c,cache_id=cache,path=path,state_path=Path(d['home'])/'file-state.json',lock=MemoryStore._file_lock)
+bridge.bind(expected_local_hash=fingerprint(original),expected_revision=1)
+assert store.add('memory','Synthetic second entry')['success']
+assert bridge.sync()=={'state':'pushed','revision':2}
+c.call('memory_cache_write',{'cache_id':cache,'content':'Remote synthetic revision',
+    'expected_revision':2,'reason':'Synthetic edit','operation_id':'host-remote-edit'})
+held=threading.Event()
+release=threading.Event()
+done=threading.Event()
+results={}
+class BlockingClient:
+    binding_id=c.binding_id
+    def call(self,name,args):
+        result=c.call(name,args)
+        if name=='memory_cache_get':
+            held.set()
+            assert release.wait(5)
+        return result
+blocked=CacheFileBridge(BlockingClient(),cache_id=cache,path=path,state_path=Path(d['home'])/'file-state.json',lock=MemoryStore._file_lock)
+def pull():
+    results['pull']=blocked.sync()
+def add():
+    results['add']=store.add('memory','Concurrent synthetic entry')
+    done.set()
+reader=threading.Thread(target=pull)
+reader.start()
+assert held.wait(5)
+writer=threading.Thread(target=add)
+writer.start()
+assert not done.wait(.1)
+release.set()
+reader.join(5)
+writer.join(5)
+assert not reader.is_alive() and not writer.is_alive()
+assert results['pull']=={'state':'pulled','revision':3}
+assert results['add']['success']
+assert 'Remote synthetic revision' in path.read_text() and 'Concurrent synthetic entry' in path.read_text()
+assert bridge.sync()=={'state':'pushed','revision':4}
+print(json.dumps({'state':'synchronized','revision':4}))
+m.shutdown_all()
+q.close()
+''')
+        self.assertEqual(result,{'state':'synchronized','revision':4})
+
+
+if __name__ == '__main__':
+    unittest.main()

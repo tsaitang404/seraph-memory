@@ -279,15 +279,18 @@ with s.transaction():
         self.code('SCHEMA_VERSION',lambda:PlatformStore(self.path))
 
     def test_concurrent_initialization_is_single_atomic_schema(self):
-        path=self.path.with_name('first-open.db')
-        barrier=threading.Barrier(4)
-        def initialize(_):
-            barrier.wait()
-            s=PlatformStore(path)
-            try:return s.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()[0]
-            finally:s.close()
-        with ThreadPoolExecutor(max_workers=4) as pool:results=list(pool.map(initialize,range(4)))
-        self.assertEqual(results,['1']*4)
+        for attempt in range(5):
+            path=self.path.with_name(f'first-open-{attempt}.db')
+            barrier=threading.Barrier(4)
+            def initialize(_):
+                barrier.wait()
+                s=PlatformStore(path)
+                try:
+                    return (s.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()[0],
+                            s.db.execute('PRAGMA journal_mode').fetchone()[0])
+                finally:s.close()
+            with ThreadPoolExecutor(max_workers=4) as pool:results=list(pool.map(initialize,range(4)))
+            self.assertEqual(results,[(PlatformStore.SCHEMA_VERSION,'wal')]*4)
 
     def test_reobserving_unchanged_content_preserves_new_observation_time(self):
         first=self.source(observed_at='2026-11-29T00:00:00Z')
