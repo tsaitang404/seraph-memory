@@ -10,8 +10,10 @@ from .trilium_intents import TriliumWriteIntents
 
 
 class TriliumPushDelivery:
-    def __init__(self,store,*,resolver,enabled=False):
+    def __init__(self,store,*,resolver,enabled=False,host_guard=None):
         if type(enabled) is not bool or not callable(resolver):raise ValueError('Explicit delivery configuration required')
+        if host_guard is not None and not callable(host_guard):raise ValueError('Invalid host authority callback')
+        self.host_guard=host_guard
         self.store,self.resolver,self.enabled=store,resolver,enabled
         self.intents=TriliumWriteIntents(store)
 
@@ -22,6 +24,7 @@ class TriliumPushDelivery:
         if (config['revision']!=intent['configuration_revision'] or not config['values']['enabled']
                 or config['values']['mode']!='read_write' or config['values']['binding_id']!=intent['binding_id']):
             fail('TRILIUM_WRITES_DISABLED','Use the same explicitly enabled writable connection revision.')
+        if self.host_guard is not None:self.host_guard(session,scope,intent,config)
         mapping=TriliumMapping(self.store)
         current=mapping.get(session,scope,mapping_id=intent['mapping_id'])
         if current['revision']!=intent['mapping_revision']:fail('REVISION_CONFLICT','Mapping changed.')
@@ -61,7 +64,8 @@ class TriliumPushDelivery:
         with self.store.transaction():
             if barrier is not None:barrier()
             self.store._admin(session)
-            self.intents.get(session,scope_id,intent_id=intent_id)
+            initial=self.intents.get(session,scope_id,intent_id=intent_id)
+            if self.host_guard is not None:self.host_guard(session,scope_id,initial,TriliumConnections(self.store).get(session,scope_id,instance_id=initial['instance_id']))
             # Reserve the public operation even if preflight can confirm without
             # a write, so it cannot later be reused for a different intent.
             self.store._command(session,scope_id,'admin',operation_id,'trilium.delivery_request',

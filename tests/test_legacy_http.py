@@ -249,3 +249,23 @@ class LegacyHTTPTests(unittest.TestCase):
             for child in children:
                 if child.poll() is None:child.kill()
                 child.communicate(timeout=10)
+
+
+class PluginIngressTests(LegacyHTTPTests):
+    def test_configuration_notifications_do_not_extract_skills_as_knowledge(self):
+        from seraph_platform.plugins import PluginRegistry
+        from seraph_platform.config_sync import ConfigDocuments
+        from seraph_platform.worker import PipelineWorker
+        from seraph_platform.models import ModelConfiguration
+        from test_model_transport import configuration
+        registry=PluginRegistry(self.store)
+        registry.configure(self.f.admin,self.scope,plugin_id='hermes',enabled=True,grants=['files.read'],config={'home':'/nonexistent/explicit-hermes','profile_id':'fixture'},expected_revision=0,reason='Metadata only fixture',operation_id='plugin-hermes')
+        registry.configure(self.f.admin,self.scope,plugin_id='trilium',enabled=True,grants=['notes.read'],config={'endpoint':'http://127.0.0.1:9/custom/seraph-memory','instance_id':'fixture','credential_ref':'secret://fixture'},expected_revision=0,reason='Metadata only fixture',operation_id='plugin-trilium')
+        self.bridge.ingest(self.credential,{'note_id':'configNote','content':'Original config.'})
+        ConfigDocuments(self.store).bind(self.f.admin,self.scope,profile_id='fixture',relative_path='SOUL.md',note_id='configNote',local_content='Original config.',remote_content='Original config.',remote_blob_id='fixture',reason='Explicit existing note',operation_id='bind-config')
+        response=self.bridge.ingest(self.credential,{'note_id':'configNote','content':'Configuration instructions updated.'})
+        self.assertEqual(response['stored_as'],'plugin_notification')
+        ModelConfiguration(self.store).configure(self.f.admin,self.scope,values=configuration(),expected_revision=0,reason='Fixture',operation_id='model-plugin')
+        PipelineWorker(self.store).dispatch(self.f.admin,self.scope,limit=1000)
+        self.assertEqual(self.store.db.execute("SELECT count(*) FROM jobs WHERE kind='knowledge.extract'").fetchone()[0],0)
+        self.assertEqual(self.bridge.status(self.credential)['queue']['delegated_to_plugin'],1)

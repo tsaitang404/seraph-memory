@@ -1,7 +1,7 @@
 # Seraph Memory 0.3.0 本地候选包
 
-此包提供独立平台 Python 核心（schema 29）、离线迁移、HTTP/MCP、模型/流水线、
-Agent 适配和 Trilium 同步组件。当前仍是候选实现，不代表线上迁移已验收。
+此包提供独立平台 Python 核心（schema 30）、离线迁移、HTTP/MCP、模型/流水线、
+Agent 适配、原生插件宿主和 Trilium 同步组件。当前仍是候选实现，不代表线上迁移已验收。
 没有 systemd 服务、安装钩子、自动建库、自动迁移、用户创建、凭据写入或线上访问。
 安装不会替换 Hermes 插件，不包含私人快照、数据库、日志或交互原型。
 
@@ -51,3 +51,5 @@ RELEASE-MANIFEST.json 记录源码文件摘要、基线提交与是否含工作�
 有 pending/processing/failed 时拒绝导入，不静默丢弃或重置旧任务。
 包括只读部署引用核对的源码测试辅助；不安装该管理脚本，不自动扫描
 或修改任何目标。旧候选包不覆盖；安装仍不启动服务或执行正式迁移。
+
+原生配置/图谱同步使用 `python -m seraph_platform.plugin_worker`，须显式配置现有身份、空间及私有 Trilium 凭据映射。Hermes 文件适配器复用已安装 Hermes 的文件锁；没有该 Agent 时只报告插件不可用，不自动安装。详见 native-sync-plugins.md。

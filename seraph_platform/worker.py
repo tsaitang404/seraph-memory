@@ -29,6 +29,11 @@ class PipelineWorker:
     def _archive(self, session, scope, source_id, source_revision):
         return SourceArchives(self.store).ensure(session,scope,source_id,source_revision)
 
+    def _delegated_notification(self,scope,source_id):
+        return bool(self.store.db.execute("""SELECT 1 FROM legacy_http_revisions r WHERE r.scope_id=? AND r.source_id=? AND
+            (EXISTS(SELECT 1 FROM plugin_documents d WHERE d.scope_id=r.scope_id AND d.note_id=r.note_id)
+             OR EXISTS(SELECT 1 FROM trilium_sync_maps m WHERE m.scope_id=r.scope_id AND m.instance_id=r.instance_id AND m.note_id=r.note_id)) LIMIT 1""",(scope,source_id)).fetchone())
+
     def _embed(self, scope, assertion, model_revision, target=None):
         row=self.store.db.execute('SELECT current_revision FROM assertions WHERE id=? AND scope_id=?',(assertion,scope)).fetchone()
         if not row: return None
@@ -56,7 +61,7 @@ class PipelineWorker:
                 if kind=='source.recorded':
                     source=self.store.db.execute('SELECT * FROM sources WHERE id=? AND scope_id=?',(key,scope_id)).fetchone()
                     derived=self.store.db.execute('SELECT 1 FROM cache_compressions c JOIN memory_caches m ON m.id=c.cache_id AND m.scope_id=c.scope_id WHERE m.source_id=? AND c.scope_id=? AND c.to_source_revision=?',(key,scope_id,event['aggregate_revision'])).fetchone()
-                    if (source and source['system'] in EXTRACTABLE_SYSTEMS and not derived
+                    if (source and source['system'] in EXTRACTABLE_SYSTEMS and not derived and not self._delegated_notification(scope_id,key)
                             and not EvidenceTrust(self.store).lineage(scope_id,key,event['aggregate_revision'])['invalid_ancestor']):
                         original=self.store.get_source(session,scope_id,key,event['aggregate_revision'])
                         if original['content'].strip():

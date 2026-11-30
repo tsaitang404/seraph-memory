@@ -27,6 +27,10 @@ class ScopeMaintenance:
         unresolved=self.store.db.execute('''SELECT a.id FROM trilium_push_attempts a WHERE a.scope_id=?
             AND COALESCE((SELECT o.state FROM trilium_push_observations o WHERE o.attempt_id=a.id ORDER BY o.revision DESC LIMIT 1),'unknown')!='target_present' LIMIT 1''',(scope,)).fetchone()
         adoption=self.store.db.execute('SELECT a.id FROM trilium_adoption_attempts a LEFT JOIN trilium_adoption_confirmations c ON c.adoption_id=a.adoption_id WHERE a.scope_id=? AND c.adoption_id IS NULL LIMIT 1',(scope,)).fetchone()
+        plugin=self.store.db.execute('''SELECT a.id FROM plugin_sync_attempts a JOIN jobs j ON j.id=a.job_id
+            LEFT JOIN plugin_sync_results r ON r.attempt_id=a.id WHERE a.scope_id=? AND j.attempts>0
+            AND (r.attempt_id IS NULL OR (j.state='running' AND j.lease_until>?)) LIMIT 1''',(scope,self.store.clock())).fetchone()
+        if plugin:fail('SCOPE_REMOTE_NOT_QUIET','Reconcile the existing plugin delivery before establishing a barrier.')
         if adoption:fail('SCOPE_REMOTE_NOT_QUIET','Resolve the existing adoption attempt before establishing a barrier.')
         if unresolved:fail('SCOPE_REMOTE_NOT_QUIET','Resolve or drain the existing remote attempt before establishing a barrier.')
         if self.store.db.execute("SELECT 1 FROM jobs WHERE scope_id=? AND kind='trilium.push/1' AND state='running' AND lease_until>? LIMIT 1",

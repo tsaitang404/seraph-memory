@@ -28,6 +28,27 @@ class FixtureLanguage:
 
 
 class ExtractionTests(RetrievalTests):
+    def test_segment_selection_computes_unicode_offsets_without_model_counting(self):
+        from seraph_platform.extraction import evidence_segments
+        content='前文\r\n用户使用 Arch Linux。\n最后一行。'
+        segments=evidence_segments(content);chosen=segments[1];quote='用户使用 Arch Linux。'
+        output=json.dumps({'schema':'seraph.extraction/1','facts':[{'body':{'text':quote},
+            'evidence':{'segment_id':chosen['id'],'quote':quote}}]})
+        facts=self.extraction._validate(output,content,segments=segments)
+        evidence=facts[0]['evidence']
+        self.assertEqual(content[evidence['start']:evidence['end']],quote)
+        self.assertEqual(evidence['start'],4)
+
+    def test_segment_selection_rejects_ambiguous_fabricated_or_masked_evidence(self):
+        from seraph_platform.extraction import evidence_segments
+        content='aaaa\n第二段事实。\npassword=synthetic-sensitive\n'
+        segments=evidence_segments(content)
+        for segment,quote in [(segments[0]['id'],'aa'),('missing','第二段事实。'),
+                              (segments[1]['id'],'没有出现过的文本'),(segments[1]['id'],'synthetic-sensitive')]:
+            output=json.dumps({'schema':'seraph.extraction/1','facts':[{'body':{'text':quote},
+                'evidence':{'segment_id':segment,'quote':quote}}]})
+            with self.assertRaises(PlatformError):self.extraction._validate(output,content,segments=segments)
+
     def setUp(self):
         super().setUp()
         self.store.set_grants(self.admin,self.agent.principal_id,self.scope,['read','write','work'])

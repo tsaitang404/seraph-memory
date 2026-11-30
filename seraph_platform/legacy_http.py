@@ -34,6 +34,11 @@ class LegacyHTTP:
             ON r.scope_id=h.scope_id AND r.instance_id=h.instance_id AND r.note_id=h.note_id AND r.revision=h.revision
             WHERE h.scope_id=? AND h.instance_id=? AND h.note_id=?''',(scope,instance,note)).fetchone()
 
+    def delegated(self,scope,instance,note):
+        return bool(self.store.db.execute("SELECT 1 FROM plugin_runtime_state s,json_each(s.value_json) v WHERE s.scope_id=? AND s.plugin_id='trilium' AND s.key='configuration_note_ids' AND v.value=?",(scope,note)).fetchone()
+            or self.store.db.execute('SELECT 1 FROM plugin_documents WHERE scope_id=? AND note_id=?',(scope,note)).fetchone()
+            or self.store.db.execute('SELECT 1 FROM trilium_sync_maps WHERE scope_id=? AND instance_id=? AND note_id=?',(scope,instance,note)).fetchone())
+
     def ingest(self,credential,payload,*,idempotency_key=None):
         if not isinstance(payload,dict) or set(payload)-{'note_id','title','content','tags'} or 'note_id' not in payload:
             fail('INPUT_INVALID','Use the legacy note_id/title/content/tags envelope only.')
@@ -67,12 +72,14 @@ class LegacyHTTP:
                     source=self.store.get_source(session,scope,old['source_id'],old['source_revision'])
                     if old['payload_digest']==fingerprint:
                         return {'accepted':True,'inserted':False,'note_id':note,'revision':old['revision'],
-                            'stored_as':'L1','processed':False,'processing_status_requires_poll':True}
+                            'stored_as':'plugin_notification' if self.delegated(scope,instance,note) else 'L1','processed':False,'processing_status_requires_poll':True}
                 version=old['revision']+1 if old else 1
                 if old and source['content']==values['content']:
                     sid,source_version=old['source_id'],old['source_revision']
                 else:
-                    recorded=self.store.record_source(session,scope,system='memory.l1/1',
+                    delegated=self.delegated(scope,instance,note)
+                    system=('trilium.notification/1' if delegated else 'memory.l1/1') if old is None else self.store.db.execute('SELECT system FROM sources WHERE id=?',(old['source_id'],)).fetchone()[0]
+                    recorded=self.store.record_source(session,scope,system=system,
                         external_id='legacy-http:'+digest([instance,note]),content=values['content'],
                         expected_revision=old['source_revision'] if old else 0,external_revision=str(version),
                         operation_id='legacy-http-source:'+digest(operation))
@@ -91,7 +98,7 @@ class LegacyHTTP:
                     ON CONFLICT(scope_id,instance_id,note_id) DO UPDATE SET revision=excluded.revision''',(scope,instance,note,version))
                 self.store._event(scope,'legacy_http',digest([instance,note]),version,'legacy.http_received',operation)
                 return {'accepted':True,'inserted':old is None,'note_id':note,'revision':version,
-                    'stored_as':'L1','processed':False,'processing_status_requires_poll':True}
+                    'stored_as':'plugin_notification' if self.delegated(scope,instance,note) else 'L1','processed':False,'processing_status_requires_poll':True}
             return self.store._command(session,scope,'write',operation,'legacy.http_ingest',request,apply)
 
     def status(self,credential):
@@ -104,6 +111,7 @@ class LegacyHTTP:
             counts=Counter();blocked=Counter();config=ModelConfiguration(self.store).get(session,scope)
             for row in rows:
                 source=self.store.get_source(session,scope,row['source_id'],row['source_revision'])
+                if self.delegated(scope,instance,row['note_id']):counts['delegated_to_plugin']+=1;continue
                 if not source['content'].strip():counts['done']+=1;continue
                 if EvidenceTrust(self.store).lineage(scope,row['source_id'],row['source_revision'])['invalid_ancestor']:
                     counts['pending']+=1;blocked['SOURCE_REVIEW_REQUIRED']+=1;continue
@@ -118,5 +126,5 @@ class LegacyHTTP:
                 state=job['state'] if job else 'queued'
                 counts['processing' if state=='running' else 'done' if state=='succeeded' else 'failed' if state=='failed' else 'pending']+=1
             return {'queue':dict(counts) if counts else {'pending':0},'blocked':dict(blocked),
-                'semantics':'current_note_revisions; done means extraction completed or empty, never L3 acceptance',
+                'semantics':'current_note_revisions; done means extraction completed or empty, never L3 acceptance; delegated_to_plugin requires plugin delivery status',
                 'background_worker_started':False,'legacy_history_imported_as_tasks':False}

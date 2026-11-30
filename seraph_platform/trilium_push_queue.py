@@ -9,10 +9,10 @@ KIND='trilium.push/1'
 
 
 class TriliumPushQueue:
-    def __init__(self,store,*,resolver,enabled=False):
+    def __init__(self,store,*,resolver,enabled=False,host_guard=None):
         self.store=store
         self.queue=JobQueue(store)
-        self.delivery=TriliumPushDelivery(store,resolver=resolver,enabled=enabled)
+        self.delivery=TriliumPushDelivery(store,resolver=resolver,enabled=enabled,host_guard=host_guard)
 
     def enqueue(self,session,scope_id,*,intent_id,operation_id):
         if not isinstance(operation_id,str) or operation_id!=operation_id.strip():fail('INPUT_INVALID','Invalid operation ID.')

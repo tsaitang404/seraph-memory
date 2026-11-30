@@ -187,6 +187,9 @@ class AdoptionTests(unittest.TestCase):
         with closing(sqlite3.connect(self.f.path)) as db, db:
             for name in ('trilium_adoption_cancellations','trilium_adoption_confirmations','trilium_adoption_attempts','trilium_adoptions'):
                 db.execute('DROP TABLE '+name)
+            for plugin_table in ('plugin_sync_results', 'plugin_sync_attempts', 'plugin_document_baselines', 'plugin_documents', 'plugin_runtime_state', 'plugin_heads', 'plugin_revisions'):
+                db.execute('DROP TABLE '+plugin_table)
+            db.execute("DELETE FROM platform_meta WHERE key='migration_30_digest'")
             db.execute("DELETE FROM platform_meta WHERE key='migration_29_digest'")
             db.execute("UPDATE platform_meta SET value='28' WHERE key='schema_version'")
         reopened=PlatformStore(self.f.path)

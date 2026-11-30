@@ -23,6 +23,8 @@ RELEASE='0.3.0-13'
 
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--release',default=RELEASE,help='Exact reviewed pacman package release')
+    parser.add_argument('--manifest-sha256',default=MANIFEST_SHA,help='Exact reviewed release-manifest digest')
     parser.add_argument('--work-dir',type=Path,required=True)
     parser.add_argument('--extracted-root',type=Path,help='Local archive validation only; never claims an installed-package check')
     args=parser.parse_args(argv)
@@ -33,7 +35,7 @@ def main(argv=None):
     installed=args.extracted_root is None
     if installed:
         check=subprocess.run(['/usr/bin/pacman','-Q','seraph-memory'],capture_output=True,text=True,check=True)
-        assert check.stdout.strip()=='seraph-memory '+RELEASE
+        assert check.stdout.strip()=='seraph-memory '+args.release
         site=Path(sysconfig.get_path('purelib')).resolve()
         manifest_path=Path('/usr/share/doc/seraph-memory/RELEASE-MANIFEST.json')
         owner=subprocess.run(['/usr/bin/pacman','-Qoq',str(site/'seraph_platform/__init__.py')],capture_output=True,text=True,check=True)
@@ -41,8 +43,8 @@ def main(argv=None):
     else:
         root=args.extracted_root.resolve();site=next(root.glob('usr/lib/python*/site-packages'))
         manifest_path=root/'usr/share/doc/seraph-memory/RELEASE-MANIFEST.json'
-    raw=manifest_path.read_bytes();assert hashlib.sha256(raw).hexdigest()==MANIFEST_SHA
-    manifest=json.loads(raw);assert manifest['pkgrel']==RELEASE.rsplit('-',1)[1]
+    raw=manifest_path.read_bytes();assert hashlib.sha256(raw).hexdigest()==args.manifest_sha256
+    manifest=json.loads(raw);assert manifest['pkgrel']==args.release.rsplit('-',1)[1]
     expected={name:sha for name,sha in manifest['files'].items() if name.startswith('seraph_platform/') and name.endswith(('.py','.sql'))}
     actual={str(p.relative_to(site)) for p in (site/'seraph_platform').iterdir() if p.suffix in ('.py','.sql')}
     assert actual==set(expected)
@@ -111,7 +113,7 @@ def main(argv=None):
         assert store.db.execute('PRAGMA integrity_check').fetchone()[0]=='ok'
         assert not store.db.execute('PRAGMA foreign_key_check').fetchall()
         store.close();store=None
-        result={'release':RELEASE,'installed_package_checked':installed,'package_manifest_verified':True,
+        result={'release':args.release,'installed_package_checked':installed,'package_manifest_verified':True,
             'module_origin_verified':True,'scoped_mcp_read_write_verified':True,'idempotency_verified':True,
             'private_scope_ceiling_verified':True,'expired_credential_rejected':True,'candidate_retrieval_verified':True,
             'reopen_persistence_verified':True,'real_memory_read_or_written':False,'external_model_or_trilium_called':False,

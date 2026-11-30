@@ -83,7 +83,18 @@ class ToolService:
         self.trilium_mapping = TriliumMapping(store)
         from .trilium_tools import TriliumTools
         self.trilium_tools = TriliumTools(store,resolver=trilium_resolver,read_enabled=trilium_read_enabled,write_enabled=trilium_write_enabled)
+        from .plugins import PluginRegistry
+        from .config_sync import ConfigDocuments
+        self.plugins=PluginRegistry(store);self.config_documents=ConfigDocuments(store)
         self.tools = {
+            'plugin_list': (self.plugins.list, 'List packaged native plugins, versioned settings, activation and explicit capability grants. Does not install code or create external resources.'),
+            'plugin_get': (self.plugins.get, 'Read one native plugin configuration. Secret references only; never returns bearer values.'),
+            'plugin_configure': (self.plugins.configure, 'Administrator-only versioned enable/disable and settings for an existing packaged plugin. Explicit file/note capabilities; no implicit connections, tokens or notes.'),
+            'plugin_document_list': (self.config_documents.list, 'Page existing file-to-note configuration bindings by stable ID. Profiles and skills remain documents, not automatically extracted knowledge.'),
+            'plugin_document_get': (self.config_documents.get, 'Read complete platform content, common baseline and retained conflicting endpoint snapshots for one bound document.'),
+            'plugin_document_write': (self.config_documents.write, 'Version-bound edit of a configuration document. Reuses existing L1 caches for memory files. Sync plugins deliver only to explicitly bound paths and notes; conflicts stop delivery.'),
+            'plugin_document_resolve': (self.config_documents.resolve, 'Administrator-only explicit choice among preserved local, remote or platform content after a conflict. Requires current document/source revisions and reason; subsequent delivery rechecks both endpoints.'),
+
             'trilium_note_bind_observed': (self.trilium_tools.bind_observed, 'Administrator-only initial binding of an existing managed note. Host actually reads complete HTML, verifies imported identity and exact native document agreement, and archives the observation with the local mapping atomically. Sends no remote write, requires host read gate, refuses pending adoption or review identities. Stable operation_id replays its original receipt; not fresh observation on replay.'),
             'trilium_adoption_cancel': (self.trilium_tools.adoption.cancel, 'Administrator-only cancellation of an unattempted first-adoption intent using its reviewed content digest. Retains all evidence and permits a fresh plan; any remote attempt or confirmation blocks cancellation. No remote request.'),
             'trilium_adoption_stage': (self.trilium_tools.adoption.stage, 'Administrator-only first adoption plan for one existing unambiguous imported note/entity. Actually observes the note, retains complete rich text and stages a managed template around it without a remote write. Pending identities and existing mappings/templates are rejected; reuse the staged intent.'),
