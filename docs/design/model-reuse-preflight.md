@@ -132,3 +132,37 @@ Trilium 路由测试已按目标 Express 5 wildcard 无前导斜杠行为修正�
 与隔离 CLI 子进程通过 Codex SSE 提取、L2 入库和合成 Embedding；第二
 来源的相同事实复用已有 assertion/向量。真实上游仅有此前获准的两次
 合成请求，未追加；Embedding 的 429 仍未解除，平台自动生产任务未启用。
+
+## 正式迁移授权后的第二轮合成验收
+
+用户明确允许新增/复用迁移身份、要求尽量长的凭据期限，并允许先各一次
+语言及 Embedding 合成验收，通过后才处理迁移范围真实记忆。本轮调用直接
+使用 soul 已安装 0.3.0-13 的模型适配器，复用现有 Hermes 上游身份。
+
+UTC 2026-11-30 06:31:10 至 06:31:18，共发出 1 次语言、1 次 Embedding 请求，
+无客户端自动重试。语言输出通过安装版 Extraction 的严格 JSON/原文证据校验，
+恰好返回一条完整的虚构事实；没有把它称为真实生产任务写入或晋升已通过。
+Embedding text-embedding-3-small 返回 HTTP 429 / MODEL_RATE_LIMIT，未产生向量。
+这两次与先前授权的两次分别记账；未追加其他模型请求，没有发送真实记忆。
+
+仅查询该时间窗口的 new-api 日志：14 行中有 5 行与 429 相关，其中 4 行包含
+channel 8、credits、organization 和 billing 提示。没有确认的 insufficient_quota
+或 rate_limit_exceeded 代码，不据此断言精确余额或账户状态；中转内部可有
+重试，这些行不等于 5 次客户端请求。
+当前该 Embedding 模型仍仅路由至启用的 channel 8，type=1、base_url 为空；
+通道虽有其他模型映射，目标 text-embedding-3-small 并未重命名。
+本机相应 token 唯一匹配、启用、未过期且可用额度检查通过，所属本机账户
+额度为正。证据指向上游通道的计费/额度问题，不能用本机还有额度证明上游可用。
+没有读取或导出通道密钥、修改路由、购买额度或另建供应商。
+
+语言门禁通过，Embedding 门禁未通过，所以仍不进入停写窗口。旧网关、控制台、
+API 进程号不变，旧 API 认证检查 200，原生生产目录仍未创建。
+凭据创建授权保留，拟采用可正常显示/转换的 Python datetime 最大整秒：
+9999-12-31T23:59:59Z（253402300799）。原生服务只要求有限数字，没有策略上限；
+此值通过构造校验及 JSON/日期转换，避免用不可正常表示的巨大浮点数。
+凭据尚未实际生成；有效期选择不等同于已创建或已配置。
+
+私有证据：artifacts/target-validation/formal-migration/ 下的
+identity-model-authorization.json、authorized-model-acceptance.json、
+embedding-429-readonly-diagnosis.json、embedding-model-mapping-metadata.json、
+existing-token-quota-metadata.json、model-gate-postflight.json。
