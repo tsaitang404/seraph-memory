@@ -4,6 +4,7 @@ import math
 from .core import fail, text, revision, digest, encode
 from .models import ModelConfiguration, ModelTransport
 from .retrieval import Retrieval
+from .privacy import credential_like
 
 
 def unit_vector(values, dimensions):
@@ -30,6 +31,19 @@ class VectorIndex:
             fail('REVISION_CONFLICT','Model configuration changed before vector commit.')
         return config
 
+    def _model_input(self,scope,record):
+        # Recall filtering after indexing is too late: check before every egress
+        # and recheck before committing the result. Shared valid evidence remains
+        # usable when one of several independent sources was withdrawn.
+        if credential_like(encode(record['body'])):
+            fail('CREDENTIAL_CONTENT','Credential-marked knowledge cannot be sent for embedding.')
+        from .trust import EvidenceTrust
+        trust=EvidenceTrust(self.store);retrieval=Retrieval(self.store)
+        for evidence in record['evidence']:
+            row=self.store.db.execute('SELECT current_revision FROM sources WHERE scope_id=? AND id=?',(scope,evidence['source_id'])).fetchone()
+            if row and retrieval._source_eligible(scope,evidence['source_id'],evidence['source_revision'],row[0],trust):return
+        fail('SOURCE_REVIEW_REQUIRED','No current eligible source supports this embedding input.')
+
     def build(self, session, scope_id, assertion_id, *, expected_assertion_revision, expected_model_revision, operation_id, assertion_revision=None):
         return self._build(session,scope_id,assertion_id,expected_assertion_revision=expected_assertion_revision,expected_model_revision=expected_model_revision,operation_id=operation_id,assertion_revision=assertion_revision)
 
@@ -54,6 +68,7 @@ class VectorIndex:
             if record['current_revision']!=expected_assertion_revision:
                 fail('REVISION_CONFLICT','Knowledge changed before embedding.')
             self._check_target(scope_id,assertion_id,target_revision,expected_assertion_revision)
+            self._model_input(scope_id,record)
             content=record['body']['text']
             cached=self.store.db.execute('SELECT input_digest FROM assertion_vectors WHERE scope_id=? AND assertion_id=? AND assertion_revision=? AND embedding_generation=?',
                 (scope_id,assertion_id,target_revision,config['embedding_generation'])).fetchone()
@@ -66,6 +81,7 @@ class VectorIndex:
             if fresh['current_revision']!=expected_assertion_revision:
                 fail('REVISION_CONFLICT','Knowledge changed while embedding.')
             self._check_target(scope_id,assertion_id,target_revision,expected_assertion_revision)
+            self._model_input(scope_id,self.store.get_assertion(session,scope_id,assertion_id,target_revision))
             old=self.store.db.execute('SELECT input_digest FROM assertion_vectors WHERE scope_id=? AND assertion_id=? AND assertion_revision=? AND embedding_generation=?',
                 (scope_id,assertion_id,target_revision,config['embedding_generation'])).fetchone()
             content_hash=digest(content)
@@ -86,6 +102,7 @@ class VectorIndex:
 
     def search(self, session, scope_id, *, query, layer='L2', limit=20, min_confidence=None):
         query=text(query,'query',500)
+        if credential_like(query):fail('CREDENTIAL_CONTENT','Do not send credential-marked queries to an embedding provider.')
         if layer not in ('L2','L3') or type(limit) is not int or not 1<=limit<=100:
             fail('INPUT_INVALID','Invalid semantic retrieval layer or limit.')
         if min_confidence is not None and (type(min_confidence) not in (int,float) or not math.isfinite(min_confidence) or not 0<=min_confidence<=1):

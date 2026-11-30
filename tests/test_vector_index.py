@@ -116,9 +116,32 @@ class VectorTests(RetrievalTests):
         with self.assertRaises(sqlite3.IntegrityError):
             with self.store.transaction(): self.store.db.execute('DELETE FROM assertion_vectors')
 
+    def test_credential_marked_input_and_query_never_reach_provider(self):
+        fact,_=self.add('password: synthetic-never-send')
+        for action in (lambda:self.build(fact,operation='protected-vector'),lambda:self.index.search(self.agent,self.scope,query='token: synthetic-never-send')):
+            with self.assertRaises(PlatformError) as caught:action()
+            self.assertEqual(caught.exception.code,'CREDENTIAL_CONTENT')
+        self.assertEqual(self.transport.calls,0)
+
+    def test_withdrawn_or_stale_only_evidence_never_reaches_provider(self):
+        from seraph_platform.trust import EvidenceTrust
+        EvidenceTrust(self.store).source_attest(self.admin,self.scope,self.source['source_id'],source_revision=1,expected_attestation_revision=0,status='retracted',origin_family='fixture',origin_ref='fixture:source',reason='Withdraw',operation_id='withdraw-vector-source')
+        with self.assertRaises(PlatformError) as caught:self.build()
+        self.assertEqual(caught.exception.code,'SOURCE_REVIEW_REQUIRED');self.assertEqual(self.transport.calls,0)
+
+    def test_withdrawal_during_provider_request_cannot_commit_vector(self):
+        from seraph_platform.trust import EvidenceTrust
+        self.transport.hook=lambda:EvidenceTrust(self.store).source_attest(self.admin,self.scope,self.source['source_id'],source_revision=1,expected_attestation_revision=0,status='retracted',origin_family='fixture',origin_ref='fixture:source',reason='Withdraw in flight',operation_id='withdraw-in-flight')
+        with self.assertRaises(PlatformError) as caught:self.build()
+        self.assertEqual(caught.exception.code,'SOURCE_REVIEW_REQUIRED')
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM assertion_vectors').fetchone()[0],0)
+
 
 def load_tests(loader,tests,pattern):
     return unittest.TestSuite(VectorTests(name) for name in (
+        'test_credential_marked_input_and_query_never_reach_provider',
+        'test_withdrawn_or_stale_only_evidence_never_reaches_provider',
+        'test_withdrawal_during_provider_request_cannot_commit_vector',
         'test_vectors_persist_and_retry_does_not_call_provider_again',
         'test_semantic_ranking_and_review_filter_share_lexical_guards',
         'test_correction_and_model_generation_do_not_reuse_stale_vectors',
