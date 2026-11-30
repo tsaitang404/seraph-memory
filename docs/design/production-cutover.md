@@ -1,5 +1,47 @@
 # soul 正式切换记录
 
+## 当前状态：原生同步插件（2026-11-30，0.3.0-16）
+
+已通过 pacman 升级至 0.3.0-16、Schema 30。复用原
+hermes-trillium-sync.service 运行平台原生插件宿主；旧同步脚本留存但不再执行。
+Hermes、API、模型任务和插件宿主均已恢复，权限、原接收令牌及 Hermes 访问路径不变。
+原代码模块 seraphMemorySync 就地更新，不新建同用途模块或云端身份。
+
+- 483 篇身份明确的既有图谱笔记全部建立映射，完整保留原富文本。
+  其中两篇并发版本变化触发保护：逐篇核对原始全文、目标全文、当前知识及身份后，
+  一篇只登记已成功写入的结果，一篇以原 blob/全文作 CAS 写入；原过期意图保留审计。
+- 33 份配置文档接入，包括 30 个当前技能及 SOUL、MEMORY、USER；复用原有两个
+  L1 缓存，不增建平行记忆。56 个当前技能中另 26 个保持待核实：25 个触发凭据
+  内容保护，1 个富文本格式不支持。137 个归档技能不复制、不创建目标。
+- 用户明确批准的 7 篇笔记已创建，其余全部复用，固定 ID 如下：
+  ai-model-release-research 目录 seraphCfg3cfca7f52731ccf71547c128；
+  其 SKILL seraphCfgb46bc745e075f2beff400ace；
+  delegation-lessons 目录 seraphCfg0a8d6e228adcf00f3df1a22e；
+  其 SKILL seraphCfg5d1b9b2d74c3eaef5dbfed3a；
+  software-development/database-migration-validation 目录 seraphCfgf9c95b79ce8ca18426c6a1a0；
+  其 SKILL seraphCfg45eaa74a05385f11cf50215e；
+  USER.md seraphCfg92518d5985d65ea1ceee8fe0。
+- 常驻宿主实际验收：poto 平台到 Trilium 20.11 秒，反向 10 秒；技能平台到
+  Hermes 文件及笔记 10.02 秒，笔记到平台及文件 64.01 秒。均恢复原文，非模拟
+  传输或仅手动调用同步函数的结果。图谱原富文本保持不变。
+- evidence-segments-v2 修复模型字符偏移问题。原 3 个失败任务保留，新任务分别
+  成功导入 8、13、1 条，共 22 个不同断言；逐条核实精确来源片段与摘要。
+  未放宽证据校验，实体仍 2043 个、审核隔离仍 756 项。
+- 向量构建在发出请求及提交前校验敏感内容与有效来源，查询同样检查；历史受保护
+  条目已验证在外部请求前阻断。保护不等于完整 DLP，也未删除历史不可变向量。
+  历史回填仍在后台进行，不把入队或部分成功称为全部完成。
+- 本地构建 727 项 Python 测试，10 项依赖特定环境跳过；18 项 Node 测试通过。
+  soul 候选环境 121 项测试无失败或跳过，安装后合成验收及实际 Hermes 验收通过。
+  包校验、SQLite 完整性及外键检查通过，/etc 和 chezmoi 工作区干净。
+- 已清理 package14/package16 隔离验证目录（含真实影子库）；映射元数据、正式封存
+  备份、旧数据和回滚安装包保留。没有新增 lostfiles 忽略规则。
+
+生产凭据保持现有最长有限期 9999-12-30T23:59:59Z，未签发管理员 Bearer。
+详细非秘密运行回执位于 soul 的 ~/.local/share/seraph-memory/migration/upgrade16；
+秘密及原文恢复材料仅在私有文件中保留，不进入版本库。
+
+## 初次切换历史（0.3.0-13，以下限制已部分由上文解除）
+
 2026-11-30：正式入口已切换至 pacman 安装的 seraph-memory 0.3.0-13，
 Schema 29。复用 seraph-api.service、环回地址 8787、Hermes 的 seraph
 提供者名称及原 Trilium 接收令牌，没有新建云服务或改变云端权限。
