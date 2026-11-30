@@ -162,7 +162,8 @@ q.close()
     def test_configured_entrypoint_via_real_provider_collector(self):
         result = self.host('''
 import importlib.util
-spec=importlib.util.spec_from_file_location('seraph_entrypoint_fixture',Path.cwd()/'packaging/hermes/seraph/__init__.py')
+template=Path(os.environ.get('SERAPH_HERMES_TEMPLATE',str(Path.cwd()/'packaging/hermes/seraph')))
+spec=importlib.util.spec_from_file_location('seraph_entrypoint_fixture',template/'__init__.py')
 module=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 register=module.register
@@ -235,6 +236,47 @@ m.shutdown_all()
 q.close()
 ''')
         self.assertEqual(result,{'restored':{'stored':1,'failed':0},'name':'seraph'})
+
+    def test_real_discovery_and_isolated_plugin_host(self):
+        result=self.host('''
+import shutil
+from plugins.memory import find_provider_dir,load_memory_provider
+from hermes_cli.plugin_isolation import transient_plugin_host
+from hermes_cli.plugin_host import is_hosted_object
+from hermes_cli.plugins import get_plugin_manager
+# The host child changes cwd to the profile. Expose the same explicitly selected
+# platform code as the parent; package runs pin this to the extracted site.
+os.environ['PYTHONPATH']=os.environ.get('SERAPH_PLATFORM_TEST_SITE',str(Path.cwd()))
+plugin=Path(d['home'])/'plugins/seraph'
+template=Path(os.environ.get('SERAPH_HERMES_TEMPLATE',str(Path.cwd()/'packaging/hermes/seraph')))
+shutil.copytree(template,plugin)
+credential=Path(d['home'])/'credentials.json'
+credential.write_text(json.dumps({'secret://agent':d['token']}));credential.chmod(0o600)
+config={'memory':{'provider':'seraph'},'plugins':{'isolation':'host','seraph':{'platform':{
+    'endpoint':d['endpoint'],'scope_id':d['scope'],'credential_ref':'secret://agent',
+    'credential_file':str(credential),'archive_sessions':False}}}}
+(Path(d['home'])/'config.yaml').write_text(json.dumps(config))
+assert find_provider_dir('seraph')==plugin, 'Native template was not discoverable'
+with transient_plugin_host():
+    remote=load_memory_provider('seraph',register_skills=False)
+    assert remote is not None and is_hosted_object(remote)
+    host=MemoryManager();host.add_provider(remote)
+    try:
+        host.initialize_all('discovered-session',hermes_home=d['home'])
+        source=json.loads(host.handle_tool_call('seraph_source_record',{
+            'system':'host.discovery','external_id':'fact','content':'Discovered synthetic memory',
+            'operation_id':'discovered-source'}))['result']
+        host.handle_tool_call('seraph_assertion_create',{'body':{'text':'Discovered synthetic memory'},
+            'source_id':source['source_id'],'source_revision':1,'operation_id':'discovered-assertion'})
+        found=json.loads(host.handle_tool_call('seraph_memory_search',{'query':'Discovered synthetic'}))['result']
+        assert found['total']==1
+        assert get_plugin_manager()._running_plugin_host().alive
+    finally:host.shutdown_all()
+assert get_plugin_manager()._running_plugin_host() is None
+print(json.dumps({'discovered':True,'isolated':True,'retrieved':True,'host_stopped':True}))
+m.shutdown_all();q.close()
+''')
+        self.assertEqual(result,dict(discovered=True,isolated=True,retrieved=True,host_stopped=True))
 
     def test_real_memory_store_lock_preserves_concurrent_local_edit(self):
         result = self.host('''

@@ -256,9 +256,17 @@ def review_data(entities,facts,relations,notes,ledger,bound,target_entities,sour
             'recommendation':RECOMMENDATIONS[candidate['status']],
             'action':'classify_note_purpose' if candidate['status']=='no_candidate' else 'review_candidates_only',
             'notes':'名字、类型或关系相似不是身份确认；本轮不创建、合并或绑定。'})
-    dangling=[]
+    dangling=[];note_exceptions=[]
     for row in ledger:
         if row['status']!='review':continue
+        if row['kind']=='note' and row['reason_code'] in ('NOTE_CONTENT_NOT_EXPORTED','AMBIGUOUS_NOTE_ATTRIBUTES'):
+            record=json.loads(row['record_json'])
+            note_exceptions.append({'review_id':f"invalid:note:{row['legacy_id']}",'kind':'note',
+                'legacy_id':row['legacy_id'],'note_id':row['legacy_id'],'title':display(record.get('title')),
+                'reason':row['reason_code'],'ledger_ordinal':row['ordinal'],'record_sha256':sha(record),
+                'decision':'pending','automatic_repair_allowed':False,
+                'recommendation':'保留原始元数据与已有正文，先核实缺失内容或冲突属性；禁止自动绑定、补空、合并、晋升或回写。'})
+            continue
         if row['reason_code'] not in ('MISSING_ENTITY','MISSING_FACT'):
             raise ValueError('Unexpected review reason; explicit handling is required.')
         record=json.loads(row['record_json']);kind_=row['kind'];reason=row['reason_code'];missing=''
@@ -299,9 +307,13 @@ def review_data(entities,facts,relations,notes,ledger,bound,target_entities,sour
     grouped=defaultdict(list)
     for row in dangling:grouped[(row['reason'],row['missing_legacy_id'])].append(row['review_id'])
     for row in dangling:row['same_missing_id_references']=grouped[row['reason'],row['missing_legacy_id']]
-    return {'schema':RULE_VERSION,'identity_candidates':targets,'invalid_references':dangling,
+    report={'schema':RULE_VERSION,'identity_candidates':targets,'invalid_references':dangling,
             'invalid_reference_groups':[{'reason':reason,'missing_legacy_id':key,'review_ids':ids,'reference_count':len(ids)} for (reason,key),ids in sorted(grouped.items())],
             'automatic_mutations':False,'online_calls':False}
+    if note_exceptions:
+        report['schema']='seraph.identity-review/2'
+        report['note_exceptions']=note_exceptions
+    return report
 
 
 def add_prior_context(report,prior):
@@ -346,9 +358,9 @@ def render_html(report):
     return '''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'"><title>本地笔记身份核查</title>
 <style>body{font:14px system-ui;margin:30px;color:#202b36;background:#f5f7f8}h1{font-size:24px}header,p{max-width:1100px}button,input,select{font:inherit;padding:9px;margin:4px;border:1px solid #cdd7da;border-radius:5px;background:white}button{cursor:pointer}table{border-collapse:collapse;width:100%;background:white}td,th{padding:12px;text-align:left;vertical-align:top;border-bottom:1px solid #dbe1e4}th{position:sticky;top:0;background:#edf3f1}small{color:#65767b}pre{white-space:pre-wrap;word-break:break-word;max-width:900px}details{margin:8px 0}#warning{border-left:4px solid #a46c1f;padding:12px;background:#fff8e8}#summary{margin:16px 0;color:#17654f}.muted{color:#65767b}</style>
 <header><h1>本地笔记身份匹配与失效引用</h1><p id="warning">私有核查文件。所有结果仅为候选，不代表已确认身份。没有自动绑定、合并、补建或线上调用。原文和数据库未修改。</p><p>候选排名不是置信度；DNS 记录、域名、Zone 等不同类型不会仅因同名而视为同一实体。请同时核对来源范围、对象类型和关系证据。</p></header>
-<div id="summary"></div><button id="identity">笔记候选</button><button id="invalid">失效引用</button><input id="search" placeholder="搜索标题、来源 ID 或候选名" size="40"><select id="status"><option value="">全部状态</option></select><span id="count"></span><table><thead><tr><th>来源</th><th>本地核对</th><th>候选与依据</th></tr></thead><tbody id="rows"></tbody></table>
+<div id="summary"></div><button id="identity">笔记候选</button><button id="invalid">失效引用</button><button id="exceptions">笔记异常</button><input id="search" placeholder="搜索标题、来源 ID 或候选名" size="40"><select id="status"><option value="">全部状态</option></select><span id="count"></span><table><thead><tr><th>来源</th><th>本地核对</th><th>候选与依据</th></tr></thead><tbody id="rows"></tbody></table>
 <script type="application/json" id="data">'''+data+'''</script><script>
-const data=JSON.parse(document.getElementById('data').textContent);let view='identity_candidates';
+const data=JSON.parse(document.getElementById('data').textContent);data.note_exceptions??=[];let view='identity_candidates';
 const names={supported_candidate:'证据较完整候选，待确认',name_candidate:'同名/别名候选，待确认',ambiguous_candidates:'多个候选',type_conflict:'存在类型冲突',source_metadata_conflict:'来源元数据冲突',weak_candidates:'仅弱线索',no_candidate:'未找到合适候选',MISSING_ENTITY:'旧实体 ID 缺失',MISSING_FACT:'旧事实 ID 缺失'};
 const el=(tag,text)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n};
 const status=r=>r.status||r.reason;
@@ -359,6 +371,6 @@ const body=document.getElementById('rows');body.replaceChildren();rows.forEach(r
 b.append(el('strong',names[status(r)]||status(r)));if(r.recommendation)b.append(el('p',r.recommendation));if(r.note_type)b.append(el('p','对象类型：'+r.note_type));if(r.missing_legacy_id)b.append(el('p','缺失旧 ID：'+r.missing_legacy_id));if(r.prior_export_context?.absence_observed)b.append(el('small','前次导出也未见该旧 ID · '+r.prior_export_context.captured_at));if(r.absence_confirmed_in_snapshot!==undefined)b.append(el('p',r.absence_confirmed_in_snapshot?'已在当前副本核实不存在；删除原因未知':'编号表示可能不一致，不能认定已删除'));
 const candidates=r.candidates||r.entity_candidates?.candidates||r.fact_candidates?.candidates||[];if(!candidates.length)c.append(el('p','无足够候选；先确认资料用途，不自动新建对象。'));
 candidates.forEach(x=>{const d=el('details'),h=el('summary',`${x.name||x.title} · 旧 ID ${x.legacy_entity_id||x.legacy_fact_id} · ${x.type_compatibility||'事实候选'}`);d.append(h,el('pre',JSON.stringify(x,null,2)));c.append(d)});const full=el('details');full.append(el('summary','完整审计信息'),el('pre',JSON.stringify(r,null,2)));c.append(full);tr.append(a,b,c);body.append(tr)})}
-document.getElementById('identity').onclick=()=>{view='identity_candidates';options();draw()};document.getElementById('invalid').onclick=()=>{view='invalid_references';options();draw()};document.getElementById('search').oninput=draw;document.getElementById('status').onchange=draw;
-document.getElementById('summary').textContent=`${data.identity_candidates.length} 篇笔记 · ${data.invalid_references.length} 条失效引用 · 仅本地核查，决策全部待确认`;options();draw();
+document.getElementById('identity').onclick=()=>{view='identity_candidates';options();draw()};document.getElementById('invalid').onclick=()=>{view='invalid_references';options();draw()};document.getElementById('exceptions').onclick=()=>{view='note_exceptions';options();draw()};document.getElementById('search').oninput=draw;document.getElementById('status').onchange=draw;
+document.getElementById('summary').textContent=`${data.identity_candidates.length} 篇笔记 · ${data.invalid_references.length} 条失效引用 · ${data.note_exceptions.length} 条笔记异常 · 仅本地核查，决策全部待确认`;options();draw();
 </script></html>'''

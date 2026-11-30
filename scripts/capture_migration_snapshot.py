@@ -7,11 +7,22 @@ private and must not be printed or added to version control.
 """
 import argparse
 import hashlib
+import inspect
 import json
 import os
 from pathlib import Path
 import subprocess
 import zipfile
+
+
+def confirmed_null_blob(note_id,status,body):
+    """Recognize this exact known server defect; never downgrade generic failures."""
+    if status!=500 or not isinstance(body,bytes) or len(body)>65536:return False
+    try:value=json.loads(body)
+    except (ValueError,UnicodeError):return False
+    return (isinstance(value,dict) and value.get('status')==500
+            and value.get('message')==f"Cannot find content for noteId '{note_id}', blobId 'null'")
+
 
 REMOTE = r'''
 import concurrent.futures,hashlib,io,json,os,pathlib,sqlite3,sys,urllib.request,urllib.error,urllib.parse,zipfile
@@ -35,7 +46,7 @@ try:
    other=urllib.parse.urlsplit(url)
    if (other.scheme,other.netloc)!=(parsed.scheme,parsed.netloc):raise RuntimeError('REDIRECT_REFUSED')
    return super().redirect_request(req,fp,code,msg,headers,url)
- def get(path,raw=False):
+ def get(path,raw=False,content_note_id=None):
   req=urllib.request.Request(base.rstrip('/')+path,headers={'Authorization':'Bearer '+token},method='GET')
   try:
    with urllib.request.build_opener(SameOrigin()).open(req,timeout=20) as response:
@@ -43,8 +54,14 @@ try:
     if len(body)>16_000_000:raise RuntimeError('NOTE_TOO_LARGE')
     return body.decode('utf-8') if raw else json.loads(body)
   except urllib.error.HTTPError as exc:
-   if exc.code==404:return None
-   raise RuntimeError('ETAPI_READ_FAILED') from None
+   with exc:
+    if exc.code==404:
+     if content_note_id and RETAIN_UNAVAILABLE_CONTENT:return {'state':'unavailable','reason':'ETAPI_CONTENT_NOT_FOUND','http_status':404}
+     return None
+    if (content_note_id and RETAIN_UNAVAILABLE_CONTENT
+        and confirmed_null_blob(content_note_id,exc.code,exc.read(65537))):
+     return {'state':'unavailable','reason':'ETAPI_NULL_BLOB','http_status':500}
+    raise RuntimeError('ETAPI_READ_FAILED') from None
  started=now();source=home/'memory_store.db'
  conn=sqlite3.connect(source.as_uri()+'?mode=ro',uri=True);conn.execute('PRAGMA query_only=ON');conn.execute('BEGIN')
  conn.execute('SELECT COUNT(*) FROM facts').fetchone()
@@ -64,10 +81,11 @@ try:
   metadata=get('/notes/'+urllib.parse.quote(note_id,safe=''))
   if metadata is None:return note_id,None
   if not isinstance(metadata,dict) or metadata.get('noteId')!=note_id:raise RuntimeError('NOTE_ID_MISMATCH')
-  if metadata.get('type') in ('text','code'):
-   content=get('/notes/'+urllib.parse.quote(note_id,safe='')+'/content',raw=True)
+  if metadata.get('type') in ('text','code','noteMap','relationMap','search','render'):
+   content=get('/notes/'+urllib.parse.quote(note_id,safe='')+'/content',raw=True,content_note_id=note_id)
    if content is None:raise RuntimeError('NOTE_CONTENT_MISSING')
-   metadata['content']=content
+   if isinstance(content,dict):metadata['captureContent']=content
+   else:metadata['content']=content
   return note_id,metadata
  with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
   while todo:
@@ -94,6 +112,7 @@ try:
   'serialized_image_sha256':original_hash,'standalone_database_sha256':sha(normalized),'sqlite_header_normalized':True,
   'notes_sha256':sha(notes_bytes),'notes_count':len(notes),'notes_double_read_unchanged':True,
   'missing_note_ids':sorted(missing),'root_note_ids':roots,'cross_system_atomic':False,
+  'unavailable_content_retained':sum(n.get('captureContent',{}).get('state')=='unavailable' for n in notes.values()),
   'nontext_notes_without_content':sum('content' not in n for n in notes.values())}
  with zipfile.ZipFile(sys.stdout.buffer,'w',compression=zipfile.ZIP_DEFLATED) as archive:
   archive.writestr('source.db',normalized)
@@ -109,12 +128,13 @@ def main():
     parser.add_argument('--host',required=True)
     parser.add_argument('--root-id',action='append',required=True,help='Reuse exact existing note IDs; no title search or creation')
     parser.add_argument('--output-dir',required=True,type=Path)
+    parser.add_argument('--retain-unavailable-content',action='store_true',help='Explicitly preserve metadata for confirmed missing content for later review; never invent empty text')
     args=parser.parse_args()
     directory=args.output_dir.absolute();directory.mkdir(parents=True,exist_ok=True,mode=0o700)
     os.chmod(directory,0o700)
     target=directory/'snapshot.zip';partial=directory/'snapshot.zip.part'
     if target.exists():raise SystemExit('Snapshot already exists; verify and reuse it rather than recapture blindly.')
-    code=REMOTE.replace('ROOT_IDS',repr(args.root_id))
+    code='import json\n'+inspect.getsource(confirmed_null_blob)+'\n'+REMOTE.replace('ROOT_IDS',repr(args.root_id)).replace('RETAIN_UNAVAILABLE_CONTENT',repr(args.retain_unavailable_content))
     fd=os.open(partial,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
     try:
         with os.fdopen(fd,'wb') as out:
@@ -134,6 +154,7 @@ def main():
         raise
     print(json.dumps({'archive':str(target),'bytes':target.stat().st_size,'database_counts':manifest['database_counts'],
         'notes':manifest['notes_count'],'missing_notes':len(manifest['missing_note_ids']),
+        'unavailable_content_retained':manifest.get('unavailable_content_retained',0),
         'double_read_unchanged':manifest['notes_double_read_unchanged'],'cross_system_atomic':False},ensure_ascii=False,indent=2))
 
 

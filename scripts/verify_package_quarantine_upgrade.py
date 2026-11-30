@@ -51,7 +51,9 @@ try:
  item=q.get(owner,scope,instance_id=report['audit']['instance'],review_id=selected['review_id'])
  assert item['document']['decisions'][0]['action']=='pending' and not item['template_approved']
  compact_bytes=len(json.dumps(item).encode());assert compact_bytes<262144
- replay=q.apply(owner,ctx['batch_id'],report,reviewer='User migration policy',reason='Retain unresolved identities and invalid references for post-migration review; no automatic merge, promotion or writeback',evidence_ref='user:approved-deferred-review-policy',operation_id='deferred-review-policy')
+ policies=s.db.execute('SELECT DISTINCT reviewer,reason,evidence_ref,operation_id FROM migration_review_holds WHERE batch_id=?',(ctx['batch_id'],)).fetchall()
+ assert len(policies)==1
+ replay=q.apply(owner,ctx['batch_id'],report,**dict(policies[0]))
  assert replay['held']==len(pages) and changes==s.db.total_changes
  recalled=LegacyFactTools(s).read(owner,scope,instance_id=report['audit']['instance'],action='list',limit=1)
  assert s.db.execute('SELECT COUNT(*) FROM migration_review_resolutions').fetchone()[0]==0
@@ -91,6 +93,7 @@ def main():
     parser.add_argument('--database',type=Path,required=True)
     parser.add_argument('--context',type=Path,required=True)
     parser.add_argument('--review-report',type=Path,required=True)
+    parser.add_argument('--allow-same-schema',action='store_true',help='Explicitly verify same-format package compatibility; never claims a schema migration')
     args=parser.parse_args()
     package,source,context,review=[path.absolute() for path in (args.package,args.database,args.context,args.review_report)]
     assert not source.is_symlink() and all(path.is_file() for path in (package,source,context,review))
@@ -115,9 +118,13 @@ def main():
         after,new_meta=inventory(copy)
         assert all(after.get(table)==value for table,value in before.items()),'Preexisting table contents changed'
         assert all(new_meta.get(key)==value for key,value in meta.items() if key!='schema_version')
-        assert report['schema_version']==new_meta['schema_version'] and int(new_meta['schema_version'])>int(meta['schema_version'])
+        assert report['schema_version']==new_meta['schema_version']
+        changed=int(new_meta['schema_version'])>int(meta['schema_version'])
+        same=new_meta['schema_version']==meta['schema_version']
+        assert changed or (args.allow_same_schema and same),'Require a forward schema migration or explicit same-format validation'
         assert inputs==[sha(path) for path in (package,source,context,review)],'Original input changed'
         report.update(package=package.name,package_sha256=inputs[0],from_schema=meta['schema_version'],
+            schema_upgrade_performed=changed,same_schema_compatibility_checked=same,
             preexisting_tables_preserved=len(before),preexisting_rows_preserved=sum(row['rows'] for row in before.values()),
             original_inputs_unchanged=True,all_existing_table_rows_verified=True,original_quarantine_database_sha256=inputs[1],
             system_installation_performed=False,online_accessed=False,ready_for_cutover=False,

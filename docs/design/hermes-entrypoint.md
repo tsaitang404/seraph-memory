@@ -11,6 +11,14 @@
 未复制进任何用户插件目录、未修改原根目录插件，也未安装或切换服务。
 当前旧 pacman 包不含此入口；新的完整打包验证仍需单独完成。
 
+后续真实发现验证发现：只转发 register 的模板没有 Hermes 发现器所需的
+MemoryProvider/register_memory_provider 标记，直接调用 collector 的历史测试
+未覆盖这一点。模板现补充准确的 MemoryProvider 说明，真实目录发现可识别；
+新增专项实际调用 find_provider_dir/load_memory_provider，启用 host 隔离并
+验证代理对象、真实工具写入/召回和子进程清理。捕获的目标 0.23.1 源码上
+6 项宿主测试均通过。测试子进程显式加载工作区或选定解包 site，不能据此
+宣称线上 gateway 已切换。0.3.0-8 归档与线上安装不含此修正，需新候选包。
+
 默认只读当前 Hermes profile 的 plugins.seraph.platform 配置；缺失或
 非法配置直接失败，不退回旧库、不搜索其他插件、令牌或服务。
 允许字段 endpoint、scope_id、credential_ref、credential_file、

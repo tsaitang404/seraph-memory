@@ -1,7 +1,7 @@
 # 候选包传输指令准备
 
 `prepare_package_transfer.py` 仅本地生成指令，不调用 SSH、Besh 或其他远端。
-输入必须是已审核的 0.3.0-8 包且摘要完全匹配；输出限项目 artifacts，新文件
+输入必须是已审核的 0.3.0-10 包且摘要完全匹配；输出限项目 artifacts，新文件
 权限 0600，不覆盖已有清单。生成结果 execution_authorized=false。
 
 目标仅为既有用户缓存下的唯一候选归档和同名 .part。现有同名最终文件必须

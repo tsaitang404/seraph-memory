@@ -63,7 +63,7 @@ assert Path(seraph_platform.__file__).resolve().is_relative_to(site)
 sys.path.insert(0,sys.argv[2])
 names=['test_trilium_installed_runtime','test_trilium_editor_runtime','test_hermes_host']
 if sys.argv[3]=='migration-core':
-    names+=['test_scope_maintenance','test_frozen_export','test_frozen_restore','test_export_diff',
+    names+=['test_note_exception_review','test_scope_maintenance','test_frozen_export','test_frozen_restore','test_export_diff',
         'test_note_registration','test_resource_evidence','test_current_resource_evidence',
         'test_legacy_related','test_entity_types','test_legacy_entity_tools','test_knowledge_conflicts','test_legacy_contradict',
         'test_service_shutdown','test_migration_quarantine','test_quarantine_resolution',
@@ -83,6 +83,7 @@ sys.exit(0 if result.wasSuccessful() and not result.skipped else 1)
             TMPDIR=str(work),SERAPH_PLATFORM_TEST_SITE=str(site),
             SERAPH_TRILIUM_TEST_MODULE_DIR=str(extracted/'usr/share/seraph-memory/integrations/trilium'),
             SERAPH_TRILIUM_RUNTIME='1',SERAPH_TRILIUM_EDITOR='1',
+            SERAPH_HERMES_TEMPLATE=str(extracted/'usr/share/seraph-memory/templates/hermes/seraph'),
             SERAPH_HERMES_SOURCE=str(args.hermes_source.resolve()),SERAPH_HERMES_PYTHON=str(args.hermes_python.absolute()))
         run=subprocess.run([sys.executable,'-c',runner,str(site),str(ROOT/'tests'),
             'migration-core' if args.migration_core else 'hosts'],cwd=work,env=environment,

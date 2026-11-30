@@ -16,7 +16,11 @@ def fingerprint(value):
 
 
 def entries(report):
-    rows = report['identity_candidates'] + report['invalid_references']
+    if report.get('schema') not in (None,'seraph.identity-review/1','seraph.identity-review/2'):
+        raise ValueError('UNSUPPORTED_REVIEW_SCHEMA')
+    if report.get('schema')=='seraph.identity-review/2' and not isinstance(report.get('note_exceptions'),list):
+        raise ValueError('INCOMPLETE_NOTE_EXCEPTION_COVERAGE')
+    rows = report['identity_candidates'] + report['invalid_references'] + report.get('note_exceptions',[])
     indexed = {r['review_id']: r for r in rows}
     if len(indexed) != len(rows):
         raise ValueError('DUPLICATE_REVIEW_ID')

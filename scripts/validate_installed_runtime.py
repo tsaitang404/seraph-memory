@@ -17,8 +17,8 @@ import time
 
 sys.dont_write_bytecode=True
 
-MANIFEST_SHA='612ce737f356996a357afa1d0e26d4ca6db4866532b44a8ac75d001561159312'
-RELEASE='0.3.0-8'
+MANIFEST_SHA='c39ff7c815c9dd83ae235020e4c20710f8087eae932a26ba6a2e5f028811dc03'
+RELEASE='0.3.0-10'
 
 
 def main(argv=None):
@@ -42,7 +42,7 @@ def main(argv=None):
         root=args.extracted_root.resolve();site=next(root.glob('usr/lib/python*/site-packages'))
         manifest_path=root/'usr/share/doc/seraph-memory/RELEASE-MANIFEST.json'
     raw=manifest_path.read_bytes();assert hashlib.sha256(raw).hexdigest()==MANIFEST_SHA
-    manifest=json.loads(raw);assert manifest['pkgrel']=='8'
+    manifest=json.loads(raw);assert manifest['pkgrel']==RELEASE.rsplit('-',1)[1]
     expected={name:sha for name,sha in manifest['files'].items() if name.startswith('seraph_platform/') and name.endswith(('.py','.sql'))}
     actual={str(p.relative_to(site)) for p in (site/'seraph_platform').iterdir() if p.suffix in ('.py','.sql')}
     assert actual==set(expected)

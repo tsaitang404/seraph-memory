@@ -310,6 +310,21 @@ class ImporterTests(unittest.TestCase):
         self.assertNotIn('review',report['counts'])
         self.assertEqual(len(self.importer.note_mappings(self.session,report['batch_id'],'fact-note')),1)
 
+    def test_unavailable_capture_content_is_archived_for_review_without_binding(self):
+        data=fixture()
+        missing={'noteId':'missing-content','type':'text','attributes':[{'type':'label','name':'entityId','value':'1'}],
+                 'captureContent':{'state':'unavailable','reason':'ETAPI_NULL_BLOB','http_status':500}}
+        data['notes'].append(missing)
+        result=self.apply(data);batch=result['batch_id']
+        self.assertEqual(result['review_reasons']['NOTE_CONTENT_NOT_EXPORTED'],1)
+        self.assertTrue(result['source_records_verified'])
+        row=self.store.db.execute("SELECT record_json,status FROM import_items WHERE batch_id=? AND kind='note' AND legacy_id='missing-content'",(batch,)).fetchone()
+        self.assertEqual(json.loads(row['record_json']),missing)
+        self.assertEqual(row['status'],'review')
+        self.assertEqual(self.importer.note_mappings(self.session,batch,'missing-content'),[])
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM acceptances').fetchone()[0],0)
+        self.assertEqual(self.apply(data),result)
+
     def test_structural_book_is_not_a_missing_attachment(self):
         data=fixture();data['notes'].append({'noteId':'folder','type':'book','attributes':[]})
         report=self.apply(data)

@@ -79,7 +79,7 @@ def audit_and_review(source,notes_path,target,batch_id=None):
         report=review_data(entities,facts,relations,notes,ledger,bound,target_entities,source_refs,bound_notes)
         report['audit']={'batch_id':batch['id'],'batch_state':batch['state'],'instance':batch['instance_id'],
             'source_record_count':len(records),'source_ledger_reconciled':True,'target_baseline_verified':True,
-            'input_digest_verified':True,'rule_version':RULE_VERSION,'all_decisions_pending':True}
+            'input_digest_verified':True,'rule_version':report['schema'],'all_decisions_pending':True}
         return report
     finally:source_conn.close();target_conn.close()
 
@@ -123,9 +123,10 @@ def main():
     if args.prior_prototype_snapshot:add_prior_context(report,json.loads(args.prior_prototype_snapshot.read_text()))
     if args.expect_notes is not None and len(report['identity_candidates'])!=args.expect_notes:raise ValueError('Unexpected note-review coverage')
     if args.expect_invalid is not None and len(report['invalid_references'])!=args.expect_invalid:raise ValueError('Unexpected invalid-reference coverage')
-    assert all(r['decision']=='pending' for r in report['identity_candidates']+report['invalid_references'])
+    assert all(r['decision']=='pending' for r in report['identity_candidates']+report['invalid_references']+report.get('note_exceptions',[]))
     assert all(file_sha(p)==h for p,h in inputs.items()),'A read-only input changed'
     counts={'notes':len(report['identity_candidates']),'invalid_references':len(report['invalid_references']),
+            'note_exceptions':len(report.get('note_exceptions',[])),
             'candidate_statuses':dict(Counter(r['status'] for r in report['identity_candidates'])),
             'invalid_categories':dict(Counter(r['kind']+':'+r['reason'] for r in report['invalid_references'])),
             'unique_missing_entity_ids':sum(r['reason']=='MISSING_ENTITY' for r in report['invalid_reference_groups']),
@@ -139,7 +140,9 @@ def main():
         'note-identity-candidates.csv':csv_text(report['identity_candidates'],['review_id','note_id','title','note_type','status','candidate_count_total','candidates_truncated','candidates','decision','action','recommendation']),
         'invalid-references.csv':csv_text(report['invalid_references'],['review_id','kind','legacy_id','title','missing_legacy_id','reason','absence_confirmed_in_snapshot','representation_mismatch','relation','entity_candidates','fact_candidates','ledger_ordinal','record_sha256','prior_export_context','same_missing_id_references','decision','action','recommendation']),
         'review.html':render_html(report)}
-    manifest={'schema':RULE_VERSION,'input_file_sha256':inputs,'summary':counts,'generator_sha256':file_sha(__file__),
+    if report.get('note_exceptions'):
+        files['note-exceptions.csv']=csv_text(report['note_exceptions'],['review_id','note_id','title','reason','ledger_ordinal','record_sha256','decision','recommendation'])
+    manifest={'schema':report['schema'],'input_file_sha256':inputs,'summary':counts,'generator_sha256':file_sha(__file__),
               'rules_sha256':file_sha(ROOT/'seraph_platform/identity_review.py')}
     write_reports(args.output_dir,files,manifest,args.replace)
     print(json.dumps(counts,ensure_ascii=False,indent=2))
