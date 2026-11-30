@@ -38,7 +38,7 @@ class TriliumMapping:
             # Transport echoes must not invalidate their own CAS confirmation.
             watermark = self.store.db.execute("""SELECT COALESCE(MAX(o.sequence),0) FROM outbox o WHERE o.scope_id=?
                 AND o.event_type NOT IN ('legacy.http_received','vector.indexed') AND NOT(o.event_type='source.recorded' AND EXISTS
-                (SELECT 1 FROM sources s WHERE s.id=o.aggregate_id AND s.scope_id=o.scope_id AND s.system='trilium.notification/1'))""",(scope_id,)).fetchone()[0]
+                (SELECT 1 FROM sources s WHERE s.id=o.aggregate_id AND s.scope_id=o.scope_id AND s.system IN ('trilium.notification/1','platform.entity-tags/1','platform.graph-view/1')))""",(scope_id,)).fetchone()[0]
             return {'document':document,'version':{'entity_revision':entity['current_revision'],
                 'watermark':watermark,'document_hash':digest(document)}}
 

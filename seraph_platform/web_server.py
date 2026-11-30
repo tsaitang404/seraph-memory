@@ -67,9 +67,11 @@ def website(service,accounts,*,origin,port=0):
         def do_GET(self):
             try:
                 self.check_host();path=urlsplit(self.path).path
-                if path in ('/','/login','/app.js','/style.css'):
-                    asset={'/':'index.html','/login':'index.html','/app.js':'app.js','/style.css':'style.css'}[path]
-                    kind={'index.html':'text/html; charset=utf-8','app.js':'text/javascript; charset=utf-8','style.css':'text/css; charset=utf-8'}[asset]
+                assets={'/':'index.html','/login':'index.html','/app.js':'app.js','/style.css':'style.css'}
+                assets.update({ '/'+name:name for name in ('knowledge-ui.mjs','graph-view.mjs','graph-scope.mjs','tag-regions.mjs','layout-storage.mjs')})
+                if path in assets:
+                    asset=assets[path]
+                    kind='text/javascript; charset=utf-8' if asset.endswith(('.js','.mjs')) else 'text/css; charset=utf-8' if asset.endswith('.css') else 'text/html; charset=utf-8'
                     return self.reply(200,(ASSETS/asset).read_bytes(),kind)
                 identity=self.identity()
                 if path=='/api/session':return self.reply(200,{k:identity[k] for k in ('username','scope_ids','expires_at','csrf')})

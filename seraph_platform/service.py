@@ -86,7 +86,19 @@ class ToolService:
         from .plugins import PluginRegistry
         from .config_sync import ConfigDocuments
         self.plugins=PluginRegistry(store);self.config_documents=ConfigDocuments(store)
+        from .knowledge_views import KnowledgeViews
+        self.knowledge_views=KnowledgeViews(store)
         self.tools = {
+            'knowledge_list':(self.knowledge_views.list,'Inspect paginated current L2 assertions, revision-scoped review/confidence, evidence and L3 acceptance. Includes held and disputed records for authorized audit; listing is not recall approval. Unknown confidence stays null.'),
+            'knowledge_detail':(self.knowledge_views.detail,'Inspect exact knowledge revision, original evidence previews, immutable history, review and separate L3 acceptance. No writes or provider calls.'),
+            'knowledge_edit':(self.knowledge_views.edit,'Atomic human correction with explicit new evidence text, stable operation ID and revision checks. L2 creates only a new candidate revision; L3 requires existing current accepted knowledge and accept permission, then updates that same identity. Held migration evidence is blocked. No name-based entity creation or silent promotion.'),
+            'knowledge_promote':(self.knowledge_views.promote,'Explicit revision-checked L2 to L3 promotion under the existing full evidence/identity/confidence policy. Requires accept permission. Reports unmet conditions without bypassing holds or thresholds.'),
+            'knowledge_graph':(self.knowledge_views.graph,'Bounded native entity/relationship projection. Candidate edges are explicitly L2; confirmed L3 edges must pass live retrieval guards. Metadata-only, no automatic acceptance; truncated coverage is explicit.'),
+            'graph_tags_get':(self.knowledge_views.tags_get,'Read labels on an existing scoped entity. Labels do not prove identity or confidence.'),
+            'graph_entity_edit':(self.knowledge_views.entity_edit,'Atomically edit one existing entity metadata, type and labels using both entity and tag revisions. Preserves IDs and links, enforces accept grants for accepted entity type changes; no identity merge or entity creation.'),
+            'graph_tags_set':(self.knowledge_views.tags_set,'Versioned canonical multi-label assignment to an existing entity; preserves entity IDs and knowledge. No external notes, new entities, confidence or L3 acceptance side effects.'),
+            'graph_view_get':(self.knowledge_views.view_get,'Read your persistent scoped graph layout, visibility, region geometry and node positions. Separate from knowledge labels.'),
+            'graph_view_set':(self.knowledge_views.view_set,'CAS-save your scoped graph layout with stable operation ID. Positions must reference existing authorized entities. Metadata is never extracted, embedded or promoted.'),
             'plugin_list': (self.plugins.list, 'List packaged native plugins, versioned settings, activation and explicit capability grants. Does not install code or create external resources.'),
             'plugin_get': (self.plugins.get, 'Read one native plugin configuration. Secret references only; never returns bearer values.'),
             'plugin_configure': (self.plugins.configure, 'Administrator-only versioned enable/disable and settings for an existing packaged plugin. Explicit file/note capabilities; no implicit connections, tokens or notes.'),
@@ -197,7 +209,7 @@ class ToolService:
             legacy=self.store.db.execute('SELECT 1 FROM sources s JOIN legacy_tool_facts f ON f.source_id=s.id AND f.scope_id=s.scope_id WHERE s.scope_id=? AND s.system=? AND s.external_id=?',(scope_id,system.strip(),external_id.strip())).fetchone()
             edited=self.store.db.execute('SELECT 1 FROM sources s JOIN legacy_fact_edits e ON e.source_id=s.id AND e.scope_id=s.scope_id WHERE s.scope_id=? AND s.system=? AND s.external_id=?',(scope_id,system.strip(),external_id.strip())).fetchone()
             ingress=self.store.db.execute('SELECT 1 FROM sources s JOIN legacy_http_revisions r ON r.source_id=s.id AND r.scope_id=s.scope_id WHERE s.scope_id=? AND s.system=? AND s.external_id=?',(scope_id,system.strip(),external_id.strip())).fetchone()
-            if managed or snapshot or trilium or legacy or edited or ingress or system.strip()=='memory.archive/1': fail('CACHE_MANAGED','Use managed operations; archived evidence cannot be overwritten through generic source tools.')
+            if managed or snapshot or trilium or legacy or edited or ingress or system.strip() in ('memory.archive/1','platform.entity-tags/1','platform.graph-view/1'): fail('CACHE_MANAGED','Use managed operations; archived evidence cannot be overwritten through generic source tools.')
             return self.store.record_source(session,scope_id,system=system,external_id=external_id,content=content,operation_id=operation_id,
                 expected_revision=expected_revision,external_revision=external_revision,observed_at=observed_at)
 
@@ -226,7 +238,7 @@ class ToolService:
                     properties[key] = {'type':['array','null'],'items':{'type':'string','minLength':1,'maxLength':500},'minItems':1,'maxItems':20}
                 elif key == 'entity_ids':
                     properties[key] = {'type':['array','null'],'items':{'type':'string'},'maxItems':80,'uniqueItems':True}
-                elif key in {'apply_assessment','retryable','published','auto_compress','force','frozen','allow_create','enabled'}:
+                elif key in {'apply_assessment','retryable','published','auto_compress','force','frozen','allow_create','enabled','include_candidates'}:
                     properties[key] = {'type':'boolean'}
                 elif key in {'lease_seconds','fencing_token'}:
                     properties[key] = {'type':'integer','minimum':1}
@@ -258,10 +270,14 @@ class ToolService:
                     properties[key] = {'type':'integer','minimum':0,'maximum':9223372036854775807}
                 elif key in {'body'}:
                     properties[key] = {'type':'object', 'description':'Core assertion body; evidence and identities must be verified independently.'}
+                elif key=='tags':
+                    properties[key]={'type':'array','items':{'type':'string','minLength':1,'maxLength':64},'maxItems':32}
+                elif key=='document' and name=='graph_view_set':
+                    properties[key]={'type':'object','description':'Version 1 layout with layout, positions, regions and viewport; strictly validated by the server.'}
                 elif key in {'report','document'} and name=='migration_quarantine_resolve':
                     properties[key] = {'type':'object','description':'Complete evidence-bound migration review document; core validates exact fields and hashes.'}
-                elif key in {'configuration_revision','reviewed_source_revision','expected_fact_revision','source_revision','expected_revision','entity_revision','assertion_revision','expected_assertion_revision','expected_acceptance_revision','expected_review_revision','expected_model_revision','model_revision','skill_revision','cache_revision','target_revision','entity_revision','expected_attestation_revision'}:
-                    properties[key] = {'type':['integer','null'] if param.default is None else 'integer', 'minimum':0 if key in ('expected_acceptance_revision','expected_review_revision','expected_attestation_revision') or param.default == 0 else 1}
+                elif key in {'configuration_revision','reviewed_source_revision','expected_fact_revision','source_revision','expected_revision','expected_tags_revision','entity_revision','assertion_revision','expected_assertion_revision','expected_acceptance_revision','expected_review_revision','expected_model_revision','model_revision','skill_revision','cache_revision','target_revision','entity_revision','expected_attestation_revision'}:
+                    properties[key] = {'type':['integer','null'] if param.default is None else 'integer', 'minimum':0 if key in ('expected_acceptance_revision','expected_review_revision','expected_attestation_revision','expected_tags_revision') or param.default == 0 else 1}
                 elif key == 'limit':
                     properties[key] = {'type':'integer','minimum':1,'maximum':100}
                 elif key in {'total_bytes','part_count','ordinal'}:
@@ -269,7 +285,7 @@ class ToolService:
                                        'maximum':8388608 if key=='total_bytes' else 256 if key=='part_count' else 255}
                 else:
                     properties[key] = {'type':['string','null'] if param.default is None else 'string'}
-                if key == 'expected_revision' and name in ('automation_policy_configure','model_configuration_configure','skill_save_draft','promotion_policy_configure','trilium_connection_configure'): properties[key]['minimum'] = 0
+                if key == 'expected_revision' and name in ('automation_policy_configure','model_configuration_configure','skill_save_draft','promotion_policy_configure','trilium_connection_configure','graph_tags_set','graph_view_set'): properties[key]['minimum'] = 0
                 if key == 'skill_revision': properties[key]['minimum'] = 0
                 if key == 'operation_id':
                     properties[key]['description'] = 'Stable request identity. Reuse exactly for retries; never reuse for different input.'

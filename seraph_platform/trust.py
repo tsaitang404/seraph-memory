@@ -142,6 +142,9 @@ class EvidenceTrust:
                     derived=derived or parent_derived;invalid=invalid or parent_invalid;families|=parent_families
             from .migration_quarantine import source_held
             invalid=invalid or source_held(self.store,scope,sid)
+            # Labels and personal viewport geometry are UI metadata, not evidence.
+            # This propagates through archives and explicit provenance parents too.
+            invalid=invalid or source['system'] in ('platform.entity-tags/1','platform.graph-view/1')
             active.remove(key)
             memo[key]=(frozenset(roots),derived,invalid,frozenset(families))
             return roots,derived,invalid,families

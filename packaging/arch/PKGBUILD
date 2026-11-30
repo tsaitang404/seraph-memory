@@ -2,7 +2,7 @@
 # Standard makepkg recipe: no downloads, dependency installation or service hooks.
 pkgname=seraph-memory
 pkgver=0.3.0
-pkgrel=19
+pkgrel=20
 pkgdesc='Independent memory platform core and offline migration tools (preview)'
 arch=('any')
 url='https://github.com/tsaitang404/seraph-memory'
@@ -20,6 +20,7 @@ check() {
   cd "${srcdir}/${pkgname}-${pkgver}"
   /usr/bin/python -m unittest discover -s tests -p 'test_*.py' -q
   node --test integrations/trilium/*.test.mjs
+  node --test prototype/*.test.mjs
 }
 
 package() {
