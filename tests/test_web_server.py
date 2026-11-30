@@ -44,6 +44,17 @@ class WebsiteTests(unittest.TestCase):
         status,body,headers=self.request('/');self.assertEqual(status,200);self.assertIn(b'login-form',body)
         self.assertEqual(headers['Cache-Control'],'no-store');self.assertIn("frame-ancestors 'none'",headers['Content-Security-Policy'])
         for path in ('/api/session','/api/tools','/api/overview','/api/entities?scope='+self.scope):self.assertEqual(self.request(path)[0],401)
+    def test_l1_processing_assets_and_authenticated_full_workbench(self):
+        for path in ('/processing-ui.mjs','/app.js'):
+            status,body,_=self.request(path);self.assertEqual(status,200);self.assertNotIn(b'fictional-cache-content',body)
+        from seraph_platform.cache import MemoryCache
+        created=MemoryCache(self.store).create(self.owner,self.scope,name='memory/FICTIONAL.md',content='fictional-cache-content',auto_compress=False,operation_id='web-fixture')
+        token,csrf=self.login()
+        payload={'name':'cache_workbench_get','arguments':{'scope_id':self.scope,'cache_id':created['cache_id']}}
+        status,body,_=self.request('/api/call',payload,token=token,csrf=csrf)
+        self.assertEqual(status,200);self.assertEqual(json.loads(body)['result']['cache']['content'],'fictional-cache-content')
+        self.assertEqual(self.request('/api/call',payload,token=token)[0],403)
+
     def test_login_overview_scope_and_logout(self):
         token,csrf=self.login();status,body,_=self.request('/api/overview',token=token)
         self.assertEqual(status,200);self.assertEqual([r['id'] for r in json.loads(body)['scopes']],[self.scope])

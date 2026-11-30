@@ -21,3 +21,8 @@ test('a late layout response does not retain a half-initialized workspace',async
  const pending=ui.renderGraph();await Promise.resolve();ui.deactivate();first.resolve(new Proxy({}, {get(target,key){if(key==='then')return undefined;throw new Error('Stale layout was consumed');}}));await pending;
  const retry=ui.renderGraph();await Promise.resolve();assert.equal(views,2);ui.deactivate();second.resolve({revision:0,value:null});await retry;
 });
+import {createProcessingUI} from '../seraph_platform/web_assets/processing-ui.mjs';
+for(const method of ['renderCaches','renderSkills'])test(`a late ${method} response cannot cross page or logout boundaries`,async()=>{
+ const transport=deferred(),ui=createProcessingUI(dependencies(()=>transport.promise));
+ const pending=ui[method]();ui.clear();transport.resolve(new Proxy({}, {get(target,key){if(key==='then')return undefined;throw Error('Stale L1 data consumed');}}));await pending;
+});

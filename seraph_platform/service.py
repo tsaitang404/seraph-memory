@@ -88,7 +88,17 @@ class ToolService:
         self.plugins=PluginRegistry(store);self.config_documents=ConfigDocuments(store)
         from .knowledge_views import KnowledgeViews
         self.knowledge_views=KnowledgeViews(store)
+        from .processing import CacheProcessing
+        self.processing=CacheProcessing(store)
         self.tools = {
+            'cache_workbench_get':(self.processing.get,'Read a complete L1 cache, fixed processing releases, bound file/note sync state and recent jobs. No model calls or host writes.'),
+            'cache_workbench_history':(self.processing.history,'Page immutable L1 cache revision metadata. Read exact contents with memory_cache_get.'),
+            'cache_workbench_edit':(self.processing.edit,'Atomic content and policy edit with expected revision and archives. Bound plugins deliver later with conflict checks; no direct host writes.'),
+            'cache_workbench_process':(self.processing.enqueue,'Queue compression or original-source extraction with cache, processing and model revision checks. Runs asynchronously; never promotes a summary as independent evidence.'),
+            'cache_manual_summary':(self.processing.manual_summary,'Archive the original and queue extraction before atomically replacing L1 with a shorter human summary. Requires work permission; preserves derived provenance and immutable history.'),
+            'cache_processing_get':(self.processing.bindings_get,'Read exact per-file compression and extraction Skill releases. Missing bindings are effective defaults, not persisted changes.'),
+            'cache_processing_set':(self.processing.bindings_set,'CAS-bind both compress and extract purposes to exact published Skill revisions. Drafts cannot run. Existing queued jobs retain their pinned releases.'),
+            'skill_history':(self.processing.skill_history,'Page immutable processing Skill draft and publication history; built-in templates remain revision zero.'),
             'knowledge_list':(self.knowledge_views.list,'Inspect paginated current L2 assertions, revision-scoped review/confidence, evidence and L3 acceptance. Includes held and disputed records for authorized audit; listing is not recall approval. Unknown confidence stays null.'),
             'knowledge_detail':(self.knowledge_views.detail,'Inspect exact knowledge revision, original evidence previews, immutable history, review and separate L3 acceptance. No writes or provider calls.'),
             'knowledge_edit':(self.knowledge_views.edit,'Atomic human correction with explicit new evidence text, stable operation ID and revision checks. L2 creates only a new candidate revision; L3 requires existing current accepted knowledge and accept permission, then updates that same identity. Held migration evidence is blocked. No name-based entity creation or silent promotion.'),
@@ -209,7 +219,7 @@ class ToolService:
             legacy=self.store.db.execute('SELECT 1 FROM sources s JOIN legacy_tool_facts f ON f.source_id=s.id AND f.scope_id=s.scope_id WHERE s.scope_id=? AND s.system=? AND s.external_id=?',(scope_id,system.strip(),external_id.strip())).fetchone()
             edited=self.store.db.execute('SELECT 1 FROM sources s JOIN legacy_fact_edits e ON e.source_id=s.id AND e.scope_id=s.scope_id WHERE s.scope_id=? AND s.system=? AND s.external_id=?',(scope_id,system.strip(),external_id.strip())).fetchone()
             ingress=self.store.db.execute('SELECT 1 FROM sources s JOIN legacy_http_revisions r ON r.source_id=s.id AND r.scope_id=s.scope_id WHERE s.scope_id=? AND s.system=? AND s.external_id=?',(scope_id,system.strip(),external_id.strip())).fetchone()
-            if managed or snapshot or trilium or legacy or edited or ingress or system.strip() in ('memory.archive/1','platform.entity-tags/1','platform.graph-view/1'): fail('CACHE_MANAGED','Use managed operations; archived evidence cannot be overwritten through generic source tools.')
+            if managed or snapshot or trilium or legacy or edited or ingress or system.strip() in ('memory.archive/1','platform.entity-tags/1','platform.graph-view/1','platform.cache-processing/1','platform.cache-lineage/1'): fail('CACHE_MANAGED','Use managed operations; archived evidence cannot be overwritten through generic source tools.')
             return self.store.record_source(session,scope_id,system=system,external_id=external_id,content=content,operation_id=operation_id,
                 expected_revision=expected_revision,external_revision=external_revision,observed_at=observed_at)
 
@@ -272,11 +282,13 @@ class ToolService:
                     properties[key] = {'type':'object', 'description':'Core assertion body; evidence and identities must be verified independently.'}
                 elif key=='tags':
                     properties[key]={'type':'array','items':{'type':'string','minLength':1,'maxLength':64},'maxItems':32}
+                elif key=='document' and name=='cache_processing_set':
+                    properties[key]={'type':'object','description':'Both compress and extract selections, each with exact skill_id and integer revision (zero for builtin).'}
                 elif key=='document' and name=='graph_view_set':
                     properties[key]={'type':'object','description':'Version 1 layout with layout, positions, regions and viewport; strictly validated by the server.'}
                 elif key in {'report','document'} and name=='migration_quarantine_resolve':
                     properties[key] = {'type':'object','description':'Complete evidence-bound migration review document; core validates exact fields and hashes.'}
-                elif key in {'configuration_revision','reviewed_source_revision','expected_fact_revision','source_revision','expected_revision','expected_tags_revision','entity_revision','assertion_revision','expected_assertion_revision','expected_acceptance_revision','expected_review_revision','expected_model_revision','model_revision','skill_revision','cache_revision','target_revision','entity_revision','expected_attestation_revision'}:
+                elif key in {'configuration_revision','reviewed_source_revision','expected_fact_revision','source_revision','expected_revision','expected_tags_revision','entity_revision','assertion_revision','expected_assertion_revision','expected_acceptance_revision','expected_review_revision','expected_processing_revision','before_revision','expected_model_revision','model_revision','skill_revision','cache_revision','target_revision','entity_revision','expected_attestation_revision'}:
                     properties[key] = {'type':['integer','null'] if param.default is None else 'integer', 'minimum':0 if key in ('expected_acceptance_revision','expected_review_revision','expected_attestation_revision','expected_tags_revision') or param.default == 0 else 1}
                 elif key == 'limit':
                     properties[key] = {'type':'integer','minimum':1,'maximum':100}
@@ -286,7 +298,7 @@ class ToolService:
                 else:
                     properties[key] = {'type':['string','null'] if param.default is None else 'string'}
                 if key == 'expected_revision' and name in ('automation_policy_configure','model_configuration_configure','skill_save_draft','promotion_policy_configure','trilium_connection_configure','graph_tags_set','graph_view_set'): properties[key]['minimum'] = 0
-                if key == 'skill_revision': properties[key]['minimum'] = 0
+                if key in ('skill_revision','expected_processing_revision','expected_model_revision') or key=='expected_revision' and name=='cache_processing_set': properties[key]['minimum'] = 0
                 if key == 'operation_id':
                     properties[key]['description'] = 'Stable request identity. Reuse exactly for retries; never reuse for different input.'
                 if key == 'scope_id':

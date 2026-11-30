@@ -117,6 +117,10 @@ class EvidenceTrust:
             compressed=self.store.db.execute('SELECT c.archived_source_id FROM cache_compressions c JOIN memory_caches m ON m.id=c.cache_id AND m.scope_id=c.scope_id WHERE m.source_id=? AND c.scope_id=? AND c.to_source_revision=?',(sid,scope,ver)).fetchone()
             if compressed:
                 roots,_,invalid,families=visit((compressed[0],1),depth+1);derived=True
+            from .cache_lineage import lookup
+            restored=lookup(self.store,scope,sid,ver)
+            if restored:
+                roots,_,invalid,families=visit((restored['parent_source_id'],restored['parent_source_revision']),depth+1);derived=True
             if source['system']=='legacy.record/1':
                 batch=self.store.db.execute('SELECT instance_id FROM import_batches WHERE scope_id=?',(scope,)).fetchone()
                 if batch:roots={'legacy-instance:'+batch[0]}
@@ -144,7 +148,7 @@ class EvidenceTrust:
             invalid=invalid or source_held(self.store,scope,sid)
             # Labels and personal viewport geometry are UI metadata, not evidence.
             # This propagates through archives and explicit provenance parents too.
-            invalid=invalid or source['system'] in ('platform.entity-tags/1','platform.graph-view/1')
+            invalid=invalid or source['system'] in ('platform.entity-tags/1','platform.graph-view/1','platform.cache-processing/1','platform.cache-lineage/1')
             active.remove(key)
             memo[key]=(frozenset(roots),derived,invalid,frozenset(families))
             return roots,derived,invalid,families

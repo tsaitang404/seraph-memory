@@ -68,7 +68,7 @@ def website(service,accounts,*,origin,port=0):
             try:
                 self.check_host();path=urlsplit(self.path).path
                 assets={'/':'index.html','/login':'index.html','/app.js':'app.js','/style.css':'style.css'}
-                assets.update({ '/'+name:name for name in ('knowledge-ui.mjs','graph-view.mjs','graph-scope.mjs','tag-regions.mjs','layout-storage.mjs')})
+                assets.update({ '/'+name:name for name in ('processing-ui.mjs','knowledge-ui.mjs','graph-view.mjs','graph-scope.mjs','tag-regions.mjs','layout-storage.mjs')})
                 if path in assets:
                     asset=assets[path]
                     kind='text/javascript; charset=utf-8' if asset.endswith(('.js','.mjs')) else 'text/css; charset=utf-8' if asset.endswith('.css') else 'text/html; charset=utf-8'

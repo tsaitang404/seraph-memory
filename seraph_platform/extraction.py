@@ -71,7 +71,9 @@ class Extraction:
                 versions.append({'type':'entity','id':key,'revision':entity['current_revision']})
             payload={'source_id':source_id,'source_revision':source_revision,'source_digest':source['content_hash'],
                      'model_revision':model_revision,'entity_ids':entity_ids,'recipe':RECIPE,
-                     'skill':SkillRegistry(self.store).pin(session,scope_id)}
+                     'skill':None}
+            from .processing import resolve_skill
+            payload['skill']=resolve_skill(self.store,session,scope_id,'extract',source_id=source_id)
             return self.queue._enqueue(scope_id,kind='knowledge.extract',dedupe_key='extract:'+digest([payload,versions]),payload=payload,input_versions=versions)
 
     def get(self, session, scope_id, job_id):

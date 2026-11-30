@@ -33,3 +33,15 @@ capacity_chars 默认 8000，范围 64..100000；usage 是 Unicode 码点字符�
 本轮使用合成模型，真实压缩质量、Agent 上下文交付、真实文件监控、模型 token 容量、前端管理页接入尚未验证。没有修改线上、Hermes、现有连接或历史包产物。
 
 本地回归：全仓 Python 260 项、Node 原型 78 项通过，代码差异与语法检查通过。
+
+## 0.3.0-24：正式 L1 工作台
+
+线上工作台已接入完整缓存正文、字符容量、阈值/开关、编辑、历史原文、恢复、手动摘要和异步压缩/提取。正文不截断，也不放入浏览器持久缓存。原有 Agent 文件与 Trilium 笔记仅由已有配置同步插件按基线交付，编辑网页不直接写宿主路径。
+
+新增 cache_workbench_get/history/edit/process、cache_manual_summary 和 cache_processing_get/set。编辑内容及容量策略在同一事务内完成；请求同时锁定缓存、处理版本和模型版本。处理提示词缺省只读查看不会初始化数据库。任务保持真实 queued/running/failed 状态，页面刷新读取持久化结果，不将排队冒充执行成功。
+
+手动摘要先归档原文并排队提取，再通过一个指定租约的本地任务原子提交缩短后的摘要和派生记录；任一步失败整体回滚。不调用语言模型来伪装人工操作。恢复派生摘要保留受控来源链，自动管线不重新提取它；仅修改容量策略时复用同一来源修订，避免产生重复证据。
+
+压缩优先使用 evidence-segments-v2：模型复制平台给出的 segment_id 与唯一原文 quote，服务器计算 Unicode 码点偏移。旧严格 start/end/quote 响应仍可验证；旧队列任务同样获得确定性片段。不存在模糊匹配或失败后修补证据。
+
+platform.cache-processing/1 与 platform.cache-lineage/1 是专用操作管理的版本化元数据。通用 source_record 拒绝伪造；它们不是知识证据，也不会令 Trilium 知识同步水位失效。不升级 Schema 30。

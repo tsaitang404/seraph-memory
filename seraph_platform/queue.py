@@ -94,11 +94,12 @@ class JobQueue:
             fail('NOT_FOUND', 'Task is unavailable.')
         return self._decode(row)
 
-    def claim(self, session, scope_id, *, kinds=None, lease_seconds=60):
+    def claim(self, session, scope_id, *, kinds=None, lease_seconds=60, job_id=None):
         if type(lease_seconds) is not int or not 1 <= lease_seconds <= 3600:
             fail('INPUT_INVALID', 'Lease must be 1–3600 seconds.')
         if kinds is not None and (not isinstance(kinds, list) or not kinds or len(kinds)>100 or any(not isinstance(k,str) or not k.strip() for k in kinds)):
             fail('INPUT_INVALID', 'kinds must be a nonempty list of task kinds.')
+        if job_id is not None:job_id=text(job_id,'job_id')
         with self.store.transaction():
             self.store._authorize(session, scope_id, 'work')
             now = self.store.clock()
@@ -106,6 +107,8 @@ class JobQueue:
             self.store.db.execute("UPDATE jobs SET state='failed',error_code='LEASE_EXHAUSTED',lease_until=NULL,updated_at=? WHERE scope_id=? AND state='running' AND lease_until<=? AND attempts>=max_attempts", (now, scope_id, now))
             query = "SELECT * FROM jobs WHERE scope_id=? AND attempts<max_attempts AND ((state IN ('queued','retry_wait') AND run_after<=?) OR (state='running' AND lease_until<=?))"
             params = [scope_id, now, now]
+            if job_id is not None:
+                query+=' AND id=?';params.append(job_id)
             if kinds is not None:
                 query += ' AND kind IN ('+','.join('?' for _ in kinds)+')'
                 params += kinds

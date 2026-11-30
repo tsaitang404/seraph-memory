@@ -61,6 +61,8 @@ class PipelineWorker:
                 if kind=='source.recorded':
                     source=self.store.db.execute('SELECT * FROM sources WHERE id=? AND scope_id=?',(key,scope_id)).fetchone()
                     derived=self.store.db.execute('SELECT 1 FROM cache_compressions c JOIN memory_caches m ON m.id=c.cache_id AND m.scope_id=c.scope_id WHERE m.source_id=? AND c.scope_id=? AND c.to_source_revision=?',(key,scope_id,event['aggregate_revision'])).fetchone()
+                    from .cache_lineage import lookup
+                    derived=derived or lookup(self.store,scope_id,key,event['aggregate_revision'])
                     if (source and source['system'] in EXTRACTABLE_SYSTEMS and not derived and not self._delegated_notification(scope_id,key)
                             and not EvidenceTrust(self.store).lineage(scope_id,key,event['aggregate_revision'])['invalid_ancestor']):
                         original=self.store.get_source(session,scope_id,key,event['aggregate_revision'])

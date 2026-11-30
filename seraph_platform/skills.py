@@ -32,7 +32,7 @@ class SkillRegistry:
         with self.store.transaction():
             self.store._authorize(session,scope_id,'read')
             head=self._head(scope_id,key)
-            selected=skill_revision if skill_revision is not None else (head['published_revision'] if published else head['revision']) if head else None
+            selected=skill_revision if skill_revision is not None else ((head['published_revision'] if published else head['revision']) if head else None)
             if selected in (None,0) and key in BUILTINS:
                 manifest=dict(BUILTINS[key])
                 return {'skill_id':key,'revision':0,'head_revision':head['revision'] if head else 0,'state':'builtin','release_version':'builtin-v1','manifest':manifest,'content_digest':digest(manifest)}
@@ -98,6 +98,10 @@ class SkillRegistry:
                 if not head or head['revision']!=expected_revision: fail('REVISION_CONFLICT','Skill draft changed before publication.')
                 draft=self.get(session,scope_id,key,published=False)
                 if draft['state']!='draft': fail('SKILL_NOT_DRAFT','Create a draft before publication.')
+                if key in BUILTINS:
+                    from .processing import CacheProcessing
+                    for cache in self.store.db.execute('SELECT id FROM memory_caches WHERE scope_id=?',(scope_id,)).fetchall():
+                        CacheProcessing(self.store).ensure(session,scope_id,cache['id'])
                 if self.store.db.execute('SELECT 1 FROM skill_revisions WHERE scope_id=? AND skill_id=? AND release_version=?',(scope_id,key,release_version)).fetchone():
                     fail('SKILL_VERSION_REUSED','Release identity is already reserved.')
                 rev=expected_revision+1
