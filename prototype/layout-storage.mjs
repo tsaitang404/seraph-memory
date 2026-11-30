@@ -1,1 +1,1 @@
-export * from '../seraph_platform/web_assets/layout-storage.mjs';
+export * from './shared/layout-storage.mjs';

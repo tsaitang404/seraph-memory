@@ -28,8 +28,10 @@ graph_entity_edit 原子修改既有实体名称、类型、说明和标签，�
 
 ## 共享原型图谱实现
 
-原型与正式网页共用 web_assets 下的 graph-view、graph-scope、tag-regions、
-layout-storage 模块。prototype 对应路径只保留导出包装，合成演示留在原型中，
+原型与正式网页共用 prototype/shared 下的 graph-view、graph-scope、tag-regions、
+layout-storage 模块。web_assets 通过仓库内相对符号链接复用，打包时安装相同字节的
+普通资源文件；原型根目录内的导出路径仍可由原来的本地静态服务器加载。
+prototype 对应入口只保留导出包装，合成演示留在原型中，
 不安装到生产网页。原型与生产导航的 81 项 Node 测试同样覆盖这些共享模块。
 
 节点/连线编辑、关系类型文字、自动/手动排布、平移缩放、类型/标签/关系筛选、

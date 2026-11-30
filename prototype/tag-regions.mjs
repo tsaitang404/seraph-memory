@@ -1,4 +1,4 @@
-export * from '../seraph_platform/web_assets/tag-regions.mjs';
+export * from './shared/tag-regions.mjs';
 import { seed } from './model.mjs';
 export function tagRegionDemo(){
   const demo=structuredClone(seed);

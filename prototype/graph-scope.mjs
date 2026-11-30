@@ -1,1 +1,1 @@
-export * from '../seraph_platform/web_assets/graph-scope.mjs';
+export * from './shared/graph-scope.mjs';

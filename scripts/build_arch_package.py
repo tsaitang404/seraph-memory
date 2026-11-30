@@ -52,6 +52,7 @@ def main():
     files.append(ROOT/'tests/trilium_native_queue_fixture.py')
     files+=sorted((ROOT/'tests').glob('test_*.py'))
     files+=sorted((ROOT/'prototype').glob('*.mjs'))
+    files+=sorted((ROOT/'prototype/shared').glob('*.mjs'))
     files += [ROOT/name for name in ('__init__.py','store.py','retrieval.py','holographic.py','llm_extract.py',
         'backfill.py','batch_describe.py','refresh_descriptions.py','scripts/self_heal.py',
         'scripts/export_prototype.py','scripts/assess_platform_migration.py','scripts/build_identity_review.py','scripts/cutover_support.py',
