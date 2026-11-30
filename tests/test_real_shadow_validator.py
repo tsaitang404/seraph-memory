@@ -1,11 +1,13 @@
 """Synthetic fixtures only: shadow authority, holds, and original preservation."""
-import importlib.util,json,hashlib,shutil,unittest
+import importlib.util,json,hashlib,unittest
 from pathlib import Path
 import test_offline_importer as fixtures
 from seraph_platform.migration_quarantine import MigrationQuarantine
 ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('shadow_validator',ROOT/'scripts/validate_real_shadow.py')
 module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+spec=importlib.util.spec_from_file_location('shadow_stream',ROOT/'scripts/shadow_stream.py')
+transport=importlib.util.module_from_spec(spec);spec.loader.exec_module(transport)
 
 
 class ShadowTests(unittest.TestCase):
@@ -18,11 +20,14 @@ class ShadowTests(unittest.TestCase):
         MigrationQuarantine(f.store).apply(f.session,result['batch_id'],report,reviewer='Synthetic owner',reason='Unresolved synthetic identity',evidence_ref='fixture:hold',operation_id='hold')
         context={'principal_id':f.session.principal_id,'scope_id':f.scope,'batch_id':result['batch_id']};f.store.close()
         original=f.path.read_bytes();digest=hashlib.sha256(original).hexdigest()
-        parent=f.path.parent/'shadow';parent.mkdir(mode=0o700);copy=parent/'platform.db';shutil.copyfile(f.path,copy);copy.chmod(0o600)
-        marker=parent/'shadow-source.json';marker.write_text(json.dumps({'copy_only':True,'source_sha256':digest,'context':context}));marker.chmod(0o600)
+        import io
+        parent=f.path.parent/'shadow';parent.mkdir(mode=0o700)
+        owned=transport.receive_copy(io.BytesIO(original),cache_root=parent,expected_size=len(original),expected_sha256=digest,context=context)
+        copy=owned['database']
         checked=module.validate_shadow(copy,context,expected_sha256=digest,expected_holds=1,expected_blocked_sources=1)
         self.assertTrue(checked['all_query_results_verified']);self.assertTrue(checked['write_denied'])
         self.assertEqual(checked['held_records_verified'],1);self.assertEqual(f.path.read_bytes(),original)
+        transport.cleanup_owned_copy(owned);self.assertFalse(owned['directory'].exists())
 
     def test_unmarked_original_cannot_be_opened_as_a_shadow(self):
         f=fixtures.ImporterTests();f.setUp();self.addCleanup(f.doCleanups);f.store.close()
