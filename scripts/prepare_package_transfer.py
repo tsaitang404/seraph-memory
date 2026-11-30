@@ -7,8 +7,8 @@ import json
 import os
 from pathlib import Path
 
-NAME='seraph-memory-0.3.0-11-any.pkg.tar.zst'
-SHA='a6c9d735005a12b5aed6c940b384576ba5cc08b22a9d9061361e2f525f60982d'
+NAME='seraph-memory-0.3.0-12-any.pkg.tar.zst'
+SHA='ac4089b0fa464850f5a8edc7e07eb20b27ac20a0503b864e2967d16189301c15'
 CHUNK_SIZE=2048
 MAX_COMMAND_CHARS=6700
 REMOTE=r'''
@@ -16,7 +16,7 @@ import base64,hashlib,json,os,stat
 from pathlib import Path
 
 def run(p):
-    assert p['name']=='seraph-memory-0.3.0-11-any.pkg.tar.zst'
+    assert p['name']=='seraph-memory-0.3.0-12-any.pkg.tar.zst'
     base=Path(os.environ.get('XDG_CACHE_HOME') or Path.home()/'.cache')
     assert base.is_absolute() and base.resolve()==base and base.is_dir() and base.stat().st_uid==os.getuid() and not base.stat().st_mode&0o022
     directory=base/'seraph-memory/packages'
