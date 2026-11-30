@@ -109,6 +109,10 @@ class ToolService:
         self.gateway_routing=GatewayRouting(store)
         self.gateway_router=GatewayRouter(store,authorize=self._gateway_authorize,enabled=gateway_routing_enabled,resolve_secret=gateway_resolver,client_factory=gateway_client_factory)
         self.tools = {
+            'gateway_access_get':(self.gateway_routing.access,'Read own scoped identity and administrative status; no credentials, users or permissions are created.'),
+            'gateway_caller_list':(self.gateway_routing.callers,'Administrator pages existing workspace identities with current scoped permissions for explicit ACL selection. Does not provision users or change their grants.'),
+            'gateway_upstream_preview':(self.gateway.configuration_preview,'Administrator previews canonical existing upstream settings and full-registry duplicate checks. Read-only; returns exact digest and configuration revision for explicit save.'),
+            'gateway_route_get':(self.gateway_routing.policy,'Administrator reads one existing exact tool policy or an explicit absent state, without creating or enabling a route.'),
             'gateway_route_preview':(self.gateway_routing.preview,'Administrator previews exact discovered tool, mode and existing caller identities. Upstream annotations do not grant access; no network or mutation.'),
             'gateway_route_apply':(self.gateway_routing.apply,'Administrator applies an exact CAS/digest-reviewed per-tool ACL. Default deny; write routes additionally require tools.write. Saves no network credentials and changes no core or Hermes grants.'),
             'gateway_route_list':(self.gateway_routing.routes,'Administrator pages scoped immutable-head route metadata. Disabled/stale routes never authorize upstream access.'),
@@ -127,7 +131,7 @@ class ToolService:
             'gateway_discovery_request':(self.gateway.discover,'Administrator queues one owner-bound complete Streamable HTTP MCP initialization and paginated tool discovery. Metadata-only receipt, no automatic retry; does not call business tools or imply readiness.'),
             'gateway_verification_request':(self.gateway.verify,'Administrator explicitly queues the configured reviewed read-only verification tool with bounded non-secret synthetic arguments, after native current discovery. Calls no other tool, stores only result digest; upstream annotations alone do not authorize verification.'),
             'gateway_request_status':(self.gateway.status,'Read this identity gateway task metadata and native receipts. Generic queue success is not native verification; upstream error bodies, sessions and credential values are withheld.'),
-            'gateway_tool_list':(self.gateway.tools,'Page namespaced native-discovered tool descriptors as untrusted metadata. No transparent call routing yet, no inferred permissions or automatic execution.'),
+            'gateway_tool_list':(self.gateway.tools,'Page namespaced native-discovered tool descriptors as untrusted metadata. Descriptors alone do not authorize calls; separate reviewed routes and the explicit host routing flag are required.'),
             'git_publication_request':(self.git_publication.request,'Administrator queues a read-only deterministic candidate for an exact published Skill and own native branch observation. No remote writes or repository creation. Stable publication identity survives credential/grant revisions for the same repository.'),
             'git_publication_list':(self.git_publication.list,'Page this identity own durable publication requests and safe task/check metadata. No credentials or implicit retries.'),
             'git_publication_status':(self.git_publication.status,'Read this identity publication receipts. Confirmed means native observed historical branch membership, not latest content or signature trust. Uncertain writes require read-only reconciliation.'),
@@ -383,8 +387,8 @@ class ToolService:
                     properties[key] = {'type':'object','properties':{'enabled':{'type':'boolean'},'min_confidence':{'type':'number','minimum':0,'maximum':1},'min_independent_sources':{'type':'integer','minimum':1,'maximum':10},'require_structured':{'type':'boolean'}},'required':['enabled','min_confidence','min_independent_sources','require_structured'],'additionalProperties':False}
                 elif key == 'values' and name == 'model_configuration_configure':
                     properties[key] = configuration_schema()
-                elif key=='values' and name in ('git_repository_configure','gateway_upstream_configure'):
-                    properties[key]={'type':'object','description':'Exact non-secret upstream name, endpoint, transport, auth, credential_ref and verification_tool.' if name=='gateway_upstream_configure' else 'Exact non-secret repository_label, endpoint, branch, auth, username and credential_ref settings.'}
+                elif key=='values' and name in ('git_repository_configure','gateway_upstream_configure','gateway_upstream_preview'):
+                    properties[key]={'type':'object','description':'Exact non-secret upstream name, endpoint, transport, auth, credential_ref and verification_tool.' if name in ('gateway_upstream_configure','gateway_upstream_preview') else 'Exact non-secret repository_label, endpoint, branch, auth, username and credential_ref settings.'}
                 elif key == 'values':
                     properties[key] = {'type':'object','properties':{'auto_verify':{'type':'boolean'},'verify_below':{'type':'number','minimum':0,'maximum':1}},'required':['auto_verify','verify_below'],'additionalProperties':False}
                 elif key == 'expected_revisions' and name in ('legacy_fact_feedback','legacy_fact_remove','legacy_fact_update'):

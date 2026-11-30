@@ -43,23 +43,32 @@ class Gateway:
             self.store._authorize(session,scope_id,'read')
             rows=self.store.db.execute('SELECT upstream_id FROM gateway_upstream_heads WHERE scope_id=? AND upstream_id>? ORDER BY upstream_id LIMIT ?',(scope_id,after,limit+1)).fetchall()
             return {'items':[self.get(session,scope_id,upstream_id=r['upstream_id']) for r in rows[:limit]],'next_after':rows[limit-1]['upstream_id'] if len(rows)>limit else None}
-    def configure(self,session,scope_id,*,upstream_id,values,expected_revision,reason,operation_id):
-        key=_upstream_id(upstream_id);values=configuration(values);revision(expected_revision,zero=True);reason=text(reason,'reason',1500)
+    def configuration_preview(self,session,scope_id,*,upstream_id,values):
+        key=_upstream_id(upstream_id);values=configuration(values)
         if credential_like(encode({k:v for k,v in values.items() if k!='credential_ref'})):fail('GATEWAY_CONFIGURATION','Never put credentials in upstream metadata.')
+        with self.store.transaction():
+            self.store._admin(session);self.store._authorize(session,scope_id,'write');self.plugins.require(session,scope_id,'gateway','upstreams.configure')
+            previous=None
+            for row in self.store.db.execute('SELECT r.* FROM gateway_upstream_heads h JOIN gateway_upstream_revisions r USING(scope_id,upstream_id,revision) WHERE h.scope_id=?',(scope_id,)):
+                old=json.loads(row['config_json'])
+                if row['upstream_id']==key:previous={**dict(row),'config':old}
+                else:
+                    if digest([scope_id,row['upstream_id']])[:12]==digest([scope_id,key])[:12]:fail('GATEWAY_NAMESPACE_COLLISION','Use an unambiguous stable upstream namespace.')
+                    if all(old[k]==values[k] for k in ('endpoint','auth','credential_ref')):fail('GATEWAY_UPSTREAM_EXISTS','Reuse the existing endpoint and credential identity; do not create a replacement.')
+            plan={'upstream_id':key,'values':values,'expected_revision':0 if previous is None else previous['revision'],'previous_config':None if previous is None else previous['config'],'network_request_made':False}
+            return {**plan,'plan_digest':digest(plan)}
+    def configure(self,session,scope_id,*,upstream_id,values,expected_revision,reason,operation_id,plan_digest=None):
+        key=_upstream_id(upstream_id);values=configuration(values);revision(expected_revision,zero=True);reason=text(reason,'reason',1500)
         def action():
-            self.store._admin(session);self.plugins.require(session,scope_id,'gateway','upstreams.configure')
-            current=self.store.db.execute('SELECT revision FROM gateway_upstream_heads WHERE scope_id=? AND upstream_id=?',(scope_id,key)).fetchone()
-            if (0 if current is None else current[0])!=expected_revision:fail('REVISION_CONFLICT','Upstream metadata changed; reuse the existing ID.')
-            # Inspect every existing current row, not a page or a display-name match.
-            for existing in self.store.db.execute('SELECT r.* FROM gateway_upstream_heads h JOIN gateway_upstream_revisions r USING(scope_id,upstream_id,revision) WHERE h.scope_id=?',(scope_id,)):
-                old=json.loads(existing['config_json'])
-                if existing['upstream_id']!=key and digest([scope_id,existing['upstream_id']])[:12]==digest([scope_id,key])[:12]:fail('GATEWAY_NAMESPACE_COLLISION','Use an unambiguous stable upstream namespace.')
-                if existing['upstream_id']!=key and all(old[k]==values[k] for k in ('endpoint','auth','credential_ref')):fail('GATEWAY_UPSTREAM_EXISTS','Reuse the existing endpoint and credential identity; do not create a replacement.')
-            owner=self._row(scope_id,key)['owner_principal_id'] if current else session.principal_id
+            plan=self.configuration_preview(session,scope_id,upstream_id=key,values=values)
+            if plan['expected_revision']!=expected_revision or plan_digest is not None and plan['plan_digest']!=plan_digest:fail('REVISION_CONFLICT','Upstream metadata changed; preview current values and reuse the existing ID.')
+            owner=self._row(scope_id,key)['owner_principal_id'] if expected_revision else session.principal_id
             self.store.db.execute('INSERT INTO gateway_upstream_revisions VALUES (?,?,?,?,?,?,?,?,?)',(scope_id,key,expected_revision+1,encode(values),owner,session.principal_id,reason,operation_id,self.store.clock()))
             self.store.db.execute('INSERT INTO gateway_upstream_heads VALUES (?,?,?) ON CONFLICT(scope_id,upstream_id) DO UPDATE SET revision=excluded.revision',(scope_id,key,expected_revision+1))
             return self.get(session,scope_id,upstream_id=key)
-        return self.store._command(session,scope_id,'write',operation_id,'gateway.configure',dict(upstream_id=key,values=values,expected_revision=expected_revision,reason=reason),action)
+        payload=dict(upstream_id=key,values=values,expected_revision=expected_revision,reason=reason)
+        if plan_digest is not None:payload['plan_digest']=plan_digest
+        return self.store._command(session,scope_id,'write',operation_id,'gateway.configure',payload,action)
     def _request(self,session,scope,key,kind,expected_revision,reason,operation_id,*,discovery_job_id=None,arguments=None):
         key=_upstream_id(key);revision(expected_revision);reason=text(reason,'reason',1500)
         if arguments is None:arguments={}

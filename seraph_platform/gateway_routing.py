@@ -19,6 +19,20 @@ def operation_key(value):
 
 class GatewayRouting:
     def __init__(self,store):self.store=store;self.gateway=Gateway(store);self.plugins=PluginRegistry(store)
+    def access(self,session,scope_id):
+        with self.store.transaction():
+            p=self.store._authorize(session,scope_id,'read')
+            return {'principal_id':session.principal_id,'is_admin':bool(p['admin'])}
+    def callers(self,session,scope_id,*,after='',limit=25):
+        if not isinstance(after,str) or type(limit) is not int or not 1<=limit<=100:fail('INPUT_INVALID','Use bounded existing identity pages.')
+        with self.store.transaction():
+            p=self.store._admin(session);self.store._authorize(session,scope_id,'read')
+            rows=self.store.db.execute('SELECT id,name,admin,disabled FROM principals WHERE workspace_id=? AND id>? ORDER BY id LIMIT ?',(p['workspace_id'],after,limit+1)).fetchall()
+            items=[]
+            for row in rows[:limit]:
+                grants=[r[0] for r in self.store.db.execute('SELECT permission FROM scope_grants WHERE scope_id=? AND principal_id=? ORDER BY permission',(scope_id,row['id']))]
+                items.append({'principal_id':row['id'],'name':row['name'],'disabled':bool(row['disabled']),'permissions':[] if row['disabled'] else ['read','write','accept','work'] if row['admin'] else grants})
+            return {'items':items,'next_after':rows[limit-1]['id'] if len(rows)>limit else None}
     def _head(self,scope,key,tool):
         row=self.store.db.execute('SELECT r.* FROM gateway_route_heads h JOIN gateway_route_revisions r USING(scope_id,upstream_id,tool_name,revision) WHERE h.scope_id=? AND h.upstream_id=? AND h.tool_name=?',(scope,key,tool)).fetchone()
         return None if row is None else dict(row)
@@ -29,6 +43,12 @@ class GatewayRouting:
             p=self.store._principal(Session(key))
             if p['workspace_id']!=owner['workspace_id']:fail('NOT_FOUND','Principal is unavailable.')
         return sorted(ids)
+    def policy(self,session,scope_id,*,upstream_id,tool_name):
+        with self.store.transaction():
+            self.store._admin(session);self.store._authorize(session,scope_id,'read');row=self._head(scope_id,upstream_id,tool_name)
+            if row is not None:
+                row['principal_ids']=json.loads(row.pop('principals_json'));row['enabled']=bool(row['enabled'])
+            return {'policy':row}
     def preview(self,session,scope_id,*,upstream_id,tool_name,mode,principal_ids,enabled):
         if mode not in ('read','write') or type(enabled) is not bool:fail('GATEWAY_ROUTE_POLICY','Choose read/write and explicit enablement.')
         with self.store.transaction():
@@ -44,7 +64,7 @@ class GatewayRouting:
                 tool=next((t for t in json.loads(observed['tools_json']) if t['name']==tool_name),None)
                 if tool is None:fail('GATEWAY_TOOL_NOT_DISCOVERED','Select an exact natively observed tool.')
                 target=dict(upstream_revision=upstream['revision'],plugin_revision=plugin['revision'],discovery_job_id=observed['job_id'],tool_digest=digest(tool))
-            result={**target,'scope_id':scope_id,'upstream_id':upstream_id,'tool_name':tool_name,'mode':mode,'enabled':enabled,'principal_ids':ids,'expected_revision':0 if old is None else old['revision'],'config':json.loads(upstream['config_json']),'tool':tool,'network_request_made':False}
+            result={**target,'scope_id':scope_id,'upstream_id':upstream_id,'tool_name':tool_name,'mode':mode,'enabled':enabled,'principal_ids':ids,'expected_revision':0 if old is None else old['revision'],'config':json.loads(upstream['config_json']),'tool':tool,'network_request_made':False,'previous_policy':None if old is None else {'revision':old['revision'],'enabled':bool(old['enabled']),'mode':old['mode'],'principal_ids':json.loads(old['principals_json'])}}
             return {**result,'plan_digest':digest(result)}
     def apply(self,session,scope_id,*,upstream_id,tool_name,mode,principal_ids,enabled,expected_revision,plan_digest,reason,operation_id):
         revision(expected_revision,zero=True);reason=text(reason,'reason',1500);self.store._admin(session)
