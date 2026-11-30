@@ -152,7 +152,7 @@ def main(argv=None):
                 store._principal(Session(args.principal))
                 for scope in args.scope:store._authorize(Session(args.principal),scope,'read')
             password=getpass.getpass('新密码（至少12个字符）: ')
-            if not hmac.compare_digest(password,getpass.getpass('再次输入密码: ')):raise ValueError('Passwords do not match')
+            if not hmac.compare_digest(password.encode(),getpass.getpass('再次输入密码: ').encode()):raise ValueError('Passwords do not match')
             if args.action=='user-add':accounts.create(args.username,password,principal_id=args.principal,scope_ids=args.scope)
             else:accounts.reset_password(args.username,password)
             print('账号已保存；现有会话已按操作要求失效。');return 0

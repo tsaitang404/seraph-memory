@@ -51,5 +51,10 @@ class AccountsTests(unittest.TestCase):
         with self.assertRaises(ValueError):self.a.create('weak','short',principal_id='p',scope_ids=['s'])
         with self.assertRaises(LoginError):self.a.session('admin')
 
+    def test_unicode_password_roundtrip(self):
+        password='仅用于本地测试的虚构密码十二字以上'
+        self.a.reset_password('admin',password)
+        self.a.session(self.a.login('admin',password))
+
 
 if __name__=='__main__':unittest.main()
