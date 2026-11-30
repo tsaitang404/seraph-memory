@@ -51,7 +51,7 @@ def main():
     files+=sorted((ROOT/'tests').glob('test_*.py'))
     files += [ROOT/name for name in ('__init__.py','store.py','retrieval.py','holographic.py','llm_extract.py',
         'backfill.py','batch_describe.py','refresh_descriptions.py','scripts/self_heal.py',
-        'scripts/export_prototype.py','scripts/assess_platform_migration.py','scripts/build_identity_review.py',
+        'scripts/export_prototype.py','scripts/assess_platform_migration.py','scripts/build_identity_review.py','scripts/cutover_support.py',
         'scripts/build_scoped_resource_review.py','scripts/reconcile_current_resource_review.py','scripts/inspect_migration_references.py','scripts/prepare_package_transfer.py','scripts/capture_migration_snapshot.py','scripts/prepare_trilium_companion.py','scripts/validate_trilium_roundtrip.py','scripts/validate_real_shadow.py','scripts/shadow_stream.py')]
     files+=[ROOT/'packaging/hermes/seraph/__init__.py',ROOT/'packaging/hermes/seraph/plugin.yaml']
     files+=sorted((ROOT/'integrations/trilium').glob('*.mjs'))
