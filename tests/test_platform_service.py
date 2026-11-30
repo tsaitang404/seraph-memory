@@ -32,6 +32,21 @@ class ServiceTests(unittest.TestCase):
         self.thread.start()
         self.addCleanup(self.stop)
 
+    def test_profile_tools_use_caller_identity_and_keep_configuration_out_of_memory(self):
+        status,created=self.request({'name':'profile_preset_create','arguments':{'scope_id':self.scope,'name':'Work','description':'','operation_id':'profile-create'}})
+        self.assertEqual(status,200);preset=created['result']['preset_id']
+        status,added=self.call('profile_file_create',preset_id=preset,path='SOUL.md',category='identity',visibility='private',content='Synthetic private style',enabled=True,load_order=10,operation_id='profile-file')
+        self.assertEqual(status,200);key=added['result']['file_id']
+        status,selected=self.call('profile_selection_set',preset_id=preset,expected_revision=0,expected_preset_revision=2,reason='Choose preset',operation_id='profile-select')
+        self.assertEqual(status,200);self.assertFalse(selected['result']['host_files_changed'])
+        status,context=self.call('profile_context')
+        self.assertEqual(status,200);self.assertEqual(context['result']['files'][0]['content'],'Synthetic private style')
+        self.assertEqual(self.call('profile_context',principal_id=self.owner.principal_id)[0],400)
+        status,history=self.call('profile_file_history',file_id=key)
+        self.assertEqual(status,200);self.assertEqual(len(history['result']['items']),1)
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM sources').fetchone()[0],0)
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM jobs').fetchone()[0],0)
+
     def stop(self):
         self.server.shutdown(); self.thread.join(timeout=5); self.server.server_close()
 

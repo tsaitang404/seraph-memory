@@ -59,6 +59,9 @@ class ConnectionTests(unittest.TestCase):
             self.fixture.store.db.execute('DROP TABLE trilium_adoption_cancellations');self.fixture.store.db.execute('DROP TABLE trilium_adoption_confirmations');self.fixture.store.db.execute('DROP TABLE trilium_adoption_attempts');self.fixture.store.db.execute('DROP TABLE trilium_adoptions')
             for plugin_table in ('plugin_sync_results', 'plugin_sync_attempts', 'plugin_document_baselines', 'plugin_documents', 'plugin_runtime_state', 'plugin_heads', 'plugin_revisions'):
                 self.fixture.store.db.execute('DROP TABLE '+plugin_table)
+            for profile_table in ('profile_selection_revisions','profile_selections','profile_file_revisions','profile_files','profile_preset_revisions','profile_presets'):
+                self.fixture.store.db.execute('DROP TABLE '+profile_table)
+            self.fixture.store.db.execute("DELETE FROM platform_meta WHERE key='migration_31_digest'")
             self.fixture.store.db.execute("DELETE FROM platform_meta WHERE key='migration_30_digest'")
             self.fixture.store.db.execute("DELETE FROM platform_meta WHERE key='migration_29_digest'")
             self.fixture.store.db.execute('DROP TABLE legacy_http_heads');self.fixture.store.db.execute('DROP TABLE legacy_http_revisions')

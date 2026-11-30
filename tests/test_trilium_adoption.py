@@ -189,6 +189,9 @@ class AdoptionTests(unittest.TestCase):
                 db.execute('DROP TABLE '+name)
             for plugin_table in ('plugin_sync_results', 'plugin_sync_attempts', 'plugin_document_baselines', 'plugin_documents', 'plugin_runtime_state', 'plugin_heads', 'plugin_revisions'):
                 db.execute('DROP TABLE '+plugin_table)
+            for profile_table in ('profile_selection_revisions','profile_selections','profile_file_revisions','profile_files','profile_preset_revisions','profile_presets'):
+                db.execute('DROP TABLE '+profile_table)
+            db.execute("DELETE FROM platform_meta WHERE key='migration_31_digest'")
             db.execute("DELETE FROM platform_meta WHERE key='migration_30_digest'")
             db.execute("DELETE FROM platform_meta WHERE key='migration_29_digest'")
             db.execute("UPDATE platform_meta SET value='28' WHERE key='schema_version'")

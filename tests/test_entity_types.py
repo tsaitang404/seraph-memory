@@ -137,6 +137,9 @@ class EntityTypeTests(unittest.TestCase):
             db.execute('DROP TABLE trilium_adoption_cancellations');db.execute('DROP TABLE trilium_adoption_confirmations');db.execute('DROP TABLE trilium_adoption_attempts');db.execute('DROP TABLE trilium_adoptions')
             for plugin_table in ('plugin_sync_results', 'plugin_sync_attempts', 'plugin_document_baselines', 'plugin_documents', 'plugin_runtime_state', 'plugin_heads', 'plugin_revisions'):
                 db.execute('DROP TABLE '+plugin_table)
+            for profile_table in ('profile_selection_revisions','profile_selections','profile_file_revisions','profile_files','profile_preset_revisions','profile_presets'):
+                db.execute('DROP TABLE '+profile_table)
+            db.execute("DELETE FROM platform_meta WHERE key='migration_31_digest'")
             db.execute("DELETE FROM platform_meta WHERE key='migration_30_digest'")
             db.execute("DELETE FROM platform_meta WHERE key='migration_29_digest'")
             db.execute('DROP TABLE legacy_http_heads');db.execute('DROP TABLE legacy_http_revisions')
