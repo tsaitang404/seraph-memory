@@ -5,6 +5,7 @@ from .plugins import PluginRegistry
 from .queue import JobQueue
 from .skill_git import SkillGit,verify
 from .git_writer import validate_candidate
+from .plugin_sdk import NativePluginHost
 
 ACTIVE=('queued','retry_wait','running')
 
@@ -135,16 +136,18 @@ class GitPublication:
         with self.store.transaction():
             self.store._admin(session);job=self.queue.claim(session,scope_id,kinds=['git.publication.'+kind+'/1'],lease_seconds=600)
             if job is None:return {'state':'idle'}
-        task=None;p=None;attempt=None
+        task=None;p=None;attempt=None;binding=None
         def guard():
-            nonlocal task,p
+            nonlocal task,p,binding
             with self.store.transaction():
                 self.store._admin(session);self.queue._running(self.queue._owned(session,scope_id,job['id'],job['fencing_token']))
                 row=self.store.db.execute('SELECT * FROM git_publication_tasks WHERE job_id=?',(job['id'],)).fetchone()
                 if row is None or row['principal_id']!=session.principal_id or row['payload_digest']!=digest(job['payload']) or row['kind']!=kind:fail('GIT_REQUEST_UNTRUSTED','Only recorded native publication tasks may access Git.')
-                task=dict(row);p=self._get(session,scope_id,task['publication_id']);v=self.plugins.require(session,scope_id,'git',*(['repository.read','repository.write'] if kind=='push' else ['repository.read']))
+                task=dict(row);p=self._get(session,scope_id,task['publication_id'])
+                if binding is None:binding=NativePluginHost(self.store).bind(session,scope_id,plugin_id='git',configuration_revision=task['configuration_revision'],capabilities=['repository.read','repository.write'] if kind=='push' else ['repository.read'])
+                v=binding.check()
                 if v['revision']!=task['configuration_revision'] or self.repository(v['config'])!=self.repository(json.loads(p['repository_json'])):fail('GIT_CONFIGURATION_CHANGED','Review changed Git settings before continuing.')
-                doc=self.skills.export(session,scope_id,skill_id=p['skill_id'],skill_revision=p['skill_revision'])['document']
+                doc=binding.core('skill.export',{'skill_id':p['skill_id'],'skill_revision':p['skill_revision']})['document']
                 if doc!=json.loads(p['document_json']):fail('GIT_PUBLICATION_PROOF','Published Skill snapshot differs.')
                 if kind=='push':
                     approved=self._latest_approval(p['id']);prepared=self._prepared(p['id'])

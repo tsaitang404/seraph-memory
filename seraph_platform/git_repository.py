@@ -3,6 +3,7 @@ import re
 from .core import fail,text,digest,PlatformError,revision
 from .plugins import PluginRegistry
 from .queue import JobQueue
+from .plugin_sdk import NativePluginHost
 from .skill_git import path_parts,verify
 
 
@@ -68,13 +69,15 @@ class GitRepository:
         with self.store.transaction():
             self.store._admin(session);job=self.queue.claim(session,scope_id,kinds=['git.repository.read/1'],lease_seconds=180)
             if job is None:return {'state':'idle'}
+        binding=None
         def guard():
+            nonlocal binding
             with self.store.transaction():
                 self.store._admin(session);self.queue._running(self.queue._owned(session,scope_id,job['id'],job['fencing_token']))
                 req=self.store.db.execute('SELECT * FROM git_repository_requests WHERE job_id=? AND scope_id=?',(job['id'],scope_id)).fetchone()
                 if not req or req['principal_id']!=session.principal_id or req['payload_digest']!=digest(job['payload']):fail('GIT_REQUEST_UNTRUSTED','Only a recorded host-owned request may access the repository.')
-                value=self.plugins.require(session,scope_id,'git','repository.read')
-                if value['revision']!=req['configuration_revision']:fail('GIT_CONFIGURATION_CHANGED','Settings changed after request approval.')
+                if binding is None:binding=NativePluginHost(self.store).bind(session,scope_id,plugin_id='git',configuration_revision=req['configuration_revision'],capabilities=['repository.read'])
+                value=binding.check()
                 return value['config']
         try:
             values=guard();result=fetcher.fetch(values,job['payload']['commit_id'],job['payload']['path'],before_request=guard)
