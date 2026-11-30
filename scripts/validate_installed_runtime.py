@@ -17,8 +17,8 @@ import time
 
 sys.dont_write_bytecode=True
 
-MANIFEST_SHA='26ae9c4727802fc86590af93d9e91767905e2f12767bd340732a61436d665a5c'
-RELEASE='0.3.0-12'
+MANIFEST_SHA='55496b60af46cf11268abd0b4ae533b67e4a6aadecb2faa1d0f6fea91d6b80b8'
+RELEASE='0.3.0-13'
 
 
 def main(argv=None):
@@ -52,6 +52,8 @@ def main(argv=None):
     assert Path(seraph_platform.__file__).resolve().is_relative_to(site)
     from seraph_platform import PlatformStore,Session
     from seraph_platform.service import ToolService,Credential,local_server
+    from seraph_platform.hermes_file_import import HermesFileImport,read_files
+    from seraph_platform.cache import MemoryCache
     work.mkdir(mode=0o700)
     store=server=thread=None;result=None
     try:
@@ -61,6 +63,18 @@ def main(argv=None):
         a=store.provision_principal(owner,'Synthetic A');b=store.provision_principal(owner,'Synthetic B')
         store.set_grants(owner,a,shared,['read','write','work']);store.set_grants(owner,a,private,['read','write'])
         store.set_grants(owner,b,shared,['read'])
+        memories=work/'memories';memories.mkdir(mode=0o700)
+        original={'memory':'Synthetic full memory.\r\n','user':'Synthetic user preference.\n'}
+        for target,filename in [('memory','MEMORY.md'),('user','USER.md')]:
+            path=memories/filename;path.write_bytes(original[target].encode());path.chmod(0o600)
+        importer=HermesFileImport(store)
+        values=dict(instance='installation-validation',contents=read_files(memories))
+        changes=store.db.total_changes
+        plan=importer.preview(owner,shared,**values)
+        assert store.db.total_changes==changes
+        imported=importer.apply(owner,shared,**values,expected_plan_digest=plan['plan_digest'],operation_id='validation-files')
+        assert importer.apply(owner,shared,**values,expected_plan_digest=plan['plan_digest'],operation_id='validation-files')==imported
+        assert read_files(memories)==original
         tokens={name:secrets.token_urlsafe(48) for name in ('a','b','expired')}
         credentials=[Credential(hashlib.sha256(tokens[name].encode()).hexdigest(),b if name=='b' else a,
             frozenset([shared] if name=='b' else [shared,private]),time.time()+900 if name!='expired' else time.time()-1)
@@ -90,6 +104,9 @@ def main(argv=None):
         assert request('memory_search',dict(scope_id=shared,query='Synthetic',layer='L2'))['total']==1
         server.shutdown();thread.join(10);assert not thread.is_alive();server.server_close();server=None
         store.close();store=PlatformStore(database)
+        for target,binding in imported['file_bindings'].items():
+            row=MemoryCache(store).get(owner,shared,binding['cache_id'])
+            assert row['content']==original[target] and not row['auto_compress']
         assert store.get_source(Session(a),shared,first['source_id'],1)['content']==arguments['content']
         assert store.db.execute('PRAGMA integrity_check').fetchone()[0]=='ok'
         assert not store.db.execute('PRAGMA foreign_key_check').fetchall()
@@ -98,6 +115,7 @@ def main(argv=None):
             'module_origin_verified':True,'scoped_mcp_read_write_verified':True,'idempotency_verified':True,
             'private_scope_ceiling_verified':True,'expired_credential_rejected':True,'candidate_retrieval_verified':True,
             'reopen_persistence_verified':True,'real_memory_read_or_written':False,'external_model_or_trilium_called':False,
+            'complete_l1_file_import_replay_and_reopen_verified':True,'agent_file_contents_unchanged':True,
             'token_values_written_or_logged':False,'persistent_service_created':False,'all_threads_stopped':True}
     finally:
         if server is not None:
