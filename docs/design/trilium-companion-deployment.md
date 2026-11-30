@@ -93,7 +93,7 @@ Express 5 wildcard 结构及无前导斜杠路径，并再次通过。
 覆盖它或将首次 404 称为验证成功。本阶段只是实际只读接口，不是正式
 记忆迁移、L3 自动采信或双向同步验收。
 
-## 单笔记写入验收的准备（尚未执行）
+## 单笔记写入验收的准备与执行
 
 为保留现有 483 篇业务笔记的只读观察，handler 与代码生成器新增可选
 `writableNoteIds`：必须是 allowedNoteIds 的无重复子集。未提供时保留旧
@@ -116,4 +116,32 @@ Express 5 wildcard 结构及无前导斜杠路径，并再次通过。
 模块仍是本次候选代码时恢复原代码，核实引用后软删除合成笔记（不是永久
 删除），清理临时原生库和最长 900 秒内存凭据。不改业务笔记、旧钩子、
 Hermes/API，不调用模型。本阶段必须获得新增笔记及模块临时改动的明确
-授权；目前仅生成计划与代码，没有远端写入。
+授权；用户随后明确批准，执行结果见下。
+
+
+### 线上合成验收已完成
+
+在 soul 以已安装 0.3.0-11 的原生模块、独立合成库和现有 ETAPI 完成：
+L3 修订→持久推送队列→Trilium 条件写入/确认；保留手工 HTML；外部
+ETAPI 修订后旧 CAS 返回冲突且不覆盖；观察形成 pull 待审提案，显式
+应用后更新实体和已采信关系，旧事实修订保留，L3 检索与数据库重开通过。
+这是原生类/连接器与真实 Trilium 的验收，不是编辑器 UI 或真实 Agent
+切换验收。没有发起模型调用，也没有创建原生 HTTP 验收凭据或长期服务。
+
+临时创建的唯一笔记 seraphMemoryValidation 已软删除；模块
+seraphMemorySync 恢复原代码 SHA-256 fca116bb0f0de9b5ea47cd82e19dc9c5f0b248b31db8a13918dc90b64e6804fd，
+capabilities 写开关重新为 false。代表性业务笔记的无变化写入请求被 403
+拒绝，正文摘要不变，旧桥脚本摘要也不变。
+
+初次清理因关系元数据 4,352,650 字节超过 3 MB 读取上限而停止，保留
+execution.json，不把它误报成完整清理。随后在 8 MB 有界读取内完整
+核对 1,855 篇含关系笔记的属性和活动原文链接，均无指向该验收笔记的
+外部引用。另一项严格清理校验先误把 compose 保留的 figure 外壳当作
+正文变化；只读定位后改为与相同模板生成的完整 manual_html 比较，未
+忽略实际手工内容。失败记录与最终 cleanup-complete-result.json 均保留。
+
+临时原生库已清理，原有三项服务 PID 未变，旧 API 认证读取与网关健康
+均 200，/etc 干净。没有业务笔记写入、真实记忆导入或正式入口切换。
+最终私有证据：trilium-write-validation-plan/final-summary.json 及引用报告。
+验收执行器与新本地回归测试独立保存在 scripts/validate_trilium_roundtrip.py
+和 tests/test_trilium_roundtrip_validator.py，不冒充它们已被 pacman 安装。
