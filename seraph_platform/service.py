@@ -184,6 +184,7 @@ class ToolService:
             'memory_cache_compress_run_one': (self.caches.run_one, 'Process one compression under a fenced lease; source and cache revision changes supersede the result.'),
             'skill_list': (self.skills.list, 'List authorized processing Skills and draft/published revision metadata with pagination; does not publish or execute them.'),
             'skill_get': (self.skills.get, 'Read a published processing Skill, exact immutable revision or draft. Built-in templates are explicit revision zero.'),
+            'skill_restore_draft': (self.skills.restore_draft, 'Restore an exact immutable historical or built-in Skill revision as a new CAS-protected draft. Preserves active publication, pinned cache versions and queued tasks; does not publish, execute, install or access Git.'),
             'skill_save_draft': (self.skills.save_draft, 'Save a versioned draft with expected revision. A draft never changes the published prompt or grants model permissions.'),
             'skill_publish': (self.skills.publish, 'Administrator-only immutable Skill release with a unique major.minor.patch version. Existing tasks remain pinned to their old release.'),
             'pipeline_dispatch': (self.pipeline.dispatch, 'Durably archive explicit memory.l1/1 source versions and queue extraction/embedding from outbox events. Requires read, write and work; no provider calls.'),
@@ -324,7 +325,8 @@ class ToolService:
                                        'maximum':8388608 if key=='total_bytes' else 256 if key=='part_count' else 255}
                 else:
                     properties[key] = {'type':['string','null'] if param.default is None else 'string'}
-                if key == 'expected_revision' and name in ('automation_policy_configure','model_configuration_configure','skill_save_draft','promotion_policy_configure','trilium_connection_configure','graph_tags_set','graph_view_set'): properties[key]['minimum'] = 0
+                if key == 'target_revision' and name == 'skill_restore_draft': properties[key]['minimum'] = 0
+                if key == 'expected_revision' and name in ('automation_policy_configure','model_configuration_configure','skill_save_draft','skill_restore_draft','promotion_policy_configure','trilium_connection_configure','graph_tags_set','graph_view_set'): properties[key]['minimum'] = 0
                 if key in ('skill_revision','expected_processing_revision','expected_model_revision') or key=='expected_revision' and name=='cache_processing_set': properties[key]['minimum'] = 0
                 if key == 'expected_revision' and name=='profile_selection_set': properties[key]['minimum']=0
                 if key == 'load_order': properties[key]={'type':'integer','minimum':0,'maximum':999}

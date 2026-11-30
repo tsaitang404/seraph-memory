@@ -51,6 +51,13 @@ class ServiceTests(unittest.TestCase):
     def stop(self):
         self.server.shutdown(); self.thread.join(timeout=5); self.server.server_close()
 
+    def test_restore_skill_over_http_keeps_builtin_active_and_does_not_grant_publication(self):
+        status,restored=self.call('skill_restore_draft',skill_id='memory.extract',target_revision=0,expected_revision=0,reason='Review builtin as a draft',operation_id='restore-skill')
+        self.assertEqual(status,200);self.assertEqual(restored['result']['state'],'draft')
+        self.assertEqual(self.call('skill_get',skill_id='memory.extract')[1]['result']['revision'],0)
+        self.assertEqual(self.call('skill_publish',skill_id='memory.extract',expected_revision=1,release_version='1.0.0',reason='No admin grant',operation_id='no-publish')[0],403)
+        self.assertEqual(self.call('skill_restore_draft',skill_id='memory.extract',target_revision=0,expected_revision=0,reason='Stale restore',operation_id='stale-http')[0],400)
+
     def request(self, body, *, path='/v1/tools/call', token=None, extra=None, raw=False):
         connection=http.client.HTTPConnection('127.0.0.1',self.server.server_port,timeout=5)
         headers={'Authorization':'Bearer '+(self.token if token is None else token),'Content-Type':'application/json'}

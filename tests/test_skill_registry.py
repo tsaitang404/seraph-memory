@@ -96,6 +96,21 @@ class SkillTests(ExtractionTests):
         self.assertIsNone(items[-1]['published_revision'])
         self.assertFalse(second['has_more'])
 
+    def test_restore_historical_release_creates_draft_and_preserves_active_and_pinned(self):
+        self.draft('First reviewed instructions');released=self.publish();self.draft('Unpublished later draft',expected=2,operation='later')
+        old=self.skills.get(self.agent,self.scope,'memory.extract',skill_revision=2);queued=self.enqueue()
+        result=self.skills.restore_draft(self.agent,self.scope,'memory.extract',target_revision=2,expected_revision=3,reason='Return to reviewed wording',operation_id='restore')
+        self.assertEqual(result['revision'],4);self.assertEqual(result['state'],'draft');self.assertEqual(result['restored_from_revision'],2)
+        self.assertEqual(self.skills.get(self.agent,self.scope,'memory.extract')['content_digest'],old['content_digest']);self.assertEqual(self.skills.get(self.agent,self.scope,'memory.extract')['revision'],2)
+        self.assertEqual(result,self.skills.restore_draft(self.agent,self.scope,'memory.extract',target_revision=2,expected_revision=3,reason='Return to reviewed wording',operation_id='restore'))
+        self.assertEqual(result['manifest'],released['manifest']);completed=self.process();self.assertEqual(completed['id'],queued['id']);self.assertEqual(completed['result']['skill']['revision'],2)
+        with self.assertRaises(PlatformError):self.skills.restore_draft(self.agent,self.scope,'memory.extract',target_revision=0,expected_revision=3,reason='Stale restore',operation_id='stale-restore')
+    def test_restore_builtin_and_unknown_history_does_not_publish_or_invent_revision(self):
+        result=self.skills.restore_draft(self.agent,self.scope,'memory.compress',target_revision=0,expected_revision=0,reason='Use builtin as draft',operation_id='builtin-restore')
+        self.assertEqual(result['state'],'draft');self.assertEqual(self.skills.get(self.agent,self.scope,'memory.compress')['revision'],0)
+        with self.assertRaises(PlatformError):self.skills.restore_draft(self.agent,self.scope,'memory.compress',target_revision=999,expected_revision=1,reason='Unknown',operation_id='unknown-restore')
+        self.assertEqual(self.skills.get(self.agent,self.scope,'memory.compress',published=False)['revision'],1)
+
 
 def load_tests(loader,tests,pattern):
     return unittest.TestSuite(SkillTests(name) for name in (
@@ -107,4 +122,6 @@ def load_tests(loader,tests,pattern):
         'test_custom_prompt_cannot_override_evidence_or_auto_accept',
         'test_reopen_and_explicit_scope_permissions_preserve_release',
         'test_secret_like_prompt_and_purpose_change_are_rejected',
-        'test_list_pages_include_builtins_and_unpublished_custom_drafts'))
+        'test_list_pages_include_builtins_and_unpublished_custom_drafts',
+        'test_restore_historical_release_creates_draft_and_preserves_active_and_pinned',
+        'test_restore_builtin_and_unknown_history_does_not_publish_or_invent_revision'))

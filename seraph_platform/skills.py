@@ -86,6 +86,16 @@ class SkillRegistry:
             self.store._authorize(session,scope_id,'read')
             return self.store._command(session,scope_id,'write',operation_id,'skill.save_draft',payload,action)
 
+    def restore_draft(self,session,scope_id,skill_id,*,target_revision,expected_revision,reason,operation_id):
+        key=self._key(skill_id);revision(target_revision,zero=True);revision(expected_revision,zero=True)
+        reason=text(reason,'reason',2000)
+        payload=dict(skill_id=key,target_revision=target_revision,expected_revision=expected_revision,reason=reason)
+        def action():
+            old=self.get(session,scope_id,key,published=False,skill_revision=target_revision)
+            result=self.save_draft(session,scope_id,key,purpose=old['manifest']['purpose'],instructions=old['manifest']['instructions'],expected_revision=expected_revision,reason='Restore revision '+str(target_revision)+': '+reason,operation_id='skill-restore:'+digest(operation_id))
+            return {**result,'restored_from_revision':target_revision}
+        return self.store._command(session,scope_id,'write',operation_id,'skill.restore_draft',payload,action)
+
     def publish(self, session, scope_id, skill_id, *, expected_revision, release_version, reason, operation_id):
         key=self._key(skill_id);revision(expected_revision)
         if not isinstance(release_version,str) or len(release_version)>64 or not SEMVER.fullmatch(release_version): fail('INPUT_INVALID','A stable major.minor.patch release is required.')
