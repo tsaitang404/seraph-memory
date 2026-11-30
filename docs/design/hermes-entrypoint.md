@@ -30,7 +30,7 @@ legacy_instance_id、legacy_retrieval_mode。
 
 `legacy_retrieval_mode` 默认 `native-structural`；有固定导入实例时可选择
 `legacy-no-vector` 保留旧无向量词法回退。后者拒绝包含 HRR 向量的实例。
-这一配置及检索修复尚未包含在已安装的 0.3.0-11，详见 hermes-recall-compatibility.md。
+这一配置及检索修复已随 0.3.0-13 安装，但线上配置未启用，详见 hermes-recall-compatibility.md。
 
 配置结构示例（路径、现有空间 ID 由操作者填入）：
 
