@@ -109,6 +109,9 @@ class ToolService:
         self.gateway_routing=GatewayRouting(store)
         self.gateway_router=GatewayRouter(store,authorize=self._gateway_authorize,enabled=gateway_routing_enabled,resolve_secret=gateway_resolver,client_factory=gateway_client_factory)
         self.tools = {
+            'gateway_call_reconciliation_preview':(self.gateway_routing.reconciliation_preview,'Administrator previews a human business adjudication for a terminal native unknown call, bound to an existing immutable source revision. Does not call upstream or claim native success.'),
+            'gateway_call_reconciliation_apply':(self.gateway_routing.reconciliation_apply,'Administrator appends exact reviewed human evidence and conclusion. Never rewrites native receipts, retries calls, revives approvals or changes Hermes grants.'),
+            'gateway_call_reconciliation_history':(self.gateway_routing.reconciliation_history,'Read own or administrative manual adjudication history separately from native execution receipts. Corrections append revisions; no remote confirmation is inferred.'),
             'gateway_access_get':(self.gateway_routing.access,'Read own scoped identity and administrative status; no credentials, users or permissions are created.'),
             'gateway_caller_list':(self.gateway_routing.callers,'Administrator pages existing workspace identities with current scoped permissions for explicit ACL selection. Does not provision users or change their grants.'),
             'gateway_upstream_preview':(self.gateway.configuration_preview,'Administrator previews canonical existing upstream settings and full-registry duplicate checks. Read-only; returns exact digest and configuration revision for explicit save.'),
@@ -403,6 +406,8 @@ class ToolService:
                     properties[key]={'type':'object','description':'Bounded exact algorithm, commit_id, path and base64 commit/trees/blob inclusion proof. No repository identity attestation.'}
                 elif key=='principal_ids' and name in ('gateway_route_preview','gateway_route_apply'):
                     properties[key]={'type':'array','items':{'type':'string'},'maxItems':100}
+                elif key=='decision' and name in ('gateway_call_reconciliation_preview','gateway_call_reconciliation_apply'):
+                    properties[key]={'type':'string','enum':['effect_confirmed','effect_absent','unresolved']}
                 elif key=='mode' and name in ('gateway_route_preview','gateway_route_apply'):
                     properties[key]={'type':'string','enum':['read','write']}
                 elif key=='valid_for' and name=='gateway_call_approval_apply':
@@ -429,7 +434,7 @@ class ToolService:
                 else:
                     properties[key] = {'type':['string','null'] if param.default is None else 'string'}
                 if key == 'target_revision' and name == 'skill_restore_draft': properties[key]['minimum'] = 0
-                if key == 'expected_revision' and name in ('automation_policy_configure','model_configuration_configure','skill_save_draft','skill_restore_draft','skill_git_import','git_repository_configure','gateway_upstream_configure','gateway_route_apply','plugin_configure','plugin_review_apply','promotion_policy_configure','trilium_connection_configure','graph_tags_set','graph_view_set'): properties[key]['minimum'] = 0
+                if key == 'expected_revision' and name in ('automation_policy_configure','model_configuration_configure','skill_save_draft','skill_restore_draft','skill_git_import','git_repository_configure','gateway_upstream_configure','gateway_route_apply','gateway_call_reconciliation_apply','plugin_configure','plugin_review_apply','promotion_policy_configure','trilium_connection_configure','graph_tags_set','graph_view_set'): properties[key]['minimum'] = 0
                 if key=='expected_approval_revision': properties[key]['minimum']=0
                 if key in ('skill_revision','expected_processing_revision','expected_model_revision') or key=='expected_revision' and name=='cache_processing_set': properties[key]['minimum'] = 0
                 if key == 'expected_revision' and name=='profile_selection_set': properties[key]['minimum']=0

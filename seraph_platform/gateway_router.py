@@ -58,12 +58,14 @@ class GatewayRouter:
     def _approval(self,session,scope,policy,fingerprint,operation,approval):
         if policy['mode']=='read':
             if approval is not None:fail('GATEWAY_APPROVAL_NOT_NEEDED','Read calls do not accept write approval IDs.')
+            self.routing.check_followup(scope,session.principal_id,policy['upstream_id'],policy['tool_name'],fingerprint,operation,None)
             return
         row=self.store.db.execute('SELECT * FROM gateway_call_approvals WHERE id=? AND scope_id=?',(approval,scope)).fetchone()
         if (row is None or row['caller_principal_id']!=session.principal_id or row['call_operation_id']!=operation or row['expires_at']<=self.store.clock()
             or row['upstream_id']!=policy['upstream_id'] or row['tool_name']!=policy['tool_name'] or row['policy_revision']!=policy['revision'] or row['args_digest']!=fingerprint
             or row['upstream_revision']!=policy['upstream_revision'] or row['plugin_revision']!=policy['plugin_revision'] or row['discovery_job_id']!=policy['discovery_job_id']):fail('GATEWAY_APPROVAL_REQUIRED','Use an unexpired approval for this exact caller, operation, policy and arguments.')
         if self.store.db.execute('SELECT 1 FROM gateway_approval_uses WHERE approval_id=?',(approval,)).fetchone():fail('GATEWAY_APPROVAL_USED','Approval is already consumed; do not create a replacement call.')
+        self.routing.check_followup(scope,session.principal_id,policy['upstream_id'],policy['tool_name'],fingerprint,operation,approval)
     def _cached(self,key):
         with self._lock:
             now=self.store.clock();self._cache=collections.OrderedDict((k,v) for k,v in self._cache.items() if v[0]>now)
@@ -84,7 +86,6 @@ class GatewayRouter:
                 result=self.store.db.execute('SELECT outcome,error_code FROM gateway_call_results WHERE call_id=?',(old['id'],)).fetchone()
                 if result and result['outcome'] in ('success','tool_error'):return self._cached(old['id'])
                 fail('GATEWAY_CALL_UNCERTAIN','Existing call is pending, cancelled, not sent or uncertain. Inspect its receipt; no automatic replay.')
-            if self.routing.uncertain_calls(scope,session.principal_id,policy['upstream_id'],policy['tool_name'],fingerprint,operation):fail('GATEWAY_PRIOR_CALL_UNCERTAIN','An identical issued call is unresolved; a new operation ID must not bypass reconciliation.')
             self._approval(session,scope,policy,fingerprint,operation,approval)
             key=identifier()
             self.store.db.execute('INSERT INTO gateway_calls VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',(key,scope,session.principal_id,policy['upstream_id'],policy['upstream_revision'],policy['plugin_revision'],policy['tool_name'],policy['revision'],policy['discovery_job_id'],fingerprint,operation,approval,self.store.clock()))
@@ -93,6 +94,7 @@ class GatewayRouter:
                 current,values,_=self._resolve(credential,name,scope)
                 if not self._matches(self.store.db.execute('SELECT * FROM gateway_calls WHERE id=?',(key,)).fetchone(),current,fingerprint,approval):fail('GATEWAY_ROUTE_STALE','Route changed during this operation.')
                 if self.store.db.execute('SELECT 1 FROM gateway_call_results WHERE call_id=?',(key,)).fetchone():fail('GATEWAY_CALL_CANCELLED','This call already has a terminal receipt.')
+                self.routing.check_followup(scope,session.principal_id,current['upstream_id'],current['tool_name'],fingerprint,operation,approval)
                 return values
         def network_guard():
             values=guard()

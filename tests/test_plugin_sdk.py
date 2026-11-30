@@ -91,12 +91,12 @@ class SDKTests(unittest.TestCase):
         self.assertEqual(self.binding.state_get('cursor')['value'],1);self.assertEqual(other.state_get('cursor')['value'],2)
         legacy=Path(self.f.temp.name)/'schema35.db';db=sqlite3.connect(legacy);self.store.db.backup(db)
 
-        for table in ('gateway_call_results','gateway_approval_uses','gateway_call_attempts','gateway_calls','gateway_call_approvals','gateway_route_heads','gateway_route_revisions','gateway_verifications','gateway_observations','gateway_requests','gateway_upstream_heads','gateway_upstream_revisions'):db.execute('DROP TABLE '+table)
-        db.execute("DELETE FROM platform_meta WHERE key='migration_38_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_37_digest'");db.execute('DROP TABLE plugin_state_heads');db.execute('DROP TABLE plugin_state_revisions');db.execute("DELETE FROM platform_meta WHERE key='migration_36_digest'");db.execute("UPDATE platform_meta SET value='35' WHERE key='schema_version'");db.commit();db.close()
+        for table in ('gateway_approval_reconciliations','gateway_call_reconciliations','gateway_call_results','gateway_approval_uses','gateway_call_attempts','gateway_calls','gateway_call_approvals','gateway_route_heads','gateway_route_revisions','gateway_verifications','gateway_observations','gateway_requests','gateway_upstream_heads','gateway_upstream_revisions'):db.execute('DROP TABLE '+table)
+        db.execute("DELETE FROM platform_meta WHERE key='migration_39_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_38_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_37_digest'");db.execute('DROP TABLE plugin_state_heads');db.execute('DROP TABLE plugin_state_revisions');db.execute("DELETE FROM platform_meta WHERE key='migration_36_digest'");db.execute("UPDATE platform_meta SET value='35' WHERE key='schema_version'");db.commit();db.close()
         upgraded=PlatformStore(legacy)
         try:
             current=PluginRegistry(upgraded).get(self.owner,self.scope,plugin_id='git');self.assertEqual(current['revision'],1);self.assertFalse(current['review_required']);self.assertEqual(current['grants'],['repository.read'])
             self.assertEqual(upgraded.db.execute('PRAGMA foreign_key_check').fetchall(),[])
             self.assertEqual(upgraded.db.execute('PRAGMA integrity_check').fetchone()[0],'ok')
-            self.assertEqual(upgraded.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()[0],'38')
+            self.assertEqual(upgraded.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()[0],'39')
         finally:upgraded.close()
