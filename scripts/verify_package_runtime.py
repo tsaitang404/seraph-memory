@@ -67,7 +67,7 @@ if sys.argv[3]=='migration-core':
         'test_note_registration','test_resource_evidence','test_current_resource_evidence',
         'test_legacy_related','test_entity_types','test_legacy_entity_tools','test_knowledge_conflicts','test_legacy_contradict',
         'test_service_shutdown','test_migration_quarantine','test_quarantine_resolution',
-        'test_legacy_http','test_trilium_connections','test_trilium_tool_delivery','test_trilium_adoption',
+        'test_model_transport','test_model_stream','test_legacy_http','test_trilium_connections','test_trilium_tool_delivery','test_trilium_adoption',
         'test_trilium_observed_binding','test_migration_reference_metadata','test_legacy_queue_audit']
 suite=unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromName(name) for name in names)
 result=unittest.TextTestRunner(stream=io.StringIO(),verbosity=0).run(suite)
@@ -100,7 +100,7 @@ sys.exit(0 if result.wasSuccessful() and not result.skipped else 1)
             harnesses += ['tests/test_'+name+'.py' for name in ('scope_maintenance','frozen_export',
                 'frozen_restore','export_diff','note_registration','resource_evidence','current_resource_evidence',
                 'legacy_related','entity_types','legacy_entity_tools','knowledge_conflicts','legacy_contradict',
-                'service_shutdown','migration_quarantine','quarantine_resolution','legacy_http',
+                'service_shutdown','migration_quarantine','quarantine_resolution','model_transport','model_stream','legacy_http',
                 'trilium_connections','trilium_tool_delivery','trilium_adoption','trilium_observed_binding',
                 'migration_reference_metadata','legacy_queue_audit')]
             harnesses += ['scripts/inspect_migration_references.py']
