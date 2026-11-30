@@ -92,7 +92,10 @@ class ToolService:
         self.processing=CacheProcessing(store)
         from .profiles import Profiles
         self.profiles=Profiles(store)
+        from .profile_delivery import ProfileDelivery
+        self.profile_delivery=ProfileDelivery(store)
         self.tools = {
+            'profile_delivery_preview':(self.profile_delivery.preview,'Read-only planning against existing native Hermes/Trilium configuration bindings. Caller-private context is never proposed for shared destinations. Reports missing grants, conflicts and active deliveries. Metadata readiness does not prove fresh endpoints, create an intent, send files or apply an Agent context.'),
             'profile_preset_list':(self.profiles.list,'Page existing scoped profile presets. Read-only; never creates templates or host files.'),
             'profile_preset_get':(self.profiles.get,'Read a preset and complete visible files. Shared files plus only the calling principal private files; no generic evidence sources.'),
             'profile_preset_create':(self.profiles.create,'Create one uniquely named internal profile preset, optionally copying an exact source preset revision. Copies only caller-visible files with independent IDs and provenance. No external notes, connections, host files or model calls.'),

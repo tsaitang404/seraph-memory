@@ -1,12 +1,13 @@
 import {createKnowledgeUI} from './knowledge-ui.mjs';
 import {createProcessingUI} from './processing-ui.mjs';
 import {createSettingsUI} from './settings-ui.mjs';
+import {createProfilesUI} from './profiles-ui.mjs';
 let renderTicket=0;
 let identity=null,page=location.hash.slice(1)||'overview',scope=null;
 const $=s=>document.querySelector(s), view=$('#view');
 function element(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;}
 function message(text,error=false){$('#message').textContent=text;$('#message').className=error?'error':'';}
-function loggedOut(){renderTicket++;knowledgeUI.clear();processingUI.clear();settingsUI.clear();identity=null;view.replaceChildren();$('#app').hidden=true;$('#login').hidden=false;$('#connection').textContent='未登录';}
+function loggedOut(){renderTicket++;knowledgeUI.clear();processingUI.clear();settingsUI.clear();profilesUI.clear();identity=null;view.replaceChildren();$('#app').hidden=true;$('#login').hidden=false;$('#connection').textContent='未登录';}
 async function request(path,data){const options={credentials:'same-origin',cache:'no-store',headers:{}};if(data!==undefined){options.method='POST';options.headers['Content-Type']='application/json';if(identity)options.headers['X-CSRF-Token']=identity.csrf;options.body=JSON.stringify(data);}const response=await fetch(path,options);const body=await response.json();if(!response.ok){if(response.status===401&&path!=='/auth/login')loggedOut();throw new Error(body.error||'请求未完成');}return body;}
 async function call(name,args={}){return (await request('/api/call',{name,arguments:{scope_id:scope,...args}})).result;}
 function card(title,subtitle){const box=element('article',undefined,'card');box.append(element('h2',title));if(subtitle)box.append(element('p',subtitle));view.append(box);return box;}
@@ -14,10 +15,12 @@ function button(text,fn){const b=element('button',text);b.addEventListener('clic
 const knowledgeUI=createKnowledgeUI({view,call,element,button,message,navigate});
 const processingUI=createProcessingUI({view,call,element,button,message,navigate});
 const settingsUI=createSettingsUI({view,call,element,button,message});
+const profilesUI=createProfilesUI({view,call,element,button,message});
 function navigate(next){if(location.hash!=='#'+next)location.hash=next;else{page=next;render().catch(e=>message(e.message,true));}}
 window.addEventListener('hashchange',()=>{page=location.hash.slice(1)||'overview';if(identity)render().catch(e=>message(e.message,true));});
 async function session(){identity=await request('/api/session');scope=identity.scope_ids[0];$('#username').textContent=identity.username;$('#login').hidden=true;$('#app').hidden=false;$('#connection').textContent='已认证 · 线上数据';await render();}
-async function render(){const ticket=++renderTicket;knowledgeUI.deactivate();processingUI.deactivate();settingsUI.deactivate();view.replaceChildren();message('');document.querySelectorAll('[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===page));const titles={overview:'工作台',caches:'L1 记忆缓存',entities:'实体列表',memories:'L2 记忆数据库',graph:'L3 知识图谱',documents:'技能与画像同步',plugins:'插件管理',skills:'处理 Skill',settings:'设置'};$('#title').textContent=titles[page];
+async function render(){const ticket=++renderTicket;knowledgeUI.deactivate();processingUI.deactivate();settingsUI.deactivate();profilesUI.deactivate();view.replaceChildren();message('');document.querySelectorAll('[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===page));const titles={overview:'工作台',caches:'L1 记忆缓存',entities:'实体列表',memories:'L2 记忆数据库',graph:'L3 知识图谱',documents:'技能与画像同步',plugins:'插件管理',skills:'处理 Skill',settings:'设置',profiles:'用户画像'};$('#title').textContent=titles[page];
+ if(page==='profiles')return profilesUI.render();
  if(page==='settings')return settingsUI.render();
  if(page==='caches')return processingUI.renderCaches();
  if(page==='skills')return processingUI.renderSkills();

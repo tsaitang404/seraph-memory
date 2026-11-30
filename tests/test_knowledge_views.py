@@ -93,6 +93,20 @@ class KnowledgeViewsTests(unittest.TestCase):
         row=self.store.db.execute("SELECT id,current_revision FROM sources WHERE system='platform.graph-view/1'").fetchone()
         archived=SourceArchives(self.store).ensure(self.owner,self.scope,row[0],row[1])
         self.assertTrue(EvidenceTrust(self.store).lineage(self.scope,archived,1)['invalid_ancestor'])
+    def test_profile_configuration_does_not_stale_knowledge_sync_or_recall_cursor(self):
+        from seraph_platform.profiles import Profiles
+        from seraph_platform.retrieval import Retrieval
+        self.store.create_assertion(self.owner,self.scope,body={'text':'Host A independent extra knowledge'},source_id=self.source['source_id'],source_revision=1,operation_id='extra-claim')
+        retrieval=Retrieval(self.store);page=retrieval.search(self.owner,self.scope,query='Host A',limit=1)
+        self.assertIsNotNone(page['next_cursor'])
+        before=TriliumMapping(self.store).snapshot(self.owner,self.scope,self.a)
+        profiles=Profiles(self.store);preset=profiles.create(self.owner,self.scope,name='User preference',description='',operation_id='profile')['preset_id']
+        profiles.file_create(self.owner,self.scope,preset_id=preset,path='SOUL.md',category='identity',visibility='private',content='Configuration only',enabled=True,load_order=10,operation_id='profile-file')
+        profiles.select(self.owner,self.scope,preset_id=preset,expected_revision=0,expected_preset_revision=2,reason='Choose configuration',operation_id='profile-selection')
+        self.assertEqual(TriliumMapping(self.store).snapshot(self.owner,self.scope,self.a),before)
+        later=retrieval.search(self.owner,self.scope,query='Host A',limit=1,cursor=page['next_cursor'])
+        self.assertEqual(len(later['items']),1);self.assertEqual(later['watermark'],page['watermark'])
+
     def test_generic_source_tool_cannot_bypass_metadata_validation(self):
         service=ToolService(self.store,[])
         with self.assertRaises(PlatformError) as caught:service._record_source(self.owner,self.scope,system='platform.graph-view/1',external_id=self.owner.principal_id,content='{}',operation_id='bypass')

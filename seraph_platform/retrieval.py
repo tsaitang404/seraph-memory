@@ -31,7 +31,7 @@ class Retrieval:
         query_digest = digest({'scope': scope_id, 'query': normalized(query), 'layer': layer, 'limit': limit, 'min_confidence': min_confidence})
         with self.store.transaction():
             self.store._authorize(session, scope_id, 'read')
-            watermark = self.store.db.execute('SELECT COALESCE(MAX(sequence),0) FROM outbox WHERE scope_id=?', (scope_id,)).fetchone()[0]
+            watermark = self.store.db.execute("SELECT COALESCE(MAX(sequence),0) FROM outbox WHERE scope_id=? AND aggregate_type NOT IN ('profile_preset','profile_file','profile_selection')", (scope_id,)).fetchone()[0]
             offset = 0
             page = None
             if cursor is not None:
