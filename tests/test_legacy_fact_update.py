@@ -40,7 +40,8 @@ class LegacyUpdateTests(unittest.TestCase):
         reopened=PlatformStore(self.f.f.path)
         try:
             record=LegacyFactTools(reopened).read(self.session,self.scope,instance_id='fixture',action='search',query='Corrected')['results'][0]
-            self.assertEqual(record,dict(corrected,score=1))
+            self.assertEqual({k:v for k,v in record.items() if k!='score'},{k:v for k,v in corrected.items() if k!='score'})
+            self.assertGreater(record['score'],0);self.assertLessEqual(record['score'],1)
             resolved=LegacyAccess(reopened).resolve(self.session,self.scope,instance_id='fixture',kind='fact',legacy_id='7')
             self.assertEqual(resolved['fact_revision'],2)
         finally:reopened.close()

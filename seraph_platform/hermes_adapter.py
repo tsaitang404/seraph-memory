@@ -12,7 +12,7 @@ class NativeHermesProvider:
     Uses native UUID/revision tools rather than pretending legacy trust and
     integer fact IDs have identical semantics. Construct with a host-owned client.
     """
-    def __init__(self, client, *, archive_sessions=False, producer_id=None, delivery=None, file_bridges=None,legacy_instance_id=None):
+    def __init__(self, client, *, archive_sessions=False, producer_id=None, delivery=None, file_bridges=None,legacy_instance_id=None,legacy_retrieval_mode='native-structural'):
         if type(archive_sessions) is not bool or (archive_sessions and
                 (not isinstance(producer_id, str) or not producer_id.strip())):
             raise ClientError('CLIENT_CONFIGURATION')
@@ -20,7 +20,8 @@ class NativeHermesProvider:
             raise ClientError('CLIENT_CONFIGURATION')
         self._client = client
         from .hermes_legacy_tools import LegacyHermesTools
-        self._legacy_tools=LegacyHermesTools(client,legacy_instance_id) if legacy_instance_id is not None else None
+        if legacy_instance_id is None and legacy_retrieval_mode!='native-structural':raise ClientError('CLIENT_CONFIGURATION')
+        self._legacy_tools=LegacyHermesTools(client,legacy_instance_id,retrieval_mode=legacy_retrieval_mode) if legacy_instance_id is not None else None
         if file_bridges is not None and (not isinstance(file_bridges,dict)
                 or set(file_bridges)-{'memory','user'}
                 or any(not callable(getattr(v,'sync',None)) for v in file_bridges.values())):

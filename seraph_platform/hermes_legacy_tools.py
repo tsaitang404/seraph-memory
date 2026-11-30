@@ -7,9 +7,11 @@ from .privacy import credential_like
 
 
 class LegacyHermesTools:
-    def __init__(self,client,instance_id):
+    def __init__(self,client,instance_id,*,retrieval_mode='native-structural'):
         if not isinstance(instance_id,str) or not instance_id.strip() or len(instance_id)>200:
             raise ClientError('CLIENT_CONFIGURATION')
+        if retrieval_mode not in ('native-structural','legacy-no-vector'):raise ClientError('CLIENT_CONFIGURATION')
+        self.retrieval_mode=retrieval_mode
         self.client,self.instance_id=client,instance_id
         self.current_session=None;self.seen={};self.seen_entities={};self.requests={};self.request_bytes=0
 
@@ -42,9 +44,15 @@ class LegacyHermesTools:
         # Verify the fixed import exists, but do not treat a health read as
         # content actually shown to the Agent for later feedback.
         self.client.call('legacy_fact_read',{'instance_id':self.instance_id,'action':'list','limit':1})
+        if self.retrieval_mode=='legacy-no-vector':
+            available=self.client.call('legacy_fact_read',{'instance_id':self.instance_id,'action':'contradict','limit':1})
+            if available.get('archived_hrr_values')!=0 or available.get('analysis_performed') is not False:
+                raise ClientError('LEGACY_HRR_UNSUPPORTED')
 
     def schemas(self):
-        return [{'name':'fact_store','description':'Legacy compatibility for one configured imported instance. Supported: add/update/remove/search/list/probe/related/reason/get_entity/update_entity_type/contradict. Update supports content/tags/category on a previously read fact; no trust_delta, implicit merge or shared body modification. Read again after writes. Remove requires a fact read in this session, withdraws its source and preserves historical IDs/content; it does not delete shared independently supported knowledge. Add reports review_required when native retrieval is held; it never clears review. Eligibility is only the write-time snapshot; perform a fresh read before using content. Add requires stable operation_id or host tool_call_id, creates L2 only, no invented trust or entity creation. get_entity reads one integer entity ID; update_entity_type requires that entity to have been read in this session, binds the exact revision, and preserves identity/history. contradict currently reports missing archived HRR vectors with analysis_performed=false and empty results; it does not establish consistency or run semantic analysis, and rejects snapshots containing vectors until the HRR implementation is validated. No entity deletion, merge, reviewed flag or orphan cleanup. min_trust filters historical imports only; new native facts have null trust. Search ranking is lexical; related follows eligible explicit relations one hop, not legacy HRR similarity. Read a fact before feedback.',
+        mode=(' Probe/related/reason use the legacy lexical search fallback; no entity resolution or semantic reasoning is performed.'
+              if self.retrieval_mode=='legacy-no-vector' else ' Related follows eligible explicit relations one hop; entity names must be unambiguous.')
+        return [{'name':'fact_store','description':'Legacy compatibility for one configured imported instance. Supported: add/update/remove/search/list/probe/related/reason/get_entity/update_entity_type/contradict. Update supports content/tags/category on a previously read fact; no trust_delta, implicit merge or shared body modification. Read again after writes. Remove requires a fact read in this session, withdraws its source and preserves historical IDs/content; it does not delete shared independently supported knowledge. Add reports review_required when native retrieval is held; it never clears review. Eligibility is only the write-time snapshot; perform a fresh read before using content. Add requires stable operation_id or host tool_call_id, creates L2 only, no invented trust or entity creation. get_entity reads one integer entity ID; update_entity_type requires that entity to have been read in this session, binds the exact revision, and preserves identity/history. contradict currently reports missing archived HRR vectors with analysis_performed=false and empty results; it does not establish consistency or run semantic analysis, and rejects snapshots containing vectors until the HRR implementation is validated. No entity deletion, merge, reviewed flag or orphan cleanup. min_trust filters historical imports only; new native facts have null trust. Search preserves legacy no-vector OR/stopword and tag recall with BM25/Jaccard ranking over eligible current facts; scores are not confidence. Read a fact before feedback.'+mode,
             'parameters':{'type':'object','properties':{'action':{'type':'string','enum':['add','update','remove','search','list','probe','related','reason','get_entity','update_entity_type','contradict']},
                 'entity_id':{'type':'integer','minimum':0,'maximum':9223372036854775807},'entity_type':{'type':'string','minLength':1,'maxLength':100},
                 'fact_id':{'type':'integer','minimum':0},'content':{'type':'string'},'title':{'type':'string'},'tags':{'type':'string'},'operation_id':{'type':'string'},
@@ -133,7 +141,27 @@ class LegacyHermesTools:
                 allowed={'action','query','entity','entities','category','min_trust','limit','operation_id'}
                 if set(args)-allowed or args.get('action') not in ('search','list','probe','related','reason'):
                     raise ClientError('LEGACY_ACTION_NOT_SUPPORTED')
-                result=self.client.call('legacy_fact_read',{'instance_id':self.instance_id,'min_trust':.3,**{key:value for key,value in args.items() if key!='operation_id'}})
+                payload={'instance_id':self.instance_id,'min_trust':.3,**{key:value for key,value in args.items() if key!='operation_id'}}
+                original=args['action']
+                fallback=self.retrieval_mode=='legacy-no-vector' and original in ('probe','related','reason')
+                if fallback:
+                    if args.get('query') is not None:raise ClientError('CLIENT_ARGUMENTS')
+                    if original=='reason':
+                        names=args.get('entities')
+                        if (args.get('entity') is not None or not isinstance(names,list) or not 1<=len(names)<=20
+                                or any(not isinstance(n,str) or not n.strip() or len(n)>500 for n in names)):
+                            raise ClientError('CLIENT_ARGUMENTS')
+                        query=' '.join(names)
+                    else:
+                        query=args.get('entity')
+                        if args.get('entities') is not None or not isinstance(query,str) or not query.strip():raise ClientError('CLIENT_ARGUMENTS')
+                    if len(query)>500:raise ClientError('CLIENT_ARGUMENTS')
+                    payload.pop('entity',None);payload.pop('entities',None)
+                    payload.update(action='search',query=query)
+                result=self.client.call('legacy_fact_read',payload)
+                if fallback:result={**result,'method':'legacy_no_vector_search_fallback','requested_action':original,
+                    'semantic_analysis_performed':False,'entity_resolution_performed':False}
+
                 for item in result.get('facts',result.get('results',[])):
                     self.seen[item['fact_id']]={'expected_revisions':copy.deepcopy(item['native_revisions']),'expected_fact_revision':item['fact_revision']}
                     if len(self.seen)>1000:self.seen.pop(next(iter(self.seen)))

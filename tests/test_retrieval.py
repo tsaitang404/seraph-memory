@@ -37,6 +37,15 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual(self.search('old')['total'], 0)
         self.assertEqual(self.store.db.total_changes, before)
 
+    def test_credential_label_guard_applies_to_l2_and_l3_without_deleting_evidence(self):
+        fact,source=self.add('memory password: synthetic-placeholder-only')
+        self.store.accept(self.admin,self.scope,fact['assertion_id'],assertion_revision=1,expected_assertion_revision=1,
+            expected_acceptance_revision=0,reason='Synthetic archived acceptance',operation_id='sensitive-accept')
+        before=self.store.db.total_changes
+        self.assertEqual(self.search(layer='L2')['total'],0);self.assertEqual(self.search(layer='L3')['total'],0)
+        self.assertIn('synthetic-placeholder-only',self.store.get_assertion(self.admin,self.scope,fact['assertion_id'])['body']['text'])
+        self.assertEqual(self.store.db.total_changes,before)
+
     def test_l3_requires_acceptance_and_preserves_independent_revision(self):
         fact, source = self.add('memory accepted')
         self.assertEqual(self.search(layer='L3')['total'], 0)

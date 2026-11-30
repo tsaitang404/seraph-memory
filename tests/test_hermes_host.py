@@ -19,7 +19,7 @@ class HermesHostTests(unittest.TestCase):
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
 
-    def host(self, code, *, legacy_instance_id=None):
+    def host(self, code, *, legacy_instance_id=None,legacy_retrieval_mode='native-structural'):
         prefix = '''import json,os,sys
 from pathlib import Path
 d=json.load(sys.stdin)
@@ -38,7 +38,7 @@ from seraph_platform.delivery import SessionDelivery
 from seraph_platform.hermes_adapter import provider_class
 c=PlatformClient(d['endpoint'],d['scope'],'secret://agent',lambda _:d['token'])
 q=SessionDelivery(d['queue'],c)
-p=provider_class()(c,archive_sessions=True,producer_id='fixture',delivery=q,legacy_instance_id=d.get('legacy_instance_id'))
+p=provider_class()(c,archive_sessions=True,producer_id='fixture',delivery=q,legacy_instance_id=d.get('legacy_instance_id'),legacy_retrieval_mode=d.get('legacy_retrieval_mode','native-structural'))
 m=MemoryManager()
 m.add_provider(p)
 m.initialize_all('fixture-session',hermes_home=d['home'])
@@ -48,7 +48,7 @@ m.initialize_all('fixture-session',hermes_home=d['home'])
         data = {'hermes':os.environ['SERAPH_HERMES_SOURCE'],'home':str(home),
                 'queue':str(Path(self.fixture.temp.name)/'delivery.db'),
                 'endpoint':f'http://127.0.0.1:{self.fixture.server.server_port}',
-                'scope':self.fixture.scope,'token':self.fixture.token,'legacy_instance_id':legacy_instance_id}
+                'scope':self.fixture.scope,'token':self.fixture.token,'legacy_instance_id':legacy_instance_id,'legacy_retrieval_mode':legacy_retrieval_mode}
         environment = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
         executable = os.environ.get('SERAPH_HERMES_PYTHON',sys.executable)
         run = subprocess.run([executable,'-c',prefix+code],input=json.dumps(data),
@@ -89,6 +89,23 @@ q.close()
                                                (result['archive']['source_id'],)).fetchone()[0]
         self.assertIn('Normalized synthetic evidence',source)
         self.assertNotIn('Raw-only synthetic marker',source)
+
+    def test_real_host_no_vector_probe_related_reason_do_not_require_entity_creation(self):
+        from seraph_platform.importer import OfflineImporter
+        OfflineImporter(self.fixture.store).import_data(self.fixture.owner,self.fixture.scope,instance_id='host-no-vector',
+            data={'entities':[],'facts':[{'fact_id':42,'content':'Cloudflare knowledge','trust_score':.8,'category':'general'}]})
+        before=self.fixture.store.db.total_changes
+        result=self.host('''
+for action in ('probe','related','reason'):
+    arguments={'action':action,**({'entities':['Cloudflare','unmatched']} if action=='reason' else {'entity':'Cloudflare'})}
+    response=json.loads(m.handle_tool_call('fact_store',arguments))
+    assert [row['fact_id'] for row in response['results']]==[42]
+    assert response['method']=='legacy_no_vector_search_fallback' and not response['semantic_analysis_performed']
+assert m.get_provider('seraph') is p
+m.shutdown_all();q.close()
+print(json.dumps({'matched':True,'provider_identity_preserved':True}))
+''',legacy_instance_id='host-no-vector',legacy_retrieval_mode='legacy-no-vector')
+        self.assertTrue(result['matched']);self.assertEqual(self.fixture.store.db.total_changes,before)
 
     def test_real_old_tool_alias_read_and_feedback(self):
         from seraph_platform.importer import OfflineImporter

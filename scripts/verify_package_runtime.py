@@ -68,7 +68,8 @@ if sys.argv[3]=='migration-core':
         'test_legacy_related','test_entity_types','test_legacy_entity_tools','test_knowledge_conflicts','test_legacy_contradict',
         'test_service_shutdown','test_migration_quarantine','test_quarantine_resolution',
         'test_model_transport','test_model_stream','test_legacy_http','test_trilium_connections','test_trilium_tool_delivery','test_trilium_adoption',
-        'test_trilium_observed_binding','test_migration_reference_metadata','test_legacy_queue_audit']
+        'test_trilium_observed_binding','test_migration_reference_metadata','test_legacy_queue_audit',
+        'test_hermes_legacy_tools','test_legacy_fact_tools','test_legacy_fact_update','test_retrieval']
 suite=unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromName(name) for name in names)
 result=unittest.TextTestRunner(stream=io.StringIO(),verbosity=0).run(suite)
 modules=[module for name,module in sys.modules.items() if name=='seraph_platform' or name.startswith('seraph_platform.')]
@@ -102,7 +103,8 @@ sys.exit(0 if result.wasSuccessful() and not result.skipped else 1)
                 'legacy_related','entity_types','legacy_entity_tools','knowledge_conflicts','legacy_contradict',
                 'service_shutdown','migration_quarantine','quarantine_resolution','model_transport','model_stream','legacy_http',
                 'trilium_connections','trilium_tool_delivery','trilium_adoption','trilium_observed_binding',
-                'migration_reference_metadata','legacy_queue_audit')]
+                'migration_reference_metadata','legacy_queue_audit','hermes_legacy_tools',
+                'legacy_fact_tools','legacy_fact_update','retrieval')]
             harnesses += ['scripts/inspect_migration_references.py']
         report=dict(result,package=package.name,package_sha256=hashlib.sha256(package.read_bytes()).hexdigest(),
             production_sources_match_manifest=True,worktree_harness=True,migration_core_exercised=args.migration_core,

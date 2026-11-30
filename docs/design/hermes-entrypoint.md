@@ -8,8 +8,8 @@
 
 `seraph_platform.hermes_entrypoint.register(ctx)` 适配 Hermes 现有注册约定，
 `packaging/hermes/seraph` 是保留 seraph 名称的未激活入口模板。
-未复制进任何用户插件目录、未修改原根目录插件，也未安装或切换服务。
-当前旧 pacman 包不含此入口；新的完整打包验证仍需单独完成。
+线上插件目录尚未切换。入口模板已包含在已安装的 0.3.0-11 中，
+包安装不等于 Hermes 选用了新入口。
 
 后续真实发现验证发现：只转发 register 的模板没有 Hermes 发现器所需的
 MemoryProvider/register_memory_provider 标记，直接调用 collector 的历史测试
@@ -22,10 +22,15 @@ MemoryProvider/register_memory_provider 标记，直接调用 collector 的历�
 默认只读当前 Hermes profile 的 plugins.seraph.platform 配置；缺失或
 非法配置直接失败，不退回旧库、不搜索其他插件、令牌或服务。
 允许字段 endpoint、scope_id、credential_ref、credential_file、
-archive_sessions、delivery_path、producer_id、timeout、replay_limit、file_bindings。
+archive_sessions、delivery_path、producer_id、timeout、replay_limit、file_bindings、
+legacy_instance_id、legacy_retrieval_mode。
 未知字段拒绝，避免把明文 token 混入配置。archive_sessions 为布尔值；
 开启时必须有稳定 producer_id 和显式绝对 delivery_path；关闭时不接受
 投递路径或 producer_id。timeout 为 1–300 秒，replay_limit 为 1–100 项。
+
+`legacy_retrieval_mode` 默认 `native-structural`；有固定导入实例时可选择
+`legacy-no-vector` 保留旧无向量词法回退。后者拒绝包含 HRR 向量的实例。
+这一配置及检索修复尚未包含在已安装的 0.3.0-11，详见 hermes-recall-compatibility.md。
 
 配置结构示例（路径、现有空间 ID 由操作者填入）：
 

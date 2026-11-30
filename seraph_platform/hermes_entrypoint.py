@@ -23,7 +23,7 @@ def register(ctx, config=None):
         except Exception:
             raise ClientError('CLIENT_CONFIGURATION') from None
     required = {'endpoint','scope_id','credential_ref','credential_file','archive_sessions'}
-    optional = {'delivery_path','producer_id','timeout','replay_limit','file_bindings','legacy_instance_id'}
+    optional = {'delivery_path','producer_id','timeout','replay_limit','file_bindings','legacy_instance_id','legacy_retrieval_mode'}
     if (not isinstance(config,dict) or not required <= set(config)
             or set(config) - required - optional or type(config['archive_sessions']) is not bool
             or type(config.get('replay_limit',20)) is not int or not 1 <= config.get('replay_limit',20) <= 100):
@@ -61,7 +61,7 @@ def register(ctx, config=None):
     class ConfiguredProvider(base):
         def __init__(self):
             super().__init__(client,archive_sessions=config['archive_sessions'],producer_id=config.get('producer_id'),
-                legacy_instance_id=config.get('legacy_instance_id'))
+                legacy_instance_id=config.get('legacy_instance_id'),legacy_retrieval_mode=config.get('legacy_retrieval_mode','native-structural'))
             self._owned_delivery = None
             self._closed = False
             self._recovery_status = None
@@ -116,6 +116,7 @@ def register(ctx, config=None):
                     'seraph_producer':hashlib.sha256(str(config.get('producer_id','')).encode()).hexdigest(),
                     'seraph_configuration':hashlib.sha256(str([
                         config['credential_file'],config.get('delivery_path'),config['archive_sessions'],
+                        config.get('legacy_instance_id'),config.get('legacy_retrieval_mode','native-structural'),
                         json.dumps(bindings,sort_keys=True)]).encode()).hexdigest()}
 
         def recovery_status(self):

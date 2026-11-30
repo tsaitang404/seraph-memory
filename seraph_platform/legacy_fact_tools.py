@@ -384,16 +384,20 @@ class LegacyFactTools:
                 elif targets and not targets<=linked:continue
                 terms=normalized(query).split() if query is not None else []
                 haystack=normalized(content)
-                if not all(term in haystack for term in terms):continue
+                if action!='search' and not all(term in haystack for term in terms):continue
                 results.append({'fact_id':int(key),'fact_revision':LegacyAccess(self.store).resolve(session,scope_id,instance_id=instance_id,kind='fact',legacy_id=key)['fact_revision'],'content':content,'title':raw.get('title',''),
                     'category':raw.get('category'),'tags':raw.get('tags',''),'trust_score':trust,
                     'legacy_metadata_only':historical,'native_revisions':{row['assertion_id']:row['revision'] for row in rows},
                     'score':sum(haystack.count(term) for term in terms)})
-            results.sort(key=lambda row:(-row['score'],row['fact_id']))
-            selected=results[:limit]
+            if action=='search':
+                from .legacy_search import rank_records
+                selected,total=rank_records(results,query,limit,include_total=True)
+            else:
+                results.sort(key=lambda row:(-row['score'],row['fact_id']))
+                selected=results[:limit];total=len(results)
             if len(json.dumps(selected,ensure_ascii=False).encode())>750000:
                 fail('LEGACY_RESPONSE_TOO_LARGE','Reduce the result limit; complete facts are never truncated.')
             key='facts' if action=='list' else 'results'
-            return {key:selected,'count':len(selected),'total':len(results),
+            return {key:selected,'count':len(selected),'total':total,
                 'method':'structural_one_hop_legacy_projection' if action=='related' else 'lexical_legacy_projection',
                 'historical_trust_is_not_confidence':True,'write_compatibility':False}

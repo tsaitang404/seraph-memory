@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 import json
 import unicodedata
 from .core import fail, digest
+from .privacy import credential_like
 
 
 def normalized(value):
@@ -94,6 +95,8 @@ class Retrieval:
             if min_confidence is not None and (not assessed or row['review_status'] != 'verified' or row['confidence'] is None or row['confidence'] < min_confidence):
                 continue
             body = json.loads(row['body_json'])
+            # Imported evidence remains auditable, but must not enter normal Agent recall.
+            if credential_like(json.dumps(body,ensure_ascii=False)):continue
             if any(body.get(key) and ((datetime.fromisoformat(body[key].replace('Z','+00:00')) > now) if key=='valid_from' else (datetime.fromisoformat(body[key].replace('Z','+00:00')) <= now)) for key in ('valid_from','valid_until')):
                 continue
             evidence = []

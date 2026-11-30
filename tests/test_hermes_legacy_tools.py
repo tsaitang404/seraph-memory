@@ -161,3 +161,27 @@ class LegacyAliasTests(unittest.TestCase):
         self.read()
         removed=json.loads(self.provider.handle_tool_call('fact_store',{'action':'remove','fact_id':7},tool_call_id='remove-updated'))
         self.assertTrue(removed['removed'])
+
+    def test_explicit_no_vector_mode_preserves_old_probe_related_and_reason_fallback(self):
+        provider=NativeHermesProvider(self.client,legacy_instance_id='fixture',legacy_retrieval_mode='legacy-no-vector')
+        provider.initialize('no-vector-session');before=self.store.db.total_changes
+        for action in ('probe','related','reason'):
+            arguments={'action':action,**({'entities':['Cloudflare','unmatched']} if action=='reason' else {'entity':'Cloudflare'})}
+            result=json.loads(provider.handle_tool_call('fact_store',arguments))
+            self.assertEqual([r['fact_id'] for r in result['results']],[7])
+            self.assertEqual(result['method'],'legacy_no_vector_search_fallback')
+            self.assertFalse(result['semantic_analysis_performed']);self.assertFalse(result['entity_resolution_performed'])
+        self.assertEqual(self.store.db.total_changes,before)
+        self.assertIn('legacy lexical search fallback',next(s for s in provider.get_tool_schemas() if s['name']=='fact_store')['description'])
+
+    def test_no_vector_mode_rejects_bad_configuration_and_unvalidated_hrr(self):
+        for options in ({'legacy_instance_id':'fixture','legacy_retrieval_mode':'auto'}, {'legacy_retrieval_mode':'legacy-no-vector'}):
+            with self.assertRaises(ClientError):NativeHermesProvider(self.client,**options)
+        provider=NativeHermesProvider(self.client,legacy_instance_id='fixture',legacy_retrieval_mode='legacy-no-vector')
+        original=self.client.call
+        def incompatible(name,args):
+            if name=='legacy_fact_read' and args.get('action')=='contradict':raise ClientError('LEGACY_HRR_UNSUPPORTED')
+            return original(name,args)
+        with patch.object(self.client,'call',side_effect=incompatible):
+            with self.assertRaises(ClientError):provider.initialize('incompatible')
+        self.assertIsNone(provider._schemas)
