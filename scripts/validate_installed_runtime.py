@@ -17,8 +17,8 @@ import time
 
 sys.dont_write_bytecode=True
 
-MANIFEST_SHA='c39ff7c815c9dd83ae235020e4c20710f8087eae932a26ba6a2e5f028811dc03'
-RELEASE='0.3.0-10'
+MANIFEST_SHA='428dcfc5f1a2d4a1a869ef823d4247c9bf3c2b466ac9939443a075c1f4e032eb'
+RELEASE='0.3.0-11'
 
 
 def main(argv=None):
