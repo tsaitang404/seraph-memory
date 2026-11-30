@@ -14,7 +14,7 @@ checkdepends=('nodejs' 'python-yaml')
 optdepends=('nodejs: generate optional Trilium backend script modules')
 options=('!strip')
 source=("${pkgname}-${pkgver}-${pkgrel}.tar.gz")
-sha256sums=('c9ba1c11fa12ecba4004bf69698635c4371b83e4fcfadf14ab1d36c248d01dda')
+sha256sums=('6858cd06d50516aefe7a879d8afc3ae2fa736a65a575fedda5f2083fa6db898c')
 
 check() {
   cd "${srcdir}/${pkgname}-${pkgver}"
