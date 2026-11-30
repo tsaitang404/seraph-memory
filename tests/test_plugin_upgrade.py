@@ -12,7 +12,7 @@ class UpgradeTests(unittest.TestCase):
         self.config={'repository_label':'skills','endpoint':'https://example.invalid/skills.git','branch':'refs/heads/main','auth':'none','username':'','credential_ref':''}
         self.registry.configure(self.actor,self.scope,plugin_id='git',enabled=True,grants=['repository.read'],config=self.config,expected_revision=0,reason='Existing approval',operation_id='existing')
         self.registry.configure(self.actor,self.scope,plugin_id='hermes',enabled=True,grants=['files.read'],config={'profile_id':'fixture','home':str(self.f.temp.name)},expected_revision=0,reason='Preserve Hermes',operation_id='hermes')
-        self.updated={**copy.deepcopy(MANIFESTS['git']),'version':'2.0.0','capabilities':['repository.read','repository.write']}
+        self.updated={**copy.deepcopy(MANIFESTS['git']),'version':'3.0.0','capabilities':['repository.read','repository.write']}
     def preview(self,**extra):return self.registry.review_preview(self.actor,self.scope,**{'plugin_id':'git','enabled':True,'grants':['repository.read'],'config':self.config,**extra})
     def apply(self,plan,**extra):
         return self.registry.review_apply(self.actor,self.scope,**{'plugin_id':'git','enabled':plan['enabled'],'grants':plan['grants'],'config':plan['config'],'expected_revision':plan['expected_revision'],'plan_digest':plan['plan_digest'],'reason':'Reviewed packaged upgrade','operation_id':'review',**extra})
@@ -36,7 +36,7 @@ class UpgradeTests(unittest.TestCase):
     def test_new_grant_is_explicit_and_stale_manifest_or_configuration_is_rejected(self):
         with patch.dict(MANIFESTS,{'git':self.updated}):
             plan=self.preview(grants=['repository.read','repository.write']);self.assertEqual(plan['newly_requested_grants'],['repository.write'])
-            newer={**self.updated,'version':'2.1.0'}
+            newer={**self.updated,'version':'3.1.0'}
             with patch.dict(MANIFESTS,{'git':newer}),self.assertRaises(PlatformError):self.apply(plan)
             self.apply(self.preview(),operation_id='preserve')
             with self.assertRaises(PlatformError):self.apply(plan)

@@ -1,7 +1,7 @@
 /* Packaged plugins only. Reading never approves upgrades or changes permissions. */
 const CAPABILITIES={'files.read':'读取已绑定文件','files.write':'写入已绑定文件','notes.read':'读取已绑定笔记','notes.write':'写入已绑定笔记','graph.sync':'知识图谱同步','repository.read':'读取 Git 仓库','repository.write':'写入 Git 仓库'};
 const FIELDS={hermes:[['profile_id','Hermes Profile 标识'],['home','Hermes 已有目录']],trilium:[['instance_id','Trilium 实例标识'],['endpoint','Trilium 既有地址'],['credential_ref','Trilium 已有凭据引用']],git:[['repository_label','Git 仓库逻辑名称'],['endpoint','Git 仓库 HTTPS 地址'],['branch','Git 完整分支引用'],['username','Git 认证用户名'],['credential_ref','Git 已有凭据引用'],['auth','Git 认证方式']]};
-export function createPluginsUI({view,call,element:e,button,message}){
+export function createPluginsUI({view,call,element:e,button,message,navigate}){
  let generation=0;const dialogs=new Set();const alive=g=>g===generation;
  function deactivate(){generation++;for(const d of dialogs){d.close();d.remove();}dialogs.clear();}
  function modal(title){const d=e('dialog',undefined,'knowledge-dialog'),body=e('div');dialogs.add(d);d.append(e('h2',title),body,button('关闭',()=>{d.close();d.remove();dialogs.delete(d);}));view.append(d);d.showModal();return {d,body};}
@@ -14,6 +14,7 @@ export function createPluginsUI({view,call,element:e,button,message}){
    if(item.review_required)card.append(e('p','旧配置和授权仍保留。新增能力不会默认勾选；其他插件继续按原授权运行。'));
    card.append(e('p','此前授权：'+(item.grants.length?item.grants.map(capLabel).join('、'):'无')));
    if(item.obsolete_grants?.length)card.append(e('p','新版不再声明：'+item.obsolete_grants.map(capLabel).join('、')));
+   if(item.manifest.contributions?.includes('skills.publish')&&navigate)card.append(action('Git 发布与核实',g,()=>navigate('git-publications')));
    card.append(action('配置与授权历史',g,()=>history(item,g)));
    if(item.compatible===false){card.append(e('p','需使用兼容的插件与平台版本；权限审核不能绕过接口兼容性检查。'));view.append(card);continue;}
    card.append(action(item.review_required?'审核插件升级':'配置与授权',g,()=>editor(item,g)));view.append(card);

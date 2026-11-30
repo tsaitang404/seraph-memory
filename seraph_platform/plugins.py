@@ -4,8 +4,8 @@ from .core import fail,text,revision,digest,encode
 from .privacy import credential_like
 
 MANIFESTS={
- 'git':{'id':'git','name':'Git Skill 仓库','version':'1.0.0','api_version':1,
-        'capabilities':['repository.read'],'contributions':['settings.git','skills.git']},
+ 'git':{'id':'git','name':'Git Skill 仓库','version':'2.0.0','api_version':1,
+        'capabilities':['repository.read','repository.write'],'contributions':['settings.git','skills.git','skills.publish']},
  'hermes':{'id':'hermes','name':'Hermes 配置接入','version':'1.0.0','api_version':1,
            'capabilities':['files.read','files.write'],'contributions':['settings.hermes','documents.hermes']},
  'trilium':{'id':'trilium','name':'Trilium 同步','version':'1.0.0','api_version':1,

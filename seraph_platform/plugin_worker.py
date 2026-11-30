@@ -8,9 +8,9 @@ from .client import ClientError
 
 
 class NativePluginWorker:
-    def __init__(self,store,*,resolver,files_factory=None,git_resolver=None,git_fetcher_factory=None):
+    def __init__(self,store,*,resolver,files_factory=None,git_resolver=None,git_fetcher_factory=None,git_writer_factory=None):
         self.store=store;self.plugins=PluginRegistry(store);self.resolver=resolver
-        self.git_resolver=git_resolver or (lambda ref:None);self.git_fetcher_factory=git_fetcher_factory
+        self.git_resolver=git_resolver or (lambda ref:None);self.git_fetcher_factory=git_fetcher_factory;self.git_writer_factory=git_writer_factory
         self.files_factory=files_factory or self._hermes_files
     def _hermes_files(self,home):
         try:from tools.memory_tool_store import MemoryStore
@@ -150,15 +150,24 @@ class NativePluginWorker:
         return {'checked':out,'delivery':None if delivered is None else delivered['state']}
     def git(self,session,scope,limit=5):
         self.store._admin(session);self.store._authorize(session,scope,'work')
-        if not self.store.db.execute("SELECT 1 FROM jobs WHERE scope_id=? AND kind='git.repository.read/1' AND state IN ('queued','retry_wait')",(scope,)).fetchone():return {'state':'idle'}
+        kinds=['git.repository.read/1',*['git.publication.'+k+'/1' for k in ('prepare','push','observe')]]
+        now=self.store.clock()
+        job=self.store.db.execute("SELECT kind FROM jobs WHERE scope_id=? AND kind IN ("+','.join('?' for _ in kinds)+") AND ((state IN ('queued','retry_wait') AND run_after<=?) OR (state='running' AND lease_until<=?)) ORDER BY run_after,created_at,id LIMIT 1",[scope,*kinds,now,now]).fetchone()
+        if job is None:return {'state':'idle'}
         from .git_repository import GitRepository
         from .git_transport import GitFetcher
         from pathlib import Path
         parent=Path(self.store.path).parent/'git-work'
         if parent.is_symlink():raise PlatformError('GIT_HOST_DIRECTORY','Git scratch must not be a symlink.')
         parent.mkdir(mode=0o700,exist_ok=True)
-        fetcher=self.git_fetcher_factory(parent) if self.git_fetcher_factory else GitFetcher(scratch=parent,resolver=self.git_resolver)
-        result=GitRepository(self.store).process_one(session,scope,fetcher=fetcher)
+        if job['kind']=='git.repository.read/1':
+            fetcher=self.git_fetcher_factory(parent) if self.git_fetcher_factory else GitFetcher(scratch=parent,resolver=self.git_resolver)
+            result=GitRepository(self.store).process_one(session,scope,fetcher=fetcher)
+        else:
+            from .git_publication import GitPublication
+            from .git_writer import GitWriter
+            writer=self.git_writer_factory(parent) if self.git_writer_factory else GitWriter(scratch=parent,resolver=self.git_resolver)
+            result=GitPublication(self.store).process_one(session,scope,kind=job['kind'].split('.')[2].split('/')[0],writer=writer)
         return {'state':result['state'],'job_id':result.get('id'),'error_code':result.get('error_code')}
 
     def step(self,session,scope,*,limit=5):

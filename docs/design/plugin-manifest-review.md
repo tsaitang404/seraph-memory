@@ -71,3 +71,10 @@ Trilium Node、115 项界面 Node 通过；解包候选另有 188 项插件/Git/
 收据 artifacts/plugin-migration/checks/profile-candidate39.json。
 未安装候选，未升级线上插件或调整线上权限；Git 写入/推送及完整插件开发 SDK
 等原型目标仍未完成，不据本阶段验收标记整体目标完成。
+
+
+0.3.0-41 packages the real Git 2.0.0 manifest and [explicit publication flow](git-publication.md).
+Existing 1.0.0 configurations must be reviewed; new write capability is unchecked
+by default, prior read access can be preserved, and the candidate still requires
+its own publication approval. Hermes and Trilium manifests and existing grants
+are unchanged. This is local package validation, not production deployment.

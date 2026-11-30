@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from .core import fail
 from .privacy import credential_like
 from .skill_git_reader import read_skill
+from .skill_git import object_id,decode
 
 
 def configuration(value):
@@ -30,15 +31,22 @@ def configuration(value):
     return dict(value)
 
 
+def verify_snapshot(snapshot):
+    if not isinstance(snapshot,dict) or set(snapshot)!={'commit_id','commit'}:fail('GIT_FETCH_RESULT','Use an exact branch commit snapshot.')
+    oid=snapshot['commit_id']
+    if not isinstance(oid,str) or not re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})',oid):fail('GIT_FETCH_RESULT','Invalid branch commit identity.')
+    raw=decode(snapshot['commit'])
+    if len(raw)>65536 or object_id('commit',raw,'sha1' if len(oid)==40 else 'sha256')!=oid or not raw.startswith(b'tree '):fail('GIT_FETCH_RESULT','Branch commit snapshot differs.')
+    if credential_like(raw.decode('utf-8',errors='replace')):fail('SKILL_SECRET','Credential-like commit metadata cannot enter repository observations.')
+    return oid
+
+
 class GitFetcher:
     def __init__(self,*,scratch,resolver,ca_file=None):
         self.scratch=Path(scratch);self.resolver=resolver;self.ca_file=ca_file
         if not self.scratch.is_dir() or self.scratch.is_symlink() or self.scratch.stat().st_uid!=os.getuid() or self.scratch.stat().st_mode&0o077:fail('GIT_HOST_DIRECTORY','Use an existing private owned scratch parent.')
-    def fetch(self,values,commit_id,path,*,before_request=lambda:None):
+    def _runner(self,values):
         values=configuration(values)
-        if not isinstance(commit_id,str) or not re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})',commit_id):fail('SKILL_GIT_PROOF','Use an exact expected branch commit.')
-        from .skill_git import path_parts
-        path_parts(path)
         env={'PATH':os.defpath,'GIT_CONFIG_NOSYSTEM':'1','GIT_CONFIG_GLOBAL':os.devnull,'GIT_CONFIG_SYSTEM':os.devnull,'GIT_TERMINAL_PROMPT':'0','GIT_NO_LAZY_FETCH':'1','GIT_OPTIONAL_LOCKS':'0','GIT_NO_REPLACE_OBJECTS':'1'}
         configs={'core.hooksPath':os.devnull,'core.fsmonitor':'false','credential.helper':'','credential.interactive':'false','http.followRedirects':'false','http.sslVerify':'true','protocol.allow':'never','protocol.https.allow':'always','fetch.recurseSubmodules':'false'}
         if self.ca_file:configs['http.sslCAInfo']=str(self.ca_file)
@@ -49,11 +57,11 @@ class GitFetcher:
             origin=urlsplit(values['endpoint']);configs['http.'+origin.scheme+'://'+origin.netloc+'/.extraHeader']='Authorization: '+header
         env['GIT_CONFIG_COUNT']=str(len(configs))
         for index,(key,val) in enumerate(configs.items()):env['GIT_CONFIG_KEY_'+str(index)]=key;env['GIT_CONFIG_VALUE_'+str(index)]=val
-        def git(repo,*args,read=False):
+        def git(repo,*args,read=False,data=None):
             process=None
             try:
-                process=subprocess.Popen(['/usr/bin/git','--no-replace-objects','-C',str(repo),*args],env=env,stdout=subprocess.PIPE if read else subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
-                output,_=process.communicate(timeout=60)
+                process=subprocess.Popen(['/usr/bin/git','--no-replace-objects','-C',str(repo),*args],env=env,stdout=subprocess.PIPE if read else subprocess.DEVNULL,stderr=subprocess.DEVNULL,stdin=subprocess.PIPE if data is not None else None,start_new_session=True)
+                output,_=process.communicate(input=data,timeout=60)
             except subprocess.TimeoutExpired:
                 if process:
                     try:os.killpg(process.pid,signal.SIGKILL)
@@ -63,6 +71,16 @@ class GitFetcher:
             except OSError:fail('GIT_FETCH_FAILED','Repository read could not start; no upstream diagnostics retained.')
             if process.returncode:fail('GIT_FETCH_FAILED','Repository read failed; check endpoint, branch and existing credential without logging secrets.')
             return output
+        return git
+
+    def fetch(self,values,commit_id,path,*,before_request=lambda:None):
+        values=configuration(values)
+        if not isinstance(commit_id,str) or not re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})',commit_id):fail('SKILL_GIT_PROOF','Use an exact expected branch commit.')
+        from .skill_git import path_parts
+        if path:
+            path_parts(path)
+        elif path!='':fail('SKILL_GIT_PATH','Use an empty path for branch-only observation.')
+        git=self._runner(values)
         with tempfile.TemporaryDirectory(prefix='git-read-',dir=self.scratch) as directory:
             repo=Path(directory);repo.chmod(0o700)
             git(repo,'init','--bare','--quiet',*(['--object-format=sha256'] if len(commit_id)==64 else []))
@@ -71,5 +89,8 @@ class GitFetcher:
             observed=git(repo,'rev-parse','--verify','FETCH_HEAD',read=True).decode().strip()
             before_request()
             if observed!=commit_id:fail('GIT_REF_CHANGED','The configured branch points to a different commit; review before retrying.')
-            proof=read_skill(repo,observed,path)
-            return {'proof':proof,'commit_id':observed,'branch':values['branch'],'repository_label':values['repository_label'],'endpoint':values['endpoint'],'credential_used':values['auth']!='none','credential_validity_verified':False,'signature_verified':False}
+            if path:proof=read_skill(repo,observed,path);snapshot=None
+            else:
+                if int(git(repo,'cat-file','-s',observed,read=True))>65536:fail('GIT_FETCH_RESULT','Branch commit metadata exceeds the observation limit.')
+                snapshot={'commit_id':observed,'commit':base64.b64encode(git(repo,'cat-file','commit',observed,read=True)).decode()};verify_snapshot(snapshot);proof=None
+            return {'proof':proof,'snapshot':snapshot,'commit_id':observed,'branch':values['branch'],'repository_label':values['repository_label'],'endpoint':values['endpoint'],'credential_used':values['auth']!='none','credential_validity_verified':False,'signature_verified':False}

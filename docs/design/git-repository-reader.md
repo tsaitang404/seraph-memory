@@ -88,3 +88,11 @@ artifacts/git-repository-observed.jpg、artifacts/git-repository-draft-saved.jpg
 0.3.0-39 补齐[插件声明审核与配置历史](plugin-manifest-review.md)，为未来扩展
 Git 写能力提供显式审核门槛。当前 Git 声明仍为只读，实际权限没有扩大；不会
 因一项待审核插件令整个插件列表失败，也不能通过旧配置接口跳过升级检查。
+
+
+0.3.0-41 / Schema 35 adds [explicit native publication](git-publication.md).
+The preceding read-only limitations describe the earlier candidates. Git manifest
+2.0.0 now declares a separately approved write capability; existing grants are
+preserved behind upgrade review and writes remain disabled unless explicitly
+approved. Empty-path branch observations support the first Skill in an existing
+repository. No production service or real Git repository was changed.

@@ -13,9 +13,15 @@ class GitRepository:
         observed=self.store.db.execute('SELECT commit_id,branch,observed_at FROM git_repository_observations WHERE scope_id=? AND configuration_revision=? ORDER BY observed_at DESC,job_id LIMIT 1',(scope_id,value['revision'])).fetchone()
         return {**value,'state':'repository_observed' if observed else 'configured_not_checked' if value['revision'] else 'not_configured','last_observation':dict(observed) if observed else None,'credentials_stored':False,'credential_validity_verified':False,'automatic_publish':False}
     def configure(self,session,scope_id,*,values,enabled,expected_revision,reason,operation_id):
-        return self.plugins.configure(session,scope_id,plugin_id='git',enabled=enabled,grants=['repository.read'] if enabled else [],config=values,expected_revision=expected_revision,reason=reason,operation_id=operation_id)
-    def request(self,session,scope_id,*,commit_id,path,expected_revision,reason,operation_id):
-        reason=text(reason,'reason',1500);path_parts(path);revision(expected_revision)
+        with self.store.transaction():
+            current=self.plugins.get(session,scope_id,plugin_id='git')
+            if 'repository.write' in current['grants']:fail('GIT_WRITE_SETTINGS_REVIEW','Use plugin review to change repository settings or write grants explicitly.')
+            return self.plugins.configure(session,scope_id,plugin_id='git',enabled=enabled,grants=['repository.read'] if enabled else [],config=values,expected_revision=expected_revision,reason=reason,operation_id=operation_id)
+    def request(self,session,scope_id,*,commit_id,path='',expected_revision,reason,operation_id):
+        reason=text(reason,'reason',1500)
+        if path:path_parts(path)
+        elif path!='':fail('SKILL_GIT_PATH','Use an empty path for a branch-only observation.')
+        revision(expected_revision)
         if not isinstance(commit_id,str) or not re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})',commit_id):fail('SKILL_GIT_PROOF','Use an exact expected commit.')
         def action():
             self.store._admin(session);value=self.plugins.require(session,scope_id,'git','repository.read')
@@ -32,7 +38,7 @@ class GitRepository:
             req=self.store.db.execute('SELECT * FROM git_repository_requests WHERE job_id=? AND scope_id=? AND principal_id=?',(job_id,scope_id,session.principal_id)).fetchone()
             if not req:fail('NOT_FOUND','Git read request is unavailable.')
             job=self.queue.get(session,scope_id,job_id);observation=self.store.db.execute('SELECT * FROM git_repository_observations WHERE job_id=?',(job_id,)).fetchone()
-            return {'job_id':job_id,'state':job['state'],'fencing_token':job['fencing_token'],'attempts':job['attempts'],'error_code':job['error_code'],'observation':dict(observation) if observation else None,'proof':job['result']['proof'] if observation and job['state']=='succeeded' else None,'skill_imported':False,'signature_verified':False}
+            return {'job_id':job_id,'state':job['state'],'fencing_token':job['fencing_token'],'attempts':job['attempts'],'error_code':job['error_code'],'observation':dict(observation) if observation else None,'proof':job['result']['proof'] if observation and job['state']=='succeeded' else None,'snapshot':job['result'].get('snapshot') if observation and job['state']=='succeeded' else None,'skill_imported':False,'signature_verified':False}
     def retry(self,session,scope_id,*,job_id,expected_fencing_token,reason,operation_id):
         revision(expected_fencing_token);reason=text(reason,'reason',1500)
         def action():
@@ -55,7 +61,7 @@ class GitRepository:
             rows=self.store.db.execute('SELECT job_id FROM git_repository_requests WHERE scope_id=? AND principal_id=? AND job_id>? ORDER BY job_id LIMIT ?',(scope_id,session.principal_id,after,limit+1)).fetchall()
             items=[]
             for row in rows[:limit]:
-                status=self.status(session,scope_id,job_id=row['job_id']);status.pop('proof',None);items.append(status)
+                status=self.status(session,scope_id,job_id=row['job_id']);status.pop('proof',None);status.pop('snapshot',None);items.append(status)
             return {'items':items,'next_after':rows[limit-1]['job_id'] if len(rows)>limit else None}
 
     def process_one(self,session,scope_id,*,fetcher):
@@ -72,13 +78,19 @@ class GitRepository:
                 return value['config']
         try:
             values=guard();result=fetcher.fetch(values,job['payload']['commit_id'],job['payload']['path'],before_request=guard)
-            guard();document,provenance=verify(result['proof'])
-            from .skill_git import SkillGit
-            SkillGit(self.store)._document(document)
+            guard()
+            if job['payload']['path']:
+                document,provenance=verify(result['proof'])
+                from .skill_git import SkillGit
+                SkillGit(self.store)._document(document)
+            else:
+                from .git_transport import verify_snapshot
+                provenance={'commit_id':verify_snapshot(result['snapshot']),'path':''}
+                if result['proof'] is not None:fail('GIT_FETCH_RESULT','Branch-only reads cannot substitute a Skill proof.')
             if provenance['commit_id']!=job['payload']['commit_id'] or provenance['path']!=job['payload']['path']:fail('GIT_FETCH_RESULT','Returned object differs from the approved request.')
-            outcome={'proof':result['proof'],'repository_read_succeeded':True,'credential_used':result['credential_used'],'signature_verified':False}
+            outcome={'proof':result['proof'],'snapshot':result.get('snapshot'),'repository_read_succeeded':True,'credential_used':result['credential_used'],'signature_verified':False}
             def effect():
-                guard();self.store.db.execute('INSERT INTO git_repository_observations VALUES (?,?,?,?,?,?,?,?,?,?,?)',(job['id'],scope_id,job['payload']['configuration_revision'],values['repository_label'],values['endpoint'],values['branch'],provenance['commit_id'],provenance['path'],digest(result['proof']),session.principal_id,self.store.clock()))
+                guard();self.store.db.execute('INSERT INTO git_repository_observations VALUES (?,?,?,?,?,?,?,?,?,?,?)',(job['id'],scope_id,job['payload']['configuration_revision'],values['repository_label'],values['endpoint'],values['branch'],provenance['commit_id'],provenance['path'],digest(result['proof'] if result['proof'] is not None else result['snapshot']),session.principal_id,self.store.clock()))
                 return outcome
             return self.queue.complete(session,scope_id,job['id'],job['fencing_token'],result=outcome,effect=effect)
         except PlatformError as e:return self.queue.retry(session,scope_id,job['id'],job['fencing_token'],error_code=e.code,retryable=False)

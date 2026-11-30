@@ -100,10 +100,19 @@ class ToolService:
         self.skill_git=SkillGit(store)
         from .git_repository import GitRepository
         self.git_repository=GitRepository(store)
+        from .git_publication import GitPublication
+        self.git_publication=GitPublication(store)
         self.tools = {
+            'git_publication_request':(self.git_publication.request,'Administrator queues a read-only deterministic candidate for an exact published Skill and own native branch observation. No remote writes or repository creation. Stable publication identity survives credential/grant revisions for the same repository.'),
+            'git_publication_list':(self.git_publication.list,'Page this identity own durable publication requests and safe task/check metadata. No credentials or implicit retries.'),
+            'git_publication_status':(self.git_publication.status,'Read this identity publication receipts. Confirmed means native observed historical branch membership, not latest content or signature trust. Uncertain writes require read-only reconciliation.'),
+            'git_publication_preview':(self.git_publication.preview,'Read the exact candidate old/new content, target/base commits, current non-secret configuration and blockers. Returns a digest for explicit approval; no network or writes.'),
+            'git_publication_approve':(self.git_publication.approve,'Administrator explicitly approves the exact prepared plan with configuration and approval CAS. Requires separately granted repository.write. Queues one native push, records attempt before wire, never retries automatically.'),
+            'git_publication_observe':(self.git_publication.observe,'Administrator explicitly queues a read-only reconciliation of the specific unresolved write attempt using current read configuration for the same repository. May confirm historical membership, not-applied or branch conflict; never pushes.'),
+            'git_publication_prepare_retry':(self.git_publication.prepare_retry,'Administrator explicitly retries a failed preparation using exact task/fencing and current configuration. No write retry, new repository, credential or background automatic publication.'),
             'git_repository_get':(self.git_repository.get,'Read the existing scoped Git plugin settings. Configured is not authenticated or read successfully; never returns credential values.'),
             'git_repository_configure':(self.git_repository.configure,'Administrator configures the packaged Git reader with exact HTTPS endpoint, branch and existing secret reference. Saving never connects, creates credentials or enables publishing/pushing.'),
-            'git_repository_request':(self.git_repository.request,'Administrator explicitly queues a single host-owned read of an exact expected branch commit and Skill JSON path with config CAS. No inline network, import or publication; no automatic retry.'),
+            'git_repository_request':(self.git_repository.request,'Administrator explicitly queues a single host-owned read of an exact expected branch commit and optional Skill JSON path with config CAS. Empty path observes only the branch commit for first publication. No inline network, import or publication; no automatic retry.'),
             'git_repository_retry':(self.git_repository.retry,'Administrator explicitly retries the same own terminal Git read with fencing, unchanged enabled configuration and no observation. Preserves attempts and job identity, no automatic retry or inline network.'),
             'git_repository_list':(self.git_repository.list,'Page the authenticated identity own durable Git read requests, metadata only; no credential values or automatic retry.'),
             'git_repository_status':(self.git_repository.status,'Read your own actual repository-read result and exact proof. Success means native HTTPS branch observation, not signature trust, Skill import or release approval.'),
@@ -342,7 +351,7 @@ class ToolService:
                     properties[key]={'type':'object','description':'Version 1 layout with layout, positions, regions and viewport; strictly validated by the server.'}
                 elif key in {'report','document'} and name=='migration_quarantine_resolve':
                     properties[key] = {'type':'object','description':'Complete evidence-bound migration review document; core validates exact fields and hashes.'}
-                elif key in {'configuration_revision','reviewed_source_revision','expected_fact_revision','source_revision','expected_revision','expected_tags_revision','entity_revision','assertion_revision','expected_assertion_revision','expected_acceptance_revision','expected_review_revision','expected_processing_revision','expected_fencing_token','expected_preset_revision','expected_copy_revision','file_revision','before_revision','expected_model_revision','model_revision','skill_revision','cache_revision','target_revision','entity_revision','expected_attestation_revision'}:
+                elif key in {'expected_approval_revision','configuration_revision','reviewed_source_revision','expected_fact_revision','source_revision','expected_revision','expected_tags_revision','entity_revision','assertion_revision','expected_assertion_revision','expected_acceptance_revision','expected_review_revision','expected_processing_revision','expected_fencing_token','expected_preset_revision','expected_copy_revision','file_revision','before_revision','expected_model_revision','model_revision','skill_revision','cache_revision','target_revision','entity_revision','expected_attestation_revision'}:
                     properties[key] = {'type':['integer','null'] if param.default is None else 'integer', 'minimum':0 if key in ('expected_acceptance_revision','expected_review_revision','expected_attestation_revision','expected_tags_revision') or param.default == 0 else 1}
                 elif key == 'limit':
                     properties[key] = {'type':'integer','minimum':1,'maximum':100}
@@ -353,6 +362,7 @@ class ToolService:
                     properties[key] = {'type':['string','null'] if param.default is None else 'string'}
                 if key == 'target_revision' and name == 'skill_restore_draft': properties[key]['minimum'] = 0
                 if key == 'expected_revision' and name in ('automation_policy_configure','model_configuration_configure','skill_save_draft','skill_restore_draft','skill_git_import','git_repository_configure','plugin_configure','plugin_review_apply','promotion_policy_configure','trilium_connection_configure','graph_tags_set','graph_view_set'): properties[key]['minimum'] = 0
+                if key=='expected_approval_revision': properties[key]['minimum']=0
                 if key in ('skill_revision','expected_processing_revision','expected_model_revision') or key=='expected_revision' and name=='cache_processing_set': properties[key]['minimum'] = 0
                 if key == 'expected_revision' and name=='profile_selection_set': properties[key]['minimum']=0
                 if key == 'load_order': properties[key]={'type':'integer','minimum':0,'maximum':999}

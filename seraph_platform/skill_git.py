@@ -141,5 +141,8 @@ class SkillGit:
             items=[]
             for r in rows[:limit]:
                 observed=self.store.db.execute('SELECT o.* FROM skill_git_link_observations l JOIN git_repository_observations o ON o.job_id=l.observation_job_id WHERE l.link_id=?',(r['id'],)).fetchone()
+                if observed is None:
+                    published=self.store.db.execute('SELECT c.confirmed_at AS observed_at,c.branch FROM skill_git_publication_links l JOIN git_publication_confirmations c ON c.publication_id=l.publication_id WHERE l.link_id=?',(r['id'],)).fetchone()
+                    if published is not None:observed=published
                 items.append({**dict(r),'repository_membership_verified':bool(observed),'signature_verified':False,'observed_at':observed['observed_at'] if observed else None,'observed_branch':observed['branch'] if observed else None,'current_ref_unchecked':True})
             return {'items':items,'next_after':rows[limit-1]['id'] if len(rows)>limit else None}
