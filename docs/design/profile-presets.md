@@ -227,3 +227,35 @@ profile_conflict_preview 返回完整版本摘要；profile_conflict_resolve 仅
 收据 artifacts/plugin-migration/checks/profile-candidate31.json、profile-conflict-sides.json。
 未安装候选、未调用真实模型或 Trilium、未更改线上服务或权限；Agent 会话加载
 确认及正式升级仍未完成，整体原型目标继续保留。
+
+### Hermes 提示词加载生命周期验收
+
+新增可选真实宿主专项 test_profile_prompt_lifecycle.py。先由原生分发队列和
+DocumentSync 将合成 SOUL/USER 交付到临时 profile，再用明确选定的 Hermes
+源码和实际 MemoryStore/load_soul_md 读取。验证新提示词读取分发结果、已加载的
+USER 快照不随文件改变、新 MemoryStore/重新读取才采用新内容。
+
+分别在本机 pacman 管理的 /opt/hermes-agent，以及此前捕获的 soul 0.23.1
+源码运行通过。源码捕获不是线上当前运行状态证明；没有打开真实会话库、调用
+模型、修改真实配置，也不声称完整 AIAgent 或线上会话已重新加载。
+
+可重复验证（明确指定宿主代码与含其依赖的 Python）：
+
+```sh
+SERAPH_HERMES_SOURCE=/opt/hermes-agent \
+SERAPH_HERMES_PYTHON=/opt/hermes-agent/venv/bin/python \
+PYTHONPATH=.:tests python -m unittest test_profile_prompt_lifecycle -q
+```
+
+文件确认后的界面引导在 Hermes 新会话中核对；如需保留会话，则使用该宿主
+版本支持的原生提示词刷新功能。平台不重复注入 SOUL/USER，不自动重启 Agent、
+改写其会话库或发起真实模型调用。Agent 加载状态继续明确为未确认。
+
+候选 0.3.0-32 本地封包完成：871 项 Python（11 项可选环境跳过）、18 项
+Trilium Node、98 项原型/正式组件 Node 通过。真实 Hermes 宿主 8 项另外显式
+运行通过；解包候选的画像/HTTP/知识及宿主专项合计 96 项，零失败/错误/跳过。
+MCP 读写、幂等、身份边界、过期凭据拒绝、完整 L1 导入与持久化重开检查通过。
+候选代码及资源与仓库一致，所有临时夹具、解包目录清理；没有安装或更改线上。
+SHA-256：e93b68d3249963571a4249f5e233d44039ba32607448d05ba9887c49a82add46。
+元数据收据 artifacts/plugin-migration/checks/profile-candidate32.json；浏览器截图
+artifacts/profiles-session-guidance.jpg，均为离线合成资料。
