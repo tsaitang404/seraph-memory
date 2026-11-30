@@ -59,8 +59,9 @@ class ConnectionTests(unittest.TestCase):
             self.fixture.store.db.execute('DROP TABLE trilium_adoption_cancellations');self.fixture.store.db.execute('DROP TABLE trilium_adoption_confirmations');self.fixture.store.db.execute('DROP TABLE trilium_adoption_attempts');self.fixture.store.db.execute('DROP TABLE trilium_adoptions')
             for plugin_table in ('plugin_sync_results', 'plugin_sync_attempts', 'plugin_document_baselines', 'plugin_documents', 'plugin_runtime_state', 'plugin_heads', 'plugin_revisions'):
                 self.fixture.store.db.execute('DROP TABLE '+plugin_table)
-            for delivery_table in ('skill_git_links','profile_binding_heads','profile_binding_revisions','profile_delivery_requests'):
+            for delivery_table in ('skill_git_link_observations','git_repository_observations','git_repository_requests','skill_git_links','profile_binding_heads','profile_binding_revisions','profile_delivery_requests'):
                 self.fixture.store.db.execute('DROP TABLE '+delivery_table)
+            self.fixture.store.db.execute("DELETE FROM platform_meta WHERE key='migration_34_digest'")
             self.fixture.store.db.execute("DELETE FROM platform_meta WHERE key='migration_33_digest'")
             self.fixture.store.db.execute("DELETE FROM platform_meta WHERE key='migration_32_digest'")
             for profile_table in ('profile_selection_revisions','profile_selections','profile_file_revisions','profile_files','profile_preset_revisions','profile_presets'):

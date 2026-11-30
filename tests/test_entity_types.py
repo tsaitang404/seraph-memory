@@ -137,8 +137,9 @@ class EntityTypeTests(unittest.TestCase):
             db.execute('DROP TABLE trilium_adoption_cancellations');db.execute('DROP TABLE trilium_adoption_confirmations');db.execute('DROP TABLE trilium_adoption_attempts');db.execute('DROP TABLE trilium_adoptions')
             for plugin_table in ('plugin_sync_results', 'plugin_sync_attempts', 'plugin_document_baselines', 'plugin_documents', 'plugin_runtime_state', 'plugin_heads', 'plugin_revisions'):
                 db.execute('DROP TABLE '+plugin_table)
-            for delivery_table in ('skill_git_links','profile_binding_heads','profile_binding_revisions','profile_delivery_requests'):
+            for delivery_table in ('skill_git_link_observations','git_repository_observations','git_repository_requests','skill_git_links','profile_binding_heads','profile_binding_revisions','profile_delivery_requests'):
                 db.execute('DROP TABLE '+delivery_table)
+            db.execute("DELETE FROM platform_meta WHERE key='migration_34_digest'")
             db.execute("DELETE FROM platform_meta WHERE key='migration_33_digest'")
             db.execute("DELETE FROM platform_meta WHERE key='migration_32_digest'")
             for profile_table in ('profile_selection_revisions','profile_selections','profile_file_revisions','profile_files','profile_preset_revisions','profile_presets'):

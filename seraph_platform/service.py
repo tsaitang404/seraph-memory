@@ -98,7 +98,15 @@ class ToolService:
         self.profile_bindings=ProfileBindings(store)
         from .skill_git import SkillGit
         self.skill_git=SkillGit(store)
+        from .git_repository import GitRepository
+        self.git_repository=GitRepository(store)
         self.tools = {
+            'git_repository_get':(self.git_repository.get,'Read the existing scoped Git plugin settings. Configured is not authenticated or read successfully; never returns credential values.'),
+            'git_repository_configure':(self.git_repository.configure,'Administrator configures the packaged Git reader with exact HTTPS endpoint, branch and existing secret reference. Saving never connects, creates credentials or enables publishing/pushing.'),
+            'git_repository_request':(self.git_repository.request,'Administrator explicitly queues a single host-owned read of an exact expected branch commit and Skill JSON path with config CAS. No inline network, import or publication; no automatic retry.'),
+            'git_repository_retry':(self.git_repository.retry,'Administrator explicitly retries the same own terminal Git read with fencing, unchanged enabled configuration and no observation. Preserves attempts and job identity, no automatic retry or inline network.'),
+            'git_repository_list':(self.git_repository.list,'Page the authenticated identity own durable Git read requests, metadata only; no credential values or automatic retry.'),
+            'git_repository_status':(self.git_repository.status,'Read your own actual repository-read result and exact proof. Success means native HTTPS branch observation, not signature trust, Skill import or release approval.'),
             'skill_git_export':(self.skill_git.export,'Export an exact published processing Skill as canonical JSON. Read-only; no Git commit, repository write, memory or private profile export.'),
             'skill_git_preview':(self.skill_git.preview,'Verify supplied bounded Git commit/tree/blob inclusion proof and preview a draft import. Object integrity is not repository membership, signature trust or approval. No Git or network execution.'),
             'skill_git_import':(self.skill_git.import_draft,'Import a reviewed exact Git object plan as a CAS-protected draft with immutable provenance. Deduplicates the same labelled commit/path, never publishes, executes repository code or changes pinned tasks.'),
@@ -303,6 +311,8 @@ class ToolService:
                     properties[key] = {'type':'object','properties':{'enabled':{'type':'boolean'},'min_confidence':{'type':'number','minimum':0,'maximum':1},'min_independent_sources':{'type':'integer','minimum':1,'maximum':10},'require_structured':{'type':'boolean'}},'required':['enabled','min_confidence','min_independent_sources','require_structured'],'additionalProperties':False}
                 elif key == 'values' and name == 'model_configuration_configure':
                     properties[key] = configuration_schema()
+                elif key=='values' and name=='git_repository_configure':
+                    properties[key]={'type':'object','description':'Exact non-secret repository_label, endpoint, branch, auth, username and credential_ref settings.'}
                 elif key == 'values':
                     properties[key] = {'type':'object','properties':{'auto_verify':{'type':'boolean'},'verify_below':{'type':'number','minimum':0,'maximum':1}},'required':['auto_verify','verify_below'],'additionalProperties':False}
                 elif key == 'expected_revisions' and name in ('legacy_fact_feedback','legacy_fact_remove','legacy_fact_update'):
@@ -335,7 +345,7 @@ class ToolService:
                 else:
                     properties[key] = {'type':['string','null'] if param.default is None else 'string'}
                 if key == 'target_revision' and name == 'skill_restore_draft': properties[key]['minimum'] = 0
-                if key == 'expected_revision' and name in ('automation_policy_configure','model_configuration_configure','skill_save_draft','skill_restore_draft','skill_git_import','promotion_policy_configure','trilium_connection_configure','graph_tags_set','graph_view_set'): properties[key]['minimum'] = 0
+                if key == 'expected_revision' and name in ('automation_policy_configure','model_configuration_configure','skill_save_draft','skill_restore_draft','skill_git_import','git_repository_configure','promotion_policy_configure','trilium_connection_configure','graph_tags_set','graph_view_set'): properties[key]['minimum'] = 0
                 if key in ('skill_revision','expected_processing_revision','expected_model_revision') or key=='expected_revision' and name=='cache_processing_set': properties[key]['minimum'] = 0
                 if key == 'expected_revision' and name=='profile_selection_set': properties[key]['minimum']=0
                 if key == 'load_order': properties[key]={'type':'integer','minimum':0,'maximum':999}

@@ -72,7 +72,7 @@ class WebsiteTests(unittest.TestCase):
         status,body,_=self.request('/api/call',payload,token=token,csrf=csrf);self.assertEqual(status,400);self.assertEqual(json.loads(body)['error'],'NOT_FOUND')
     def test_real_tool_read_write_and_live_revocation(self):
         token,csrf=self.login();payload={'name':'plugin_list','arguments':{'scope_id':self.scope}}
-        status,body,_=self.request('/api/call',payload,token=token,csrf=csrf);self.assertEqual(status,200);self.assertEqual(len(json.loads(body)['result']['items']),2)
+        status,body,_=self.request('/api/call',payload,token=token,csrf=csrf);self.assertEqual(status,200);self.assertEqual({item['manifest']['id'] for item in json.loads(body)['result']['items']},{'git','hermes','trilium'});self.assertFalse(next(item for item in json.loads(body)['result']['items'] if item['manifest']['id']=='git')['enabled'])
         self.accounts.reset_password('admin','another-fictional-password')
         self.assertEqual(self.request('/api/call',payload,token=token,csrf=csrf)[0],401)
     def test_password_change_revokes_sessions_and_requires_old_password(self):

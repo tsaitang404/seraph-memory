@@ -8,8 +8,9 @@ from .client import ClientError
 
 
 class NativePluginWorker:
-    def __init__(self,store,*,resolver,files_factory=None):
+    def __init__(self,store,*,resolver,files_factory=None,git_resolver=None,git_fetcher_factory=None):
         self.store=store;self.plugins=PluginRegistry(store);self.resolver=resolver
+        self.git_resolver=git_resolver or (lambda ref:None);self.git_fetcher_factory=git_fetcher_factory
         self.files_factory=files_factory or self._hermes_files
     def _hermes_files(self,home):
         try:from tools.memory_tool_store import MemoryStore
@@ -147,10 +148,23 @@ class NativePluginWorker:
                 self._retry_priority(scope,'graph',key,e.code);out.append({'mapping_id':key,'error_code':e.code})
         self._save(scope,'graph_inflight',[])
         return {'checked':out,'delivery':None if delivered is None else delivered['state']}
+    def git(self,session,scope,limit=5):
+        self.store._admin(session);self.store._authorize(session,scope,'work')
+        if not self.store.db.execute("SELECT 1 FROM jobs WHERE scope_id=? AND kind='git.repository.read/1' AND state IN ('queued','retry_wait')",(scope,)).fetchone():return {'state':'idle'}
+        from .git_repository import GitRepository
+        from .git_transport import GitFetcher
+        from pathlib import Path
+        parent=Path(self.store.path).parent/'git-work'
+        if parent.is_symlink():raise PlatformError('GIT_HOST_DIRECTORY','Git scratch must not be a symlink.')
+        parent.mkdir(mode=0o700,exist_ok=True)
+        fetcher=self.git_fetcher_factory(parent) if self.git_fetcher_factory else GitFetcher(scratch=parent,resolver=self.git_resolver)
+        result=GitRepository(self.store).process_one(session,scope,fetcher=fetcher)
+        return {'state':result['state'],'job_id':result.get('id'),'error_code':result.get('error_code')}
+
     def step(self,session,scope,*,limit=5):
         with self.store.transaction():self.store._admin(session);self.store._authorize(session,scope,'work')
         results={}
-        for kind in ('documents','graphs'):
+        for kind in ('documents','graphs','git'):
             try:results[kind]=getattr(self,kind)(session,scope,limit=limit)
             except (PlatformError,ClientError) as e:results[kind]={'error_code':e.code}
         self._save(scope,'last_step',results);return results
@@ -163,11 +177,11 @@ def main(argv=None):
     from .worker import load_secret_map
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--database',type=Path,required=True);parser.add_argument('--principal',required=True);parser.add_argument('--scope',required=True)
-    parser.add_argument('--trilium-secrets',type=Path,required=True);parser.add_argument('--once',action='store_true')
+    parser.add_argument('--git-secrets',type=Path,help='Explicit existing Git secret-reference file; no fallback to Trilium credentials');parser.add_argument('--trilium-secrets',type=Path,required=True);parser.add_argument('--once',action='store_true')
     args=parser.parse_args(argv);store=None;stop=threading.Event()
     try:
         if not args.database.is_file() or args.database.is_symlink():raise ValueError()
-        secrets=load_secret_map(args.trilium_secrets);store=PlatformStore(args.database);worker=NativePluginWorker(store,resolver=lambda ref:secrets.get(ref))
+        secrets=load_secret_map(args.trilium_secrets);store=PlatformStore(args.database);worker=NativePluginWorker(store,resolver=lambda ref:secrets.get(ref),git_resolver=(lambda ref:load_secret_map(args.git_secrets).get(ref)) if args.git_secrets else None)
         for sig in (signal.SIGINT,signal.SIGTERM):signal.signal(sig,lambda *_:stop.set())
         while not stop.is_set():
             result=worker.step(Session(args.principal),args.scope)

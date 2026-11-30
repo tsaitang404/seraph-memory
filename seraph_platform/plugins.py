@@ -4,6 +4,8 @@ from .core import fail,text,revision,digest,encode
 from .privacy import credential_like
 
 MANIFESTS={
+ 'git':{'id':'git','name':'Git Skill 仓库','version':'1.0.0','api_version':1,
+        'capabilities':['repository.read'],'contributions':['settings.git','skills.git']},
  'hermes':{'id':'hermes','name':'Hermes 配置接入','version':'1.0.0','api_version':1,
            'capabilities':['files.read','files.write'],'contributions':['settings.hermes','documents.hermes']},
  'trilium':{'id':'trilium','name':'Trilium 同步','version':'1.0.0','api_version':1,
@@ -37,6 +39,9 @@ class PluginRegistry:
             from pathlib import Path
             if set(config)!={'profile_id','home'} or not isinstance(config['home'],str) or not Path(config['home']).is_absolute():fail('PLUGIN_CONFIGURATION','Use an explicit Hermes home and profile identity.')
             text(config['profile_id'],'profile_id',100)
+        elif plugin_id=='git':
+            from .git_transport import configuration
+            config=configuration(config)
         else:
             from .trilium_connector import TriliumConnector
             if set(config)!={'instance_id','endpoint','credential_ref'}:fail('PLUGIN_CONFIGURATION','Reuse an explicit Trilium connection and credential reference.')

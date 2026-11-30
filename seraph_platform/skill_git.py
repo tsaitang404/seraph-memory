@@ -97,6 +97,8 @@ class SkillGit:
             head=self.skills._head(scope_id,key)
             current=self.skills.get(session,scope_id,key,published=False) if head or key in BUILTINS else None
             link=self.store.db.execute('SELECT * FROM skill_git_links WHERE scope_id=? AND repository_label=? AND commit_id=? AND path=? AND direction=?',(scope_id,label,provenance['commit_id'],provenance['path'],'import')).fetchone()
+            observed=self.store.db.execute("""SELECT o.* FROM git_repository_observations o JOIN plugin_heads h ON h.scope_id=o.scope_id AND h.plugin_id='git' AND h.revision=o.configuration_revision WHERE o.scope_id=? AND o.repository_label=? AND o.proof_digest=? ORDER BY o.observed_at DESC,o.job_id LIMIT 1""",(scope_id,label,provenance['proof_digest'])).fetchone()
+            if observed:provenance={**provenance,'repository_membership_verified':True,'observed_at':observed['observed_at'],'observed_branch':observed['branch'],'configuration_revision':observed['configuration_revision'],'observation_job_id':observed['job_id'],'current_ref_unchecked':True}
             result={'repository_label':label,'skill_id':key,'expected_revision':head['revision'] if head else 0,'document':document,'provenance':provenance,'current_instructions':current['manifest']['instructions'] if current else None,'already_imported':bool(link),'imported_revision':link['skill_revision'] if link else None,'publication_unchanged':True}
             return {**result,'plan_digest':digest(result)}
     def import_draft(self,session,scope_id,*,repository_label,proof,plan_digest,expected_revision,reason,operation_id):
@@ -107,7 +109,7 @@ class SkillGit:
             if plan['already_imported']:return {'skill_id':plan['skill_id'],'revision':plan['imported_revision'],'already_imported':True,'published':False}
             m=plan['document']['manifest'];r=self.skills.save_draft(session,scope_id,plan['skill_id'],purpose=m['purpose'],instructions=m['instructions'],expected_revision=expected_revision,reason=reason,operation_id='skill-git-draft:'+digest(operation_id))
             link=self._link(session,scope_id,plan,r['revision'],'import',reason,operation_id)
-            return {'skill_id':r['skill_id'],'revision':r['revision'],'state':'draft','link_id':link,'already_imported':False,'published':False,'repository_membership_verified':False}
+            return {'skill_id':r['skill_id'],'revision':r['revision'],'state':'draft','link_id':link,'already_imported':False,'published':False,'repository_membership_verified':plan['provenance']['repository_membership_verified']}
         payload=dict(repository_label=repository_label,proof_digest=digest(proof),plan_digest=plan_digest,expected_revision=expected_revision,reason=reason)
         return self.store._command(session,scope_id,'write',operation_id,'skill.git_import',payload,action)
     def bind_release(self,session,scope_id,*,repository_label,proof,skill_revision,expected_revision,reason,operation_id):
@@ -123,16 +125,21 @@ class SkillGit:
                 if old['skill_revision']!=skill_revision:fail('SKILL_GIT_RELEASE','Existing commit binding addresses another release.')
                 key=old['id']
             else:key=self._link(session,scope_id,plan,skill_revision,'release',reason,operation_id)
-            return {'link_id':key,'skill_id':plan['skill_id'],'skill_revision':skill_revision,'repository_membership_verified':False,'signature_verified':False,'repository_written':False}
+            return {'link_id':key,'skill_id':plan['skill_id'],'skill_revision':skill_revision,'repository_membership_verified':p['repository_membership_verified'],'signature_verified':False,'repository_written':False}
         return self.store._command(session,scope_id,'write',operation_id,'skill.git_bind_release',dict(repository_label=repository_label,proof_digest=digest(proof),skill_revision=skill_revision,expected_revision=expected_revision,reason=reason),action)
 
     def _link(self,session,scope,plan,version,direction,reason,operation):
         p=plan['provenance'];key=identifier()
         self.store.db.execute('INSERT INTO skill_git_links VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(key,scope,plan['skill_id'],version,plan['repository_label'],p['algorithm'],p['commit_id'],p['path'],p['blob_id'],p['proof_digest'],direction,session.principal_id,reason,self.store.clock()))
+        if p.get('observation_job_id'):self.store.db.execute('INSERT INTO skill_git_link_observations VALUES (?,?)',(key,p['observation_job_id']))
         self.store._event(scope,'skill_git',key,1,'skill.git_'+direction,operation);return key
     def links(self,session,scope_id,*,skill_id,after='',limit=25):
         if type(limit) is not int or not 1<=limit<=100:fail('INPUT_INVALID','Use bounded provenance pages.')
         with self.store.transaction():
             self.skills.get(session,scope_id,skill_id,published=False)
             rows=self.store.db.execute('SELECT * FROM skill_git_links WHERE scope_id=? AND skill_id=? AND id>? ORDER BY id LIMIT ?',(scope_id,skill_id,after,limit+1)).fetchall()
-            return {'items':[{**dict(r),'repository_membership_verified':False,'signature_verified':False} for r in rows[:limit]],'next_after':rows[limit-1]['id'] if len(rows)>limit else None}
+            items=[]
+            for r in rows[:limit]:
+                observed=self.store.db.execute('SELECT o.* FROM skill_git_link_observations l JOIN git_repository_observations o ON o.job_id=l.observation_job_id WHERE l.link_id=?',(r['id'],)).fetchone()
+                items.append({**dict(r),'repository_membership_verified':bool(observed),'signature_verified':False,'observed_at':observed['observed_at'] if observed else None,'observed_branch':observed['branch'] if observed else None,'current_ref_unchecked':True})
+            return {'items':items,'next_after':rows[limit-1]['id'] if len(rows)>limit else None}
