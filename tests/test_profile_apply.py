@@ -167,3 +167,44 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(workbench.enqueue(self.admin,self.scope,**args,action='extract',operation_id='blocked-extract')['reason'],'PROFILE_CONFIGURATION')
         with self.assertRaises(PlatformError) as exc:workbench.manual_summary(self.admin,self.scope,**args,content='Short',reason='Not a cache',operation_id='blocked-summary')
         self.assertEqual(exc.exception.code,'PROFILE_CONFIGURATION')
+
+    def _conflict(self):
+        self.test_conflicting_profile_and_document_updates_do_not_overwrite_either()
+        from seraph_platform.profile_bindings import ProfileBindings
+        bridge=ProfileBindings(self.store);key=self.documents['SOUL.md']
+        return bridge,bridge.conflict_preview(self.admin,self.scope,document_id=key)
+    def test_atomic_conflict_choice_uses_existing_ids_and_revalidates_real_endpoints(self):
+        bridge,plan=self._conflict();before=self.notes.writes
+        args=dict(document_id=plan['document_id'],conflict_digest=plan['conflict_digest'],choice='profile',reason='Explicit reviewed selection',operation_id='resolve-profile')
+        result=bridge.conflict_resolve(self.admin,self.scope,**args)
+        self.assertEqual(bridge.conflict_resolve(self.admin,self.scope,**args),result)
+        self.assertEqual(self.notes.writes,before);self.assertFalse(result['agent_load_confirmed'])
+        self.assertEqual(bridge.reconcile(self.admin,self.scope,plan['document_id'])['state'],'pending')
+        self.sync.enqueue(self.admin,self.scope,document_id=plan['document_id'])
+        self.assertEqual(self.sync.process_one(self.admin,self.scope)['state'],'succeeded')
+        self.assertEqual((self.home/'SOUL.md').read_text(),'Platform variant edit')
+        self.assertEqual(self.profiles.file_get(self.admin,self.scope,file_id=plan['file_id'],file_revision=1)['content'],'Desired SOUL.md')
+    def test_stale_conflict_digest_preserves_all_sides(self):
+        bridge,plan=self._conflict()
+        self.profiles.file_edit(self.admin,self.scope,file_id=plan['file_id'],content='Later edit',enabled=True,load_order=10,expected_revision=plan['file_revision'],reason='New revision',operation_id='later')
+        with self.assertRaises(PlatformError) as caught:bridge.conflict_resolve(self.admin,self.scope,document_id=plan['document_id'],conflict_digest=plan['conflict_digest'],choice='document',reason='Stale choice',operation_id='stale')
+        self.assertEqual(caught.exception.code,'REVISION_CONFLICT')
+        self.assertEqual(self.profiles.file_get(self.admin,self.scope,file_id=plan['file_id'])['content'],'Later edit')
+    def test_conflict_transaction_failure_rolls_back_profile_and_document(self):
+        bridge,plan=self._conflict()
+        self.store.db.execute("CREATE TRIGGER reject_resolution BEFORE INSERT ON profile_binding_revisions BEGIN SELECT RAISE(ABORT,'synthetic'); END")
+        with self.assertRaises(sqlite3.IntegrityError):bridge.conflict_resolve(self.admin,self.scope,document_id=plan['document_id'],conflict_digest=plan['conflict_digest'],choice='remote',reason='Rollback check',operation_id='rollback')
+        self.assertEqual(bridge.conflict_preview(self.admin,self.scope,document_id=plan['document_id']),plan)
+    def test_conflict_private_override_and_other_identity_cannot_read_or_resolve(self):
+        bridge,plan=self._conflict()
+        with self.assertRaises(PlatformError):bridge.conflict_preview(self.agent,self.scope,document_id=plan['document_id'])
+        self.profiles.file_create(self.admin,self.scope,preset_id=self.preset,path='SOUL.md',category='identity',visibility='private',content='Private override',enabled=True,load_order=10,operation_id='private-conflict')
+        with self.assertRaises(PlatformError):bridge.conflict_resolve(self.admin,self.scope,document_id=plan['document_id'],conflict_digest=plan['conflict_digest'],choice='profile',reason='Blocked private context',operation_id='private-resolve')
+        self.assertEqual(ConfigDocuments(self.store).get(self.admin,self.scope,document_id=plan['document_id'])['baseline']['state'],'conflict')
+    def test_endpoint_change_after_resolution_is_preserved_as_new_conflict(self):
+        bridge,plan=self._conflict()
+        bridge.conflict_resolve(self.admin,self.scope,document_id=plan['document_id'],conflict_digest=plan['conflict_digest'],choice='profile',reason='Choose profile',operation_id='resolve-before-new-edit')
+        self.notes.pages['FixtureSoul']=[note_encode('Later external change'),19]
+        self.assertEqual(self.sync.enqueue(self.admin,self.scope,document_id=plan['document_id'])['state'],'conflict')
+        self.assertEqual(note_decode(self.notes.pages['FixtureSoul'][0]),'Later external change')
+        self.assertEqual(bridge.conflict_preview(self.admin,self.scope,document_id=plan['document_id'])['sides']['remote'],'Later external change')

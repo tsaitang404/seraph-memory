@@ -1,7 +1,7 @@
 """Native plugin bridge between shared profile variants and existing documents."""
-from .core import fail,digest
+from .core import fail,digest,text
 from .profiles import Profiles
-from .config_sync import ConfigDocuments
+from .config_sync import ConfigDocuments,note_decode,document_text
 
 class ProfileBindings:
     def __init__(self,store):self.store=store
@@ -26,6 +26,49 @@ class ProfileBindings:
         ver=binding['revision']+1
         self.store.db.execute('INSERT INTO profile_binding_revisions VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',(scope,doc['id'],ver,binding['delivery_job_id'],f['id'],f['revision'],doc['source_id'],doc['source']['revision'],doc['revision'],session.principal_id,reason,self.store.clock()))
         self.store.db.execute('UPDATE profile_binding_heads SET revision=? WHERE scope_id=? AND document_id=?',(ver,scope,doc['id']))
+    def conflict_preview(self,session,scope_id,*,document_id):
+        with self.store.transaction():
+            self.store._authorize(session,scope_id,'read')
+            binding=self._read(scope_id,document_id)
+            if not binding:fail('NOT_FOUND','No applied profile binding exists.')
+            f=self._file(session,scope_id,binding)
+            doc=ConfigDocuments(self.store).get(session,scope_id,document_id=document_id)
+            base=doc['baseline']
+            if base['state']!='conflict':fail('DOCUMENT_NOT_CONFLICTED','Read an explicit preserved conflict first.')
+            pending=self.store.db.execute('SELECT 1 FROM plugin_sync_attempts a LEFT JOIN plugin_sync_results r ON r.attempt_id=a.id WHERE a.document_id=? AND r.attempt_id IS NULL',(document_id,)).fetchone()
+            result={'document_id':document_id,'file_id':f['id'],'path':f['path'],
+                'binding_revision':binding['revision'],'file_revision':f['revision'],
+                'document_revision':doc['revision'],'source_revision':doc['source']['revision'],
+                'sides':{'profile':f['content'],'document':doc['source']['content'],
+                    'local':base['local_content'],'remote':note_decode(base['remote_content'])},
+                'endpoint_observations_are_historical':True,'requires_endpoint_revalidation':True,
+                'blocked':bool(pending),'agent_load_confirmed':False}
+            return {**result,'conflict_digest':digest(result)}
+
+    def conflict_resolve(self,session,scope_id,*,document_id,conflict_digest,choice,reason,operation_id):
+        if choice not in ('profile','document','local','remote'):fail('INPUT_INVALID','Choose a preserved side explicitly.')
+        reason=text(reason,'reason',1500);document_text(reason)
+        payload=dict(document_id=document_id,conflict_digest=conflict_digest,choice=choice,reason=reason)
+        def action():
+            self.store._admin(session)
+            plan=self.conflict_preview(session,scope_id,document_id=document_id)
+            if plan['conflict_digest']!=conflict_digest:fail('REVISION_CONFLICT','Conflict inputs changed; read them again.')
+            if plan['blocked']:fail('PLUGIN_DELIVERY_ACTIVE','Reconcile the previous delivery before resolving.')
+            chosen=plan['sides'][choice];document_text(chosen)
+            profiles=Profiles(self.store);f=profiles.file_get(session,scope_id,file_id=plan['file_id'])
+            if f['content']!=chosen:
+                profiles.file_edit(session,scope_id,file_id=f['id'],content=chosen,enabled=f['enabled'],load_order=f['load_order'],expected_revision=f['revision'],reason=reason,operation_id='profile-conflict-file:'+digest(operation_id))
+                f=profiles.file_get(session,scope_id,file_id=f['id'])
+            docs=ConfigDocuments(self.store);doc=docs.get(session,scope_id,document_id=document_id);base=doc['baseline']
+            if doc['source']['content']!=chosen:
+                docs._write(session,doc,chosen,doc['source']['revision'],reason,'profile-conflict-source:'+digest(operation_id))
+            docs._baseline(session,doc,chosen,base['local_content'],base['remote_content'],base['remote_blob_id'],'adopt_local','profile-conflict-baseline:'+digest(operation_id))
+            doc=docs.get(session,scope_id,document_id=document_id)
+            self._append(session,scope_id,self._read(scope_id,document_id),doc,f,reason)
+            return {'document_id':document_id,'file_id':f['id'],'file_revision':f['revision'],
+                'state':'platform_staged','choice':choice,'requires_endpoint_revalidation':True,'agent_load_confirmed':False}
+        return self.store._command(session,scope_id,'write',operation_id,'profile.conflict_resolve',payload,action)
+
     def reconcile(self,session,scope,document_id):
         with self.store.transaction():
             self.store._admin(session);self.store._authorize(session,scope,'write')

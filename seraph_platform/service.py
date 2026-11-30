@@ -94,7 +94,11 @@ class ToolService:
         self.profiles=Profiles(store)
         from .profile_delivery import ProfileDelivery
         self.profile_delivery=ProfileDelivery(store)
+        from .profile_bindings import ProfileBindings
+        self.profile_bindings=ProfileBindings(store)
         self.tools = {
+            'profile_conflict_preview':(self.profile_bindings.conflict_preview,'Read preserved shared-profile, platform document and historical endpoint conflict sides for the current host identity. No fresh endpoint calls or writes. Exact digest is required to resolve.'),
+            'profile_conflict_resolve':(self.profile_bindings.conflict_resolve,'Administrator explicitly selects profile, document, local or remote preserved side. Atomically revises the same profile and document with immutable histories and exact conflict digest. Blocks unresolved deliveries; original native sync must revalidate endpoints. Does not claim Agent loading.'),
             'profile_delivery_list':(self.profile_delivery.list,'Page the authenticated principal own delivery requests without creating jobs or exposing private context.'),
             'profile_delivery_stage':(self.profile_delivery.stage,'Administrator-only queueing of an exact reviewed shared-profile plan for the current host identity. Pins profile/document/source/cache versions; never creates destinations or changes host files in the request. Worker re-observes endpoints before staging and existing sync confirms files separately.'),
             'profile_delivery_retry':(self.profile_delivery.retry,'Explicit administrator retry of the same terminal host-owned request, with fencing and unchanged reviewed inputs. Preserves total attempts, rejects recorded effects and changed plans; no replacement task, endpoint or credential creation.'),
