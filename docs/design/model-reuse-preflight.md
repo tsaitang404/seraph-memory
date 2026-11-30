@@ -167,3 +167,36 @@ API 进程号不变，旧 API 认证检查 200，原生生产目录仍未创建�
 identity-model-authorization.json、authorized-model-acceptance.json、
 embedding-429-readonly-diagnosis.json、embedding-model-mapping-metadata.json、
 existing-token-quota-metadata.json、model-gate-postflight.json。
+
+## Codex 是否提供 Embedding：已核实当前接入不支持
+
+再次只读确认 soul 安装为 new-api-bin 1.0.0.rc.31-1，并核对同版本官方项目源码：
+[Codex adaptor.go](https://github.com/QuantumNous/new-api/blob/v1.0.0-rc.31/relay/channel/codex/adaptor.go#L51)
+的 ConvertEmbeddingRequest 直接返回不支持 /v1/embeddings 的错误。
+这直接证明当前 New API 的 Codex 通道不支持该接口，不把它泛化为所有未来
+Codex 产品或所有第三方实现永远没有向量能力。
+[通道定义](https://github.com/QuantumNous/new-api/blob/v1.0.0-rc.31/constant/channel.go)
+确认 OpenAI=1、Codex=57；缺省 base URL 分别为 api.openai.com 与 chatgpt.com。
+
+本轮实际路由：gpt-6-luna 在 channel 7/type 57 和 channel 8/type 1 均有启用声明；
+text-embedding-3-small 只在 channel 8/type 1 有启用声明。因此存在 Codex 语言
+通道不能证明 Embedding 走 Codex，本次 Embedding 429 也不能当成 Codex 额度耗尽。
+没有为证明这一点再发送任何模型请求。/models 出现名字仅证明目录/路由声明，
+不能证明当前上游余额、权限或端点可用。
+
+[OpenAI 官方 Embedding 接口](https://developers.openai.com/api/reference/resources/embeddings/methods/create)
+提供独立的 POST https://api.openai.com/v1/embeddings，使用 Platform API key。
+[官方认证说明](https://learn.chatgpt.com/docs/auth) 区分 ChatGPT/Codex 订阅认证与
+API key，并说明通用 OpenAI API 请求继续用 Platform API key。
+[计费说明](https://help.openai.com/en/articles/9039756-managing-billing-for-chatgpt-and-the-api-platform)
+确认 ChatGPT 与 API 平台分开计费、API credits 关联 API organization；部分计划可能
+有可关联的 API credits 优惠，不能绝对宣称“有订阅就一定没有任何 API credits”。
+这些说明不构成 Codex OAuth 自动拥有 Embedding API 权限或余额的证据。
+
+Seraph 已允许 language/embedding 分别配置端点及凭据引用，无需因为这一发现
+再换核心架构。当前需恢复可用的独立 Embedding 路线，或选择另一个明确可用的
+Embedding 服务/本地模型；不会把向量生成交给语言模型伪造，也不自动新建供应商。
+先前应更早核查 Codex 适配器能力，而非仅凭目录中有 Embedding 名字推进可用性假设。
+
+源码及路由私有证据保存在 artifacts/target-validation/formal-migration/
+codex-embedding-research。此次只读研究没有读取通道密钥、追加模型调用或改变服务。
