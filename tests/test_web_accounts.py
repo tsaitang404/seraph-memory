@@ -8,7 +8,8 @@ from seraph_platform.web_auth import WebAccounts,LoginError
 
 class AccountsTests(unittest.TestCase):
     def setUp(self):
-        self.tmp=tempfile.TemporaryDirectory();self.path=Path(self.tmp.name)/'accounts.db';self.now=1000
+        scratch=Path(__file__).resolve().parents[1]/'artifacts/web-tests';scratch.mkdir(parents=True,exist_ok=True)
+        self.tmp=tempfile.TemporaryDirectory(dir=scratch);self.path=Path(self.tmp.name)/'accounts.db';self.now=1000
         self.a=WebAccounts(self.path,clock=lambda:self.now)
         self.password='fictional-test-passphrase-please-ignore'
         self.a.create('Admin',self.password,principal_id='existing-owner',scope_ids=['allowed-scope'])

@@ -15,7 +15,8 @@ from seraph_platform.web_server import website,COOKIE
 
 class WebsiteTests(unittest.TestCase):
     def setUp(self):
-        self.tmp=tempfile.TemporaryDirectory();self.root=Path(self.tmp.name)
+        scratch=Path(__file__).resolve().parents[1]/'artifacts/web-tests';scratch.mkdir(parents=True,exist_ok=True)
+        self.tmp=tempfile.TemporaryDirectory(dir=scratch);self.root=Path(self.tmp.name)
         self.store=PlatformStore(self.root/'knowledge.db');self.owner=Session(self.store.bootstrap('Test','Owner')['principal_id'])
         self.scope=self.store.create_scope(self.owner,'Allowed');self.other=self.store.create_scope(self.owner,'Other')
         self.accounts=WebAccounts(self.root/'accounts.db');self.password=secrets.token_urlsafe(24)
