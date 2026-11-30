@@ -125,3 +125,10 @@ Embedding 模型均没有 model_mapping 覆盖。对应已安装版本的官方�
 
 Trilium 路由测试已按目标 Express 5 wildcard 无前导斜杠行为修正并再次
 通过真实已安装 Core 的合成数据库/本地 HTTP 集成测试；未访问线上笔记。
+
+
+0.3.0-11 已在用户单独授权后通过 pacman 安装并完成一次合成 MCP 验收，
+旧 API/Hermes 未切换或重启。新增外部验收以解包后的实际模型/worker 模块
+与隔离 CLI 子进程通过 Codex SSE 提取、L2 入库和合成 Embedding；第二
+来源的相同事实复用已有 assertion/向量。真实上游仅有此前获准的两次
+合成请求，未追加；Embedding 的 429 仍未解除，平台自动生产任务未启用。

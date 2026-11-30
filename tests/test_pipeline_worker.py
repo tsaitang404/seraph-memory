@@ -21,6 +21,19 @@ class WorkerTests(ExtractionTests):
         self.transport=PipelineTransport();self.worker=PipelineWorker(self.store,transport=self.transport)
         self.l1=self.store.record_source(self.admin,self.scope,system=L1_SYSTEM,external_id='working-memory',content='Service uses Host.',operation_id='working-memory')
 
+    def worker_command(self):
+        import os,sys
+        site=os.environ.get('SERAPH_PLATFORM_TEST_SITE')
+        if not site:return [sys.executable,'-m','seraph_platform.worker']
+        code="""import sys,runpy
+from pathlib import Path
+site=Path(sys.argv.pop(1)).resolve();sys.path.insert(0,str(site))
+import seraph_platform
+assert Path(seraph_platform.__file__).resolve().is_relative_to(site)
+runpy.run_module('seraph_platform.worker',run_name='__main__')
+"""
+        return [sys.executable,'-I','-B','-c',code,site]
+
     def drain(self,cycles=8):
         outcomes=[]
         for _ in range(cycles): outcomes.append(self.worker.step(self.agent,self.scope,limit=100))
@@ -129,7 +142,7 @@ class WorkerTests(ExtractionTests):
     def test_foreground_cli_is_disabled_by_default_and_prints_only_safe_status(self):
         import subprocess,sys
         from pathlib import Path
-        result=subprocess.run([sys.executable,'-m','seraph_platform.worker','--database',str(self.store.path),
+        result=subprocess.run(self.worker_command()+['--database',str(self.store.path),
             '--principal',self.agent.principal_id,'--scope',self.scope,'--once'],capture_output=True,text=True,cwd=Path(__file__).resolve().parents[1])
         self.assertEqual(result.returncode,2)
         self.assertEqual(json.loads(result.stdout),{'state':'blocked','reason':'MODEL_DISABLED'})
@@ -149,6 +162,12 @@ class WorkerTests(ExtractionTests):
         with self.assertRaises(ValueError): load_secret_map(path)
 
     def test_foreground_cli_once_uses_local_http_provider_for_complete_pipeline(self):
+        self.run_http_pipeline('chat-completions')
+
+    def test_codex_stream_enters_pipeline_and_reuses_fact_identity(self):
+        self.run_http_pipeline('codex-responses')
+
+    def run_http_pipeline(self,protocol):
         from http.server import HTTPServer,BaseHTTPRequestHandler
         import threading,subprocess,sys
         from pathlib import Path
@@ -160,11 +179,17 @@ class WorkerTests(ExtractionTests):
                 requests.append(self.path)
                 if provider['status']!=200:
                     self.send_response(provider['status']);self.send_header('Content-Type','application/json');self.end_headers();self.wfile.write(b'{}');return
-                if self.path.endswith('/chat/completions'):
-                    source=json.loads(data['messages'][1]['content'])['source']
+                if self.path.endswith(('/chat/completions','/responses')):
+                    content=data['input'][0]['content'][0]['text'] if protocol=='codex-responses' else data['messages'][1]['content']
+                    source=json.loads(content)['source']
                     quote=source.splitlines()[0]
                     output={'schema':'seraph.extraction/1','facts':[{'body':{'text':quote},'evidence':{'start':0,'end':len(quote),'quote':quote}}]}
                     response={'choices':[{'finish_reason':'stop','message':{'content':json.dumps(output)}}]}
+                    if protocol=='codex-responses':
+                        self.send_response(200);self.send_header('Content-Type','text/event-stream');self.end_headers()
+                        response={'type':'response.completed','response':{'id':'synthetic-response','status':'completed',
+                            'output':[{'type':'message','status':'completed','content':[{'type':'output_text','text':json.dumps(output)}]}]}}
+                        self.wfile.write(('data: '+json.dumps(response)+'\n\n').encode());return
                 else:
                     response={'model':'fixture-model','data':[{'index':i,'embedding':[1.,1.]} for i in range(len(data['input']))]}
                 self.send_response(200);self.send_header('Content-Type','application/json');self.end_headers()
@@ -174,18 +199,30 @@ class WorkerTests(ExtractionTests):
         def close(): server.shutdown();thread.join(timeout=5);server.server_close()
         self.addCleanup(close)
         values=configuration(f'http://127.0.0.1:{server.server_port}/v1')
+        values['language']['protocol']=protocol
         ModelConfiguration(self.store).configure(self.admin,self.scope,values=values,expected_revision=1,reason='Local HTTP fixture',operation_id='http-fixture')
-        result=subprocess.run([sys.executable,'-m','seraph_platform.worker','--database',str(self.store.path),
+        result=subprocess.run(self.worker_command()+['--database',str(self.store.path),
             '--principal',self.agent.principal_id,'--scope',self.scope,'--once','--enable-model-network'],capture_output=True,text=True,timeout=10,cwd=Path(__file__).resolve().parents[1])
         self.assertEqual(result.returncode,0)
         summary=json.loads(result.stdout)
         self.assertEqual((summary['extraction'],summary['embedding']),('succeeded','succeeded'))
-        self.assertEqual(requests,['/v1/chat/completions','/v1/embeddings'])
+        language_path='/v1/responses' if protocol=='codex-responses' else '/v1/chat/completions'
+        self.assertEqual(requests,[language_path,'/v1/embeddings'])
         self.assertEqual(result.stderr,'')
         self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM assertion_vectors').fetchone()[0],1)
+        if protocol=='codex-responses':
+            self.store.record_source(self.admin,self.scope,system=L1_SYSTEM,external_id='same-observation',
+                content='Service uses Host.',operation_id='same-observation')
+            repeated=subprocess.run(self.worker_command()+['--database',str(self.store.path),
+                '--principal',self.agent.principal_id,'--scope',self.scope,'--once','--enable-model-network'],
+                capture_output=True,text=True,timeout=10,cwd=Path(__file__).resolve().parents[1])
+            self.assertEqual(repeated.returncode,0,repeated.stdout)
+            self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM assertions').fetchone()[0],1)
+            self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM entities').fetchone()[0],0)
+            self.assertEqual(requests,[language_path,'/v1/embeddings',language_path])
         provider['status']=400
         self.store.record_source(self.admin,self.scope,system=L1_SYSTEM,external_id='failed-cache',content='An invalid provider request fixture.',operation_id='failed-provider-source')
-        failed=subprocess.run([sys.executable,'-m','seraph_platform.worker','--database',str(self.store.path),
+        failed=subprocess.run(self.worker_command()+['--database',str(self.store.path),
             '--principal',self.agent.principal_id,'--scope',self.scope,'--once','--enable-model-network'],capture_output=True,text=True,timeout=10,cwd=Path(__file__).resolve().parents[1])
         self.assertEqual(failed.returncode,1)
         self.assertEqual(json.loads(failed.stdout)['extraction'],'failed')
@@ -219,4 +256,5 @@ def load_tests(loader,tests,pattern):
         'test_concurrent_dispatchers_do_not_duplicate_archive_or_extract_jobs',
         'test_foreground_cli_is_disabled_by_default_and_prints_only_safe_status',
         'test_model_secret_map_requires_private_explicit_file_and_valid_references',
-        'test_foreground_cli_once_uses_local_http_provider_for_complete_pipeline'))
+        'test_foreground_cli_once_uses_local_http_provider_for_complete_pipeline',
+        'test_codex_stream_enters_pipeline_and_reuses_fact_identity'))
