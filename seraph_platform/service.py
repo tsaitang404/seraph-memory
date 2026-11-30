@@ -108,7 +108,11 @@ class ToolService:
         from .gateway_router import GatewayRouter
         self.gateway_routing=GatewayRouting(store)
         self.gateway_router=GatewayRouter(store,authorize=self._gateway_authorize,enabled=gateway_routing_enabled,resolve_secret=gateway_resolver,client_factory=gateway_client_factory)
+        from .gateway_executors import GatewayRecovery
+        self.gateway_recovery=GatewayRecovery(store,self.gateway_router.executors)
         self.tools = {
+            'gateway_call_recovery_preview':(self.gateway_recovery.preview,'Administrator attempts a nonblocking exact recorded local executor lock to preview an abandoned call. Never trusts PID, timeout, missing lock files or legacy unguarded rows. No remote call or receipt mutation.'),
+            'gateway_call_recovery_apply':(self.gateway_recovery.apply,'Administrator re-acquires the original host/database/file-bound lock and appends a local recovery receipt. Issued calls remain unknown; no replay, no approval revival, no remote absence/success claim.'),
             'gateway_call_reconciliation_preview':(self.gateway_routing.reconciliation_preview,'Administrator previews a human business adjudication for a terminal native unknown call, bound to an existing immutable source revision. Does not call upstream or claim native success.'),
             'gateway_call_reconciliation_apply':(self.gateway_routing.reconciliation_apply,'Administrator appends exact reviewed human evidence and conclusion. Never rewrites native receipts, retries calls, revives approvals or changes Hermes grants.'),
             'gateway_call_reconciliation_history':(self.gateway_routing.reconciliation_history,'Read own or administrative manual adjudication history separately from native execution receipts. Corrections append revisions; no remote confirmation is inferred.'),

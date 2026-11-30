@@ -105,3 +105,8 @@ Schema 38 增加版本化 ACL、一次审批、调用、attempt、审批消费�
 
 [未知写结果的人工业务对账](mcp-gateway-reconciliation.md) 增加独立人工结论和新审批证据绑定；
 原生 unknown 不被改写。崩溃后缺少最终回执的执行者隔离/回收仍待完成。
+
+## 后续执行者回收
+
+[调用执行者锁与崩溃回收](mcp-gateway-executor-recovery.md) 为新调用持久化原始本地锁身份，
+支持有保护记录的明确回收。旧无锁记录不会自动解除；回收 unknown 不代表远端执行确认。

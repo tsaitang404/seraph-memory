@@ -54,3 +54,8 @@ Schema 39 增加 gateway_call_reconciliations 和 gateway_approval_reconciliatio
 的处理者当成失效。后续需要可证明的执行者隔离/回收机制，不能只依据等待时间或缺少
 本机进程猜测远端未执行。OAuth、传输总时限/会话清理、第三方插件隔离以及真实 Portal
 切换也不在本轮完成范围。候选仅在本地验收，不安装或更改 soul/Hermes 服务。
+
+## 后续执行者回收
+
+[调用执行者锁与崩溃回收](mcp-gateway-executor-recovery.md) 为新调用持久化原始本地锁身份，
+支持有保护记录的明确回收。旧无锁记录不会自动解除；回收 unknown 不代表远端执行确认。

@@ -4,6 +4,7 @@ Arguments and response bodies are never persisted. A small volatile response
 cache supports delivery retries; after restart only safe receipt metadata remains.
 """
 import collections,json,hashlib,threading
+from contextlib import ExitStack
 from .core import Session,PlatformError,fail,encode,identifier
 from .gateway import tool_name
 from .gateway_routing import GatewayRouting,arguments_digest,operation_key
@@ -13,6 +14,8 @@ from .gateway_transport import MCPUpstreamClient
 class GatewayRouter:
     def __init__(self,store,*,authorize,enabled=False,resolve_secret=None,client_factory=None):
         if type(enabled) is not bool:raise ValueError('Explicit routing flag required')
+        from .gateway_executors import GatewayExecutors
+        self.executors=GatewayExecutors(store)
         self.store=store;self.routing=GatewayRouting(store);self.enabled=enabled;self._authorize=authorize
         self._factory=client_factory or (lambda config,**kwargs:MCPUpstreamClient(config,resolve_secret=resolve_secret,**kwargs))
         self._cache=collections.OrderedDict();self._lock=threading.RLock();self._slots=threading.BoundedSemaphore(4)
@@ -73,9 +76,10 @@ class GatewayRouter:
             return json.loads(self._cache[key][1])
     def call(self,credential,name,envelope):
         if not self._slots.acquire(blocking=False):fail('GATEWAY_BUSY','Upstream call budget is busy; no call was admitted or sent.')
-        try:return self._call(credential,name,envelope)
+        try:
+            with ExitStack() as leases:return self._call(credential,name,envelope,leases)
         finally:self._slots.release()
-    def _call(self,credential,name,envelope):
+    def _call(self,credential,name,envelope,leases):
         if not isinstance(envelope,dict) or set(envelope)-{'scope_id','arguments','operation_id','approval_id'} or not {'scope_id','arguments','operation_id'}<=set(envelope):fail('GATEWAY_ARGUMENTS','Use the exact gateway argument envelope.')
         scope=envelope['scope_id'];args=envelope['arguments'];operation=operation_key(envelope['operation_id']);fingerprint=arguments_digest(args);approval=envelope.get('approval_id')
         with self.store.transaction():
@@ -87,9 +91,11 @@ class GatewayRouter:
                 if result and result['outcome'] in ('success','tool_error'):return self._cached(old['id'])
                 fail('GATEWAY_CALL_UNCERTAIN','Existing call is pending, cancelled, not sent or uncertain. Inspect its receipt; no automatic replay.')
             self._approval(session,scope,policy,fingerprint,operation,approval)
-            key=identifier()
+            key=identifier();lease=leases.enter_context(self.executors.lease(key,create=True))
             self.store.db.execute('INSERT INTO gateway_calls VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',(key,scope,session.principal_id,policy['upstream_id'],policy['upstream_revision'],policy['plugin_revision'],policy['tool_name'],policy['revision'],policy['discovery_job_id'],fingerprint,operation,approval,self.store.clock()))
+            self.store.db.execute('INSERT INTO gateway_call_executors VALUES (?,?,?)',(key,encode(lease.metadata),self.store.clock()))
         def guard():
+            lease.check()
             with self.store.transaction():
                 current,values,_=self._resolve(credential,name,scope)
                 if not self._matches(self.store.db.execute('SELECT * FROM gateway_calls WHERE id=?',(key,)).fetchone(),current,fingerprint,approval):fail('GATEWAY_ROUTE_STALE','Route changed during this operation.')
