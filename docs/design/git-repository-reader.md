@@ -84,3 +84,7 @@ SHA-256：fea6de82bca454fb7d66a3d3bcdacb4c8f348f52134d0d568a9426f8309ccf41。
 收据 artifacts/plugin-migration/checks/profile-candidate38.json；合成截图
 artifacts/git-repository-observed.jpg、artifacts/git-repository-draft-saved.jpg。
 未安装候选或变更线上。整体原型目标继续保持。
+
+0.3.0-39 补齐[插件声明审核与配置历史](plugin-manifest-review.md)，为未来扩展
+Git 写能力提供显式审核门槛。当前 Git 声明仍为只读，实际权限没有扩大；不会
+因一项待审核插件令整个插件列表失败，也不能通过旧配置接口跳过升级检查。

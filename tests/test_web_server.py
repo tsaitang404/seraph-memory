@@ -45,7 +45,7 @@ class WebsiteTests(unittest.TestCase):
         self.assertEqual(headers['Cache-Control'],'no-store');self.assertIn("frame-ancestors 'none'",headers['Content-Security-Policy'])
         for path in ('/api/session','/api/tools','/api/overview','/api/entities?scope='+self.scope):self.assertEqual(self.request(path)[0],401)
     def test_l1_processing_assets_and_authenticated_full_workbench(self):
-        for path in ('/profiles-ui.mjs','/settings-ui.mjs','/processing-ui.mjs','/app.js'):
+        for path in ('/plugins-ui.mjs','/profiles-ui.mjs','/settings-ui.mjs','/processing-ui.mjs','/app.js'):
             status,body,_=self.request(path);self.assertEqual(status,200);self.assertNotIn(b'fictional-cache-content',body)
         from seraph_platform.cache import MemoryCache
         created=MemoryCache(self.store).create(self.owner,self.scope,name='memory/FICTIONAL.md',content='fictional-cache-content',auto_compress=False,operation_id='web-fixture')

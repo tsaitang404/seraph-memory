@@ -149,9 +149,12 @@ class ToolService:
             'graph_tags_set':(self.knowledge_views.tags_set,'Versioned canonical multi-label assignment to an existing entity; preserves entity IDs and knowledge. No external notes, new entities, confidence or L3 acceptance side effects.'),
             'graph_view_get':(self.knowledge_views.view_get,'Read your persistent scoped graph layout, visibility, region geometry and node positions. Separate from knowledge labels.'),
             'graph_view_set':(self.knowledge_views.view_set,'CAS-save your scoped graph layout with stable operation ID. Positions must reference existing authorized entities. Metadata is never extracted, embedded or promoted.'),
+            'plugin_configuration_history':(self.plugins.history,'Page immutable native plugin configuration and actual grant history, including a known removed plugin ID. No rollback, activation, credential values or network. Historical approval never authorizes a changed packaged manifest.'),
+            'plugin_review_preview':(self.plugins.review_preview,'Read-only exact preview of packaged plugin configuration or manifest upgrade. Shows prior actual grants/config and newly requested or removed grants. No network, installation or permission changes.'),
+            'plugin_review_apply':(self.plugins.review_apply,'Administrator confirms the exact reviewed manifest/settings digest and current revision. Appends an immutable configuration, never silently approves newly declared capabilities; no code download, network or external resources.'),
             'plugin_list': (self.plugins.list, 'List packaged native plugins, versioned settings, activation and explicit capability grants. Does not install code or create external resources.'),
             'plugin_get': (self.plugins.get, 'Read one native plugin configuration. Secret references only; never returns bearer values.'),
-            'plugin_configure': (self.plugins.configure, 'Administrator-only versioned enable/disable and settings for an existing packaged plugin. Explicit file/note capabilities; no implicit connections, tokens or notes.'),
+            'plugin_configure': (self.plugins.configure, 'Manifest changes require plugin_review_preview/apply; ordinary configuration cannot bypass upgrade review. Administrator-only versioned enable/disable and settings for an existing packaged plugin. Explicit file/note capabilities; no implicit connections, tokens or notes.'),
             'plugin_document_list': (self.config_documents.list, 'Page existing file-to-note configuration bindings by stable ID. Profiles and skills remain documents, not automatically extracted knowledge.'),
             'plugin_document_get': (self.config_documents.get, 'Read complete platform content, common baseline and retained conflicting endpoint snapshots for one bound document.'),
             'plugin_document_write': (self.config_documents.write, 'Version-bound edit of a configuration document. Reuses existing L1 caches for memory files. Sync plugins deliver only to explicitly bound paths and notes; conflicts stop delivery.'),
@@ -287,6 +290,10 @@ class ToolService:
                 if key == 'session': continue
                 if key == 'entities' and name == 'legacy_fact_read':
                     properties[key] = {'type':['array','null'],'items':{'type':'string','minLength':1,'maxLength':500},'minItems':1,'maxItems':20}
+                elif key=='grants' and name in ('plugin_configure','plugin_review_preview','plugin_review_apply'):
+                    properties[key]={'type':'array','items':{'type':'string'},'uniqueItems':True,'maxItems':32,'description':'Explicit capabilities from this packaged plugin only. Newly declared capabilities are never granted automatically.'}
+                elif key=='config' and name in ('plugin_configure','plugin_review_preview','plugin_review_apply'):
+                    properties[key]={'type':'object','description':'Exact non-secret native plugin settings. Reuse existing endpoints/paths and secret references, never credential values.'}
                 elif key == 'entity_ids':
                     properties[key] = {'type':['array','null'],'items':{'type':'string'},'maxItems':80,'uniqueItems':True}
                 elif key in {'apply_assessment','retryable','published','auto_compress','force','frozen','allow_create','enabled','include_candidates'}:
@@ -345,7 +352,7 @@ class ToolService:
                 else:
                     properties[key] = {'type':['string','null'] if param.default is None else 'string'}
                 if key == 'target_revision' and name == 'skill_restore_draft': properties[key]['minimum'] = 0
-                if key == 'expected_revision' and name in ('automation_policy_configure','model_configuration_configure','skill_save_draft','skill_restore_draft','skill_git_import','git_repository_configure','promotion_policy_configure','trilium_connection_configure','graph_tags_set','graph_view_set'): properties[key]['minimum'] = 0
+                if key == 'expected_revision' and name in ('automation_policy_configure','model_configuration_configure','skill_save_draft','skill_restore_draft','skill_git_import','git_repository_configure','plugin_configure','plugin_review_apply','promotion_policy_configure','trilium_connection_configure','graph_tags_set','graph_view_set'): properties[key]['minimum'] = 0
                 if key in ('skill_revision','expected_processing_revision','expected_model_revision') or key=='expected_revision' and name=='cache_processing_set': properties[key]['minimum'] = 0
                 if key == 'expected_revision' and name=='profile_selection_set': properties[key]['minimum']=0
                 if key == 'load_order': properties[key]={'type':'integer','minimum':0,'maximum':999}
