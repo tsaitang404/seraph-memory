@@ -201,11 +201,11 @@ async function main() {
         const routeSource=await buildScriptModule({allowedNoteIds:['fixtureNote','unbound'],runtimeVerified:true,requestHandler:true});
         sql.transactional(()=>{
             scriptNote.setContent(routeSource);
-            scriptNote.setLabel('customRequestHandler','/fixture');
+            scriptNote.setLabel('customRequestHandler','^fixture$');
         });
         assert.equal(typeof core.G.handleCustomRequest,'function');
         let platformWriteCalls=0;
-        app.all('/custom/fixture',(req,res)=>executionContext.init(()=>{
+        app.all('/custom/*path',(req,res)=>executionContext.init(()=>{
             let payload;
             try{payload=JSON.parse(req.body);}catch{}
             if(payload?.action==='compare_replace'&&payload.note_id==='unbound'){
@@ -214,7 +214,10 @@ async function main() {
                 // Drop that first response to exercise durable recovery.
                 if(platformWriteCalls===1)res.end=function(){res.destroy();return res;};
             }
-            return core.G.handleCustomRequest('/fixture',req,res,()=>true);
+            // The real Express 5 server passes the decoded wildcard segments
+            // without a leading slash (apps/server/src/routes/custom.ts).
+            assert.ok(Array.isArray(req.params.path));
+            return core.G.handleCustomRequest(req.params.path.join('/'),req,res,()=>true);
         }));
         const parsedServer=http.createServer(app);
         await new Promise(resolve=>parsedServer.listen(0,'127.0.0.1',resolve));

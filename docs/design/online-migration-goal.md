@@ -32,6 +32,19 @@ Hermes gateway/dashboard 未切换、未重启，真实记忆及 Trilium 未写�
 真实全图谱副本仍只在本地，线上没有原生正式实例、数据导入或入口切换。
 模型和双向同步的实际业务验收仍未完成，不能据此标总目标完成。
 
+后续用户已单独批准并完成 Trilium 只读 companion 阶段：唯一代码笔记
+seraphMemorySync 已创建并由用户启用执行属性，483 篇允许读取、写开关
+为 false。实际认证观察与既有笔记新鲜原文/blob 一致，错误凭据 401、
+范围外 400、Caddy 2 MiB 限额 413；业务笔记未变，旧 API 认证读取 200，
+Hermes/API 原进程未变。Caddy 仅本路径的正文限额已 etckeeper 单独提交。
+模型已完成配置/凭据引用与只读模型目录核对，无推理；目录中的三个
+Embedding 模型均有既有启用通道。未见 Hermes Embedding 配置，且平台
+非流式 Responses 与 Hermes 流式 Codex 线路存在已核实的实现差异。上述进展未解除正式数据迁移、模型线契约、
+Embedding、实际 Agent 和双向写入的门禁。
+后续获准使用合成文本各调用一次：平台新增 Codex 流式适配的语言请求
+返回准确标记并通过；text-embedding-3-small 返回 429，向量验收未通过。
+没有自动重试、配置修改或原生服务安装，Hermes 原进程保持运行。
+
 历史本地候选 0.3.0-9 修正 Hermes 模板的目录发现遗漏；通过真实发现和
 独立插件进程验收，而非只调用 collector。makepkg 执行 643 Python 项
 （9 项可选宿主跳过）、15 JS 项通过；解包验收 222 项全部通过、零跳过，

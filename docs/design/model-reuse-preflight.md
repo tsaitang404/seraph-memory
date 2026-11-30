@@ -87,5 +87,41 @@ input 字符串、stream=false，只接受 application/json。这是已证实的
 后台线程强制中止保证。需要 completed response 与 completed message；
 断流、拒绝、身份不一致、重复完成事件均失败，不返回 delta 临时文本。
 合成 HTTP 覆盖结构化输入、预算、中文终态；独立解析测试覆盖分片、CRLF、
-多行 data、注释、异常终态、超限与总期限。仍未调用真实上游，也未安装
-本轮代码；原型前端的协议选项尚未扩展。本地测试不代表 Codex 线上兼容验收。
+多行 data、注释、异常终态、超限与总期限。未安装本轮代码；原型前端的
+协议选项尚未扩展。本地测试与下方获准的真实合成验收分别记录。
+
+
+## 获准的真实合成调用结果
+
+用户明确批准语言与 Embedding 各一次合成调用后，使用本轮平台执行器
+源码在 soul 内存加载，复用现有 Hermes 主模型凭据；不安装、不写远程
+文件、不改配置。调用器分别仅发起一次 POST，没有客户端自动重试。
+语言模型通过 codex-responses 返回准确的 SYNTHETIC_OK，完整终态解析
+成功；`text-embedding-3-small` 返回 HTTP 429，未生成或保存任何向量。
+因此语言线路合成验收通过，Embedding 实际可用性仍未通过。
+
+只读核对 new-api 数据库日志没有找到对应模型记录；systemd journal
+有一条 Embedding 429 记录，但没有可归类的额度、限流或不支持原因。
+不能将 HTTP 429 进一步断言为上游额度耗尽或权限问题。没有追加请求、
+切换模型、轮换凭据或修改通道。结果仅含计数/有效性/错误码，私有报告：
+`artifacts/target-validation/authorized-synthetic-model-probe.json`。
+真实记忆未外发，Embedding 维度 1536 仍是待验证的预期值。
+
+
+### 429 的后续只读定位
+
+进一步核对既有 channel 8：type=1、status=1、base_url 为空，三个
+Embedding 模型均没有 model_mapping 覆盖。对应已安装版本的官方源码
+[constant/channel.go](https://github.com/QuantumNous/new-api/blob/v1.0.0-rc.31/constant/channel.go)
+将 type 1 定义为 OpenAI，默认地址 api.openai.com；Codex 则是 type 57。
+故不能用语言模型走 Codex 证明这条 Embedding 通道也走 Codex。这里
+只证明配置与默认值，尚未证明所有运行时覆盖或实际上游网络目标。
+
+扩大只读日志上下文后找到 channel 8 的四条 429 错误行均含 billing，
+此前只匹配带 Embedding 路径的行遗漏了这些上下文。未识别到可确认的
+具体额度、计费状态或频率错误码，故仅记录为计费相关线索，不宣告根因。
+这也不证明四条上游错误等于四次客户端请求：调用器明确仅请求一次，
+中转内部重试策略未修改、次数未核实。整个后续定位没有新增模型调用。
+
+Trilium 路由测试已按目标 Express 5 wildcard 无前导斜杠行为修正并再次
+通过真实已安装 Core 的合成数据库/本地 HTTP 集成测试；未访问线上笔记。
