@@ -134,8 +134,8 @@ def _exchange_child(channel,parent_pid,guard_fd):
         channel.close()
 
 
-def exchange(payload,*,deadline,before_send,on_session,execution_fd=None):
-    context=multiprocessing.get_context('spawn');parent,child=context.Pipe();process=context.Process(target=_exchange_child,args=(child,os.getpid(),None if execution_fd is None else _InheritedDescriptor(execution_fd)),daemon=True)
+def exchange(payload,*,deadline,before_send,on_session,execution_fd=None,_worker=None):
+    context=multiprocessing.get_context('spawn');parent,child=context.Pipe();process=context.Process(target=_worker or _exchange_child,args=(child,os.getpid(),None if execution_fd is None else _InheritedDescriptor(execution_fd)),daemon=True)
     try:
         _remaining(deadline);process.start();child.close();os.set_blocking(parent.fileno(),False)
         ready=_read(parent,deadline)

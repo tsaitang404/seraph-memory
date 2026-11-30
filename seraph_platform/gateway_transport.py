@@ -1,7 +1,8 @@
 """Explicit Streamable HTTP MCP client; fixed endpoint, no retries or ambient auth.
 
 Protocol: https://modelcontextprotocol.io/specification/2025-11-25/basic/transports
-JSON and bounded POST SSE are supported; no reconnect, server requests or OAuth yet.
+JSON and bounded POST SSE plus an explicitly bound native OAuth resolver are supported.
+No reconnect, server requests, automatic client registration or OAuth bootstrap.
 """
 import ipaddress,math,re,time
 from contextlib import contextmanager
@@ -43,12 +44,16 @@ class MCPUpstreamClient:
         self.config=configuration(config);self._resolver=resolve_secret;self._guard=before_request;self._ca_file=str(ca_file) if ca_file is not None else None
         self._timeout=timeout;self._cleanup_timeout=cleanup_timeout;self._deadline=None;self._execution_fd=execution_fd;self._closed=False
         self._session=None;self._version=None;self._session_expired=False;self._counter=0;self.cleanup=None
-    def _token(self):
+    def _token(self,*,deadline,allow_refresh):
         if self.config['auth']!='bearer':return None
+        aware=getattr(self._resolver,'resolve_for_gateway',None)
         try:
-            token=self._resolver(self.config['credential_ref']) if self._resolver else None
+            token=aware(self.config['credential_ref'],self.config['endpoint'],deadline=deadline,allow_refresh=allow_refresh,before_send=self._guard,execution_fd=self._execution_fd) if callable(aware) else self._resolver(self.config['credential_ref']) if self._resolver else None
             if not isinstance(token,str) or len(token)>4096 or not re.fullmatch(r'[A-Za-z0-9._~+/-]{16,4096}=*',token):raise ValueError()
             return token
+        except PlatformError:
+            if callable(aware):raise
+            fail('GATEWAY_CREDENTIAL_UNAVAILABLE','Existing outbound credential is unavailable.')
         except Exception:fail('GATEWAY_CREDENTIAL_UNAVAILABLE','Existing outbound credential is unavailable.')
     def _headers(self,token):
         headers={'Content-Type':'application/json','Accept':'application/json, text/event-stream'}
@@ -59,7 +64,7 @@ class MCPUpstreamClient:
     def _post(self,message,*,before_send=None):
         if self._closed:fail('GATEWAY_SESSION_CLOSED','This client is closed; never replay its request.')
         if self._deadline is None:self._deadline=time.monotonic()+self._timeout
-        self._guard();token=self._token();self._guard()
+        self._guard();token=self._token(deadline=self._deadline,allow_refresh=True);self._guard()
         def admitted():
             self._guard()
             if before_send is not None:before_send()
@@ -67,6 +72,9 @@ class MCPUpstreamClient:
         payload={'endpoint':self.config['endpoint'],'method':'POST','data':encode(message),'headers':self._headers(token),'ca_file':self._ca_file,'token':token,'notification':'id' not in message,'initialize':message['method']=='initialize'}
         try:result=exchange(payload,deadline=self._deadline,before_send=admitted,on_session=session,execution_fd=self._execution_fd)
         except PlatformError as error:
+            if error.code=='GATEWAY_AUTHENTICATION':
+                rejected=getattr(self._resolver,'reject_for_gateway',None)
+                if callable(rejected):rejected(self.config['credential_ref'],self.config['endpoint'],token)
             if error.code=='GATEWAY_SESSION_EXPIRED':self._session=None;self._version=None;self._session_expired=True
             raise
         self._guard();return result['message']
@@ -75,12 +83,13 @@ class MCPUpstreamClient:
         self._closed=True;attempted=False
         try:
             if self._session is None:self.cleanup={'outcome':'expired' if self._session_expired else 'not_required','attempted':False};return self.cleanup
-            self._guard();token=self._token();self._guard()
+            deadline=time.monotonic()+self._cleanup_timeout
+            self._guard();token=self._token(deadline=deadline,allow_refresh=False);self._guard()
             payload={'endpoint':self.config['endpoint'],'method':'DELETE','data':'','headers':self._headers(token),'ca_file':self._ca_file,'token':token,'notification':False,'initialize':False}
             def admitted():
                 nonlocal attempted
                 self._guard();attempted=True
-            result=exchange(payload,deadline=time.monotonic()+self._cleanup_timeout,before_send=admitted,on_session=lambda value:None,execution_fd=self._execution_fd)
+            result=exchange(payload,deadline=deadline,before_send=admitted,on_session=lambda value:None,execution_fd=self._execution_fd)
             self.cleanup={'outcome':result['cleanup'],'attempted':attempted}
         except PlatformError as error:self.cleanup={'outcome':'deadline' if error.code=='GATEWAY_DEADLINE' else 'failed' if attempted else 'blocked','attempted':attempted}
         finally:self._session=None;self._version=None
