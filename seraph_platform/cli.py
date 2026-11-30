@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Local-only legacy migration. No network connections or online service changes."""
 import argparse
+from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
@@ -30,6 +31,14 @@ def main(argv=None):
     init=subs.add_parser('init',help='Explicitly initialize a NEW local target')
     init.add_argument('--database',required=True,type=Path)
     init.add_argument('--workspace',required=True);init.add_argument('--owner',required=True);init.add_argument('--scope',required=True)
+    for name in ('hermes-files-plan','hermes-files-import'):
+        cmd=subs.add_parser(name,help='Preview/import both complete Hermes L1 files; never modifies Agent files')
+        cmd.add_argument('--database',type=Path,required=True);cmd.add_argument('--principal',required=True)
+        cmd.add_argument('--scope',required=True);cmd.add_argument('--instance',required=True)
+        cmd.add_argument('--memories-dir',type=Path,required=True)
+        cmd.add_argument('--bindings-json',type=Path,help='Explicit verified memory/user cache IDs; never auto-adopt by name')
+        if name=='hermes-files-import':
+            cmd.add_argument('--expected-plan-digest',required=True);cmd.add_argument('--operation-id',required=True)
     for name in ('plan','import'):
         cmd=subs.add_parser(name)
         inputs=cmd.add_mutually_exclusive_group(required=True)
@@ -77,6 +86,25 @@ def main(argv=None):
         if args.command=='queue-audit':
             from .legacy_queue_audit import read_queue_audit
             output=read_queue_audit(args.legacy_db)
+        elif args.command in ('hermes-files-plan','hermes-files-import'):
+            from .hermes_file_import import HermesFileImport,read_files
+            database=args.database.absolute()
+            if not database.is_file() or database.is_symlink():
+                raise PlatformError('TARGET_NOT_FOUND','Use an existing target; L1 preview/import never initializes a database.')
+            with closing(sqlite3.connect(database.as_uri()+'?mode=ro',uri=True)) as check:
+                schema=check.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()
+                if schema is None or schema[0]!=PlatformStore.SCHEMA_VERSION:
+                    raise PlatformError('SCHEMA_VERSION','Upgrade the explicit target separately before L1 preview/import.')
+            contents=read_files(args.memories_dir)
+            bindings={} if args.bindings_json is None else load_json(args.bindings_json)
+            store=PlatformStore(database)
+            try:
+                importer=HermesFileImport(store);session=Session(args.principal)
+                values=dict(instance=args.instance,contents=contents,bindings=bindings)
+                if args.command=='hermes-files-plan':output=importer.preview(session,args.scope,**values)
+                else:output=importer.apply(session,args.scope,**values,
+                    expected_plan_digest=args.expected_plan_digest,operation_id=args.operation_id)
+            finally:store.close()
         elif args.command=='init':
             if args.database.exists():raise PlatformError('TARGET_EXISTS','Reuse existing local identities; initialization requires a new path.')
             store=PlatformStore(args.database)
