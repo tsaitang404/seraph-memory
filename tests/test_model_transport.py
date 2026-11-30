@@ -64,6 +64,14 @@ class TransportTests(unittest.TestCase):
                 outer.requests.append({'path':self.path,'body':data,'authorized':self.headers.get('Authorization') is not None})
                 self.send_response(outer.status)
                 if outer.status==302: self.send_header('Location','http://127.0.0.1:1/should-not-follow')
+                if data.get('stream') is True:
+                    self.send_header('Content-Type','text/event-stream'); self.end_headers()
+                    result={'id':'fixture-response','status':'completed','output':[{'type':'message','status':'completed','content':[{'type':'output_text','text':'合成知识'}]}]}
+                    if outer.mode=='truncated':result['output'][0]['status']='in_progress'
+                    if outer.mode=='tool-call':result['output'].append({'type':'function_call','name':'unexpected'})
+                    if outer.mode=='refusal':result['output'][0]['content']=[{'type':'refusal','refusal':'Synthetic refusal'}]
+                    event={'type':'response.completed','response':result}
+                    self.wfile.write(('data: '+json.dumps(event)+'\n\n').encode());return
                 self.send_header('Content-Type','application/json'); self.end_headers()
                 if self.path.endswith('/embeddings'):
                     rows=[{'index':i,'embedding':[float(i+1),1.]} for i in reversed(range(len(data['input'])))]
@@ -95,6 +103,19 @@ class TransportTests(unittest.TestCase):
         self.values['language']['protocol']='responses'
         self.assertEqual(self.transport.language(self.values,instructions='Extract',content='Fixture'),'{"facts":[]}')
         self.assertFalse(self.requests[-1]['body']['store'])
+
+    def test_codex_uses_structured_input_and_streaming_without_changing_budget(self):
+        self.values['language']['protocol']='codex-responses'
+        self.assertEqual(self.transport.language(self.values,instructions='Extract',content='Fixture'),'合成知识')
+        request=self.requests[-1]
+        self.assertEqual(request['path'],'/v1/responses')
+        self.assertTrue(request['body']['stream'])
+        self.assertFalse(request['body']['store'])
+        self.assertEqual(request['body']['max_output_tokens'],100)
+        self.assertEqual(request['body']['input'],[{'role':'user','content':[{'type':'input_text','text':'Fixture'}]}])
+        for mode in ('truncated','tool-call','refusal'):
+            self.mode=mode
+            with self.assertRaises(PlatformError):self.transport.language(self.values,instructions='Extract',content='Fixture')
 
     def test_embedding_reorders_indices_and_validates_dimensions(self):
         vectors=self.transport.embedding(self.values,texts=['a','b'])

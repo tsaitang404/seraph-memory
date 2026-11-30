@@ -1,4 +1,5 @@
 """Independent model metadata and bounded HTTP adapters. No implicit credentials."""
+import http.client
 import ipaddress
 import json
 import math
@@ -7,6 +8,7 @@ from urllib.parse import urlsplit
 import urllib.request
 import urllib.error
 from .core import fail, revision, text, encode
+from .model_stream import read_completed_response
 
 
 def validate_configuration(value):
@@ -43,7 +45,7 @@ def validate_configuration(value):
         if type(config['timeout']) is not int or not 1<=config['timeout']<=300:
             fail('INPUT_INVALID','Model timeout must be 1 to 300 seconds.')
         if purpose=='language':
-            if config['protocol'] not in ('chat-completions','responses'):
+            if config['protocol'] not in ('chat-completions','responses','codex-responses'):
                 fail('INPUT_INVALID','Unsupported language model protocol.')
             temperature=config['temperature']
             if temperature is not None and (type(temperature) not in (int,float) or not math.isfinite(temperature) or not 0<=temperature<=2):
@@ -111,7 +113,8 @@ class ModelTransport:
 
     def _post(self, config, path, payload):
         if not self.enabled: fail('MODEL_DISABLED','Model network execution is disabled.')
-        headers={'Content-Type':'application/json','Accept':'application/json'}
+        stream=payload.get('stream') is True
+        headers={'Content-Type':'application/json','Accept':'text/event-stream' if stream else 'application/json'}
         if config['auth']=='bearer':
             if self.resolve_secret is None: fail('MODEL_CREDENTIAL_UNAVAILABLE','Model credential reference is unresolved.')
             try: secret=self.resolve_secret(config['credential_ref'])
@@ -124,6 +127,9 @@ class ModelTransport:
         request=urllib.request.Request(config['endpoint']+path,data=body,headers=headers,method='POST')
         try:
             with self.opener.open(request,timeout=config['timeout']) as response:
+                if stream:
+                    if response.headers.get_content_type()!='text/event-stream': fail('MODEL_RESPONSE_INVALID','Expected model event stream.')
+                    return read_completed_response(response,timeout=config['timeout'],decode=strict_json)
                 raw=response.read(4194305)
                 if len(raw)>4194304: fail('MODEL_RESPONSE_LIMIT','Model response is too large.')
                 if response.headers.get_content_type()!='application/json': fail('MODEL_RESPONSE_INVALID','Expected JSON model response.')
@@ -131,15 +137,18 @@ class ModelTransport:
         except urllib.error.HTTPError as exc:
             code=exc.code;exc.close()
             fail('MODEL_RATE_LIMIT' if code==429 else 'MODEL_HTTP_ERROR','Model provider rejected the request.')
-        except (TimeoutError,urllib.error.URLError): fail('MODEL_UNAVAILABLE','Model provider is unavailable.')
+        except (OSError,http.client.HTTPException,urllib.error.URLError): fail('MODEL_UNAVAILABLE','Model provider is unavailable.')
         except (ValueError,UnicodeError): fail('MODEL_RESPONSE_INVALID','Malformed model response.')
 
     def language(self, values, *, instructions, content):
         config=validate_configuration(values)['language']
         if not isinstance(instructions,str) or not instructions.strip() or not isinstance(content,str) or not content.strip():
             fail('INPUT_INVALID','Nonempty instructions and source content are required.')
-        if config['protocol']=='responses':
+        if config['protocol'] in ('responses','codex-responses'):
             payload={'model':config['model'],'instructions':instructions,'input':content,'max_output_tokens':config['max_output'],'store':False,'stream':False}
+            if config['protocol']=='codex-responses':
+                payload['input']=[{'role':'user','content':[{'type':'input_text','text':content}]}]
+                payload['stream']=True
             path='/responses'
         else:
             payload={'model':config['model'],'messages':[{'role':'system','content':instructions},{'role':'user','content':content}],
@@ -148,14 +157,16 @@ class ModelTransport:
         if config['temperature'] is not None: payload['temperature']=config['temperature']
         data=self._post(config,path,payload)
         try:
-            if config['protocol']=='responses':
+            if config['protocol'] in ('responses','codex-responses'):
                 if data['status']!='completed': raise ValueError()
                 pieces=[]
                 for item in data['output']:
                     if item.get('type') not in ('message','reasoning'): raise ValueError()
                     if item.get('type')=='message':
+                        if config['protocol']=='codex-responses' and item.get('status')!='completed': raise ValueError()
                         for part in item['content']:
                             if part.get('type')=='refusal': fail('MODEL_REFUSAL','Model declined the task.')
+                            if config['protocol']=='codex-responses' and part.get('type')!='output_text': raise ValueError()
                             if part.get('type')=='output_text': pieces.append(part['text'])
                 result='\n'.join(pieces)
             else:
@@ -194,7 +205,7 @@ def configuration_schema():
             'model':{'type':'string','minLength':1,'maxLength':200},'auth':{'enum':['bearer','none']},
             'credential_ref':{'type':'string','description':'secret:// reference only; empty for auth none. Never an API key.'},
             'timeout':{'type':'integer','minimum':1,'maximum':300}}
-    language={**common,'protocol':{'enum':['chat-completions','responses']},
+    language={**common,'protocol':{'enum':['chat-completions','responses','codex-responses']},
               'temperature':{'type':['number','null'],'minimum':0,'maximum':2},
               'max_output':{'type':'integer','minimum':1,'maximum':131072}}
     embedding={**common,'dimensions':{'type':'integer','minimum':1,'maximum':65536},

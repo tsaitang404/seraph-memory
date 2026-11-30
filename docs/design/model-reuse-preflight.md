@@ -1,0 +1,91 @@
+# 既有模型配置复用的核对边界
+
+用户已批准核对 soul 现有 Hermes 模型的地址、模型名和凭据引用；本阶段
+仅做配置与模型目录读取，没有执行推理、刷新凭据或写入平台配置。
+
+检查绑定实际 gateway PID 所服务的 profile，使用 YAML 安全解析，不导入
+Hermes 运行时、不运行 key_cmd、不执行配置中的命令。仅导出模型路由及
+凭据字段/环境变量名称和存在性；真实密钥留在原主机，输出额外检查不能
+含已读取的密钥值。完整配置、环境文件和推理输入不进入报告或版本库。
+
+Hermes 新版 provider 以 api、transport、default_model 存储；旧版与辅助
+模型可能使用 base_url、api_mode、model。仅看旧字段会漏掉主模型地址，
+所以这两种结构均已核对。主模型和辅助任务可以指向不同入口及凭据引用，
+不能凭 provider 同名就断言当前线路、认证和费用完全相同。
+
+实际核对找到了主模型及多个辅助任务的现有配置与凭据引用；没有发现
+Embedding 配置。具体模型名、地址和字段引用只在私有元数据报告保存。
+文件配置不等于运行中每个会话的最终模型选择；本阶段没有给出该项证明。
+
+## 后续模型验收门禁
+
+- 实际配置使用 codex_responses 线路；平台当前普通 responses 请求的负载
+  与非流式响应处理不能直接视为已兼容。先核对负载、流式行为和终止事件，
+  再在获准范围内用少量合成文本做真实调用，不能将读取配置当推理成功。
+- 凭据复用必须保持现有权限与有效期，不复制进代码、日志或 Git。私有源
+  字段/环境变量到平台 secret:// 引用的实际接线仍需在部署清单固定。
+- 既有服务的模型目录已发现 Embedding 候选，最终模型选择与实际输出维度
+  尚未验收，不把语言模型当作 Embedding。当前配置契约要求字段齐全，缺项时保持
+  未配置，向量与自动流水线验收不能冒充完成。
+- 真正调用的探测预算、提示词和合成输入须可核验；真实记忆外发、自动晋升
+  和生产切换不包含在本次元数据核对授权内。
+
+私有结果位于 artifacts/target-validation/hermes-model-configuration-metadata.json
+与 hermes-model-normalized-provider-metadata.json。它们仅含非秘密元数据；
+没有记录或导出 API Key。
+
+## 既有 Embedding 路由核对
+
+2026-11-30 使用主模型与辅助任务各自的现有凭据，分别只读请求既有
+服务的 `/v1/models`，两者均返回 200、103 个模型。共同列出
+`text-embedding-3-small`、`text-embedding-3-large` 和
+`text-embedding-ada-002`。私有目录报告为
+`artifacts/target-validation/existing-provider-model-catalog.json`。
+
+继续只读核对 soul 已安装 new-api 的实际数据库：三个模型均在
+`abilities` 中指向既有 channel 8，ability enabled=1、channel status=1、
+channel type=1。查询仅选择模型、通道 ID、启用状态和类型，没有读取通道
+密钥或修改 token、权限和路由。故已有可复用候选，并非需要先创建新服务。
+
+目录和启用路由仍不能证明上游接受 `/v1/embeddings` 或返回正确向量。
+本轮 generation_calls=0、embedding_calls=0；实际可用性、维度和质量需要
+后续获准的合成文本调用验证，不能仅凭 Codex 线路或目录模型名宣告通过。
+
+
+## Codex 适配实现契约
+
+已核对目标机 pacman 所属 Hermes 0.23.1 源码：
+`agent/codex_runtime.py` 的 `_open_codex_stream` 明确设置 `stream=True`；
+`agent/codex_responses_adapter.py` 的 preflight 接受结构化 input，强制
+store=false，stream 字段若存在只能为 true。平台原有 responses 模式则发送
+input 字符串、stream=false，只接受 application/json。这是已证实的实现
+差异，不是已经观测到的线上拒绝原因。
+
+适配应新增显式 `codex-responses` 协议，不暗改已有 responses 的行为：
+
+- 保留现有 endpoint、secret:// 引用、禁重定向、禁代理和显式执行开关；
+  不创建 OAuth 登录、不读取 Codex 本机账号或刷新凭据。
+- 输入使用 user message + input_text，instructions 独立传递，store=false、
+  stream=true。不增加工具调用，不接受模型输出中的工具执行指令。
+- 按 UTF-8 SSE 事件边界解析（含 CRLF、多行 data、注释），限制总字节、
+  单事件大小、事件数量、读取超时与整个请求期限。网络分片不是事件边界。
+- 仅有 delta、断流、[DONE]、incomplete、failed 或错误事件均不能代表成功。
+  必须取得完整且身份一致的 completed response，再使用与非流式 Responses
+  相同的输出校验，拒绝 refusal、工具调用、空输出和不完整消息。
+- 请求 max_output 的上游支持需实际验证；不能为了过请求静默丢弃预算。
+  本地响应字节限额不能冒称上游 token 或计费限额。
+- 合成回环测试覆盖正常流、拆包、中文、心跳、重复终止、响应 ID 冲突、
+  超限、断流、拒绝与错误脱敏；现有两种协议和 Embedding 必须回归。
+
+随后才能按单独授权的少量合成输入核验既有远端线路，记录实际协议、
+维度和输出而不持久化凭据。目录/路由检查不解除真实调用授权边界。
+
+
+本地已新增独立 `codex-responses` 配置枚举与执行器，保持已有协议行为。
+流解析器累计限制 4 MiB、单事件 1 MiB、10,000 个数据事件；请求读取前后
+检查总期限，单次阻塞读取仍由 HTTP socket timeout 约束，因此期限不是
+后台线程强制中止保证。需要 completed response 与 completed message；
+断流、拒绝、身份不一致、重复完成事件均失败，不返回 delta 临时文本。
+合成 HTTP 覆盖结构化输入、预算、中文终态；独立解析测试覆盖分片、CRLF、
+多行 data、注释、异常终态、超限与总期限。仍未调用真实上游，也未安装
+本轮代码；原型前端的协议选项尚未扩展。本地测试不代表 Codex 线上兼容验收。
