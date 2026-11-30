@@ -235,6 +235,8 @@ class DocumentSync:
             with self.store.transaction():
                 h,t=self._authority(session,scope_id,True)
                 current=self.docs.get(session,scope_id,document_id=attempt['document_id'])
+                from .profile_bindings import ProfileBindings
+                ProfileBindings(self.store).guard(session,scope_id,current)
                 job=self.queue.get(session,scope_id,attempt['job_id'])
                 if job['state']=='running' and job['lease_until']>self.store.clock():fail('PLUGIN_DELIVERY_ACTIVE','Drain the active delivery before reconciliation.')
                 if (current['profile_id']!=h['config']['profile_id'] or digest([h['revision'],t['revision']])!=attempt['configuration_digest']
@@ -268,6 +270,8 @@ class DocumentSync:
                 h,t=self._authority(session,scope_id,True)
                 self.queue._running(self.queue._owned(session,scope_id,job['id'],job['fencing_token']))
                 current=self.docs.get(session,scope_id,document_id=attempt['document_id'])
+                from .profile_bindings import ProfileBindings
+                ProfileBindings(self.store).guard(session,scope_id,current)
                 if current['profile_id']!=h['config']['profile_id']:fail('PLUGIN_PROFILE','The active profile changed during delivery.')
                 if current['revision']!=attempt['document_revision'] or current['source']['revision']!=attempt['platform_source_revision'] or digest([h['revision'],t['revision']])!=attempt['configuration_digest']:fail('REVISION_CONFLICT','Document or plugin changed during delivery.')
                 return current

@@ -24,6 +24,11 @@ class MemoryCache:
         self.models=ModelConfiguration(store);self.skills=SkillRegistry(store)
         self.transport=ModelTransport() if transport is None else transport
 
+    def _profile_managed(self,scope,key):
+        return bool(self.store.db.execute('''SELECT 1 FROM memory_caches m JOIN plugin_documents d
+          ON d.cache_id=m.id AND d.scope_id=m.scope_id JOIN profile_binding_heads h ON h.document_id=d.id AND h.scope_id=d.scope_id
+          WHERE m.scope_id=? AND m.id=?''',(scope,key)).fetchone())
+
     def _policy(self, capacity, auto, threshold, mode):
         if type(capacity) is not int or not 64<=capacity<=100000 or type(auto) is not bool or type(threshold) not in (int,float) or not math.isfinite(threshold) or not .1<=threshold<=1 or mode not in ('extractive','abstractive'):
             fail('INPUT_INVALID','Invalid cache character capacity or compression policy.')
@@ -55,7 +60,7 @@ class MemoryCache:
             origin=('manual_summary' if json.loads(derived['report_json']).get('executor')=='manual' else 'model_candidate') if derived else 'restored_summary' if restored else 'agent_cache'
             return {**row,'auto_compress':bool(row['auto_compress']),'content':source['content'],'characters':len(source['content']),'usage':len(source['content'])/row['capacity_chars'],
                     'needs_compression':len(source['content'])>=row['capacity_chars']*row['compress_at'],
-                    'content_origin':origin,'derived_from':{k:derived[k] for k in ('archived_source_id','job_id')} if derived else restored}
+                    'configuration_managed':self._profile_managed(scope_id,cache_id),'content_origin':origin,'derived_from':{k:derived[k] for k in ('archived_source_id','job_id')} if derived else restored}
 
     def _append(self, session, scope, key, source, rev, policy, reason, operation):
         self.store.db.execute('INSERT INTO cache_revisions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
@@ -135,6 +140,7 @@ class MemoryCache:
         with self.store.transaction():
             self.store._authorize(session,scope_id,'write')
             head=self.get(session,scope_id,cache_id)
+            if self._profile_managed(scope_id,cache_id):return {'state':'blocked','reason':'PROFILE_CONFIGURATION'}
             if not mask_credential_lines(head['content']).strip() or len(head['content'])<=1: return {'state':'not_needed'}
             if not force and (not head['auto_compress'] or not head['needs_compression']): return {'state':'not_needed'}
             config=self.models.get(session,scope_id)
@@ -185,6 +191,7 @@ class MemoryCache:
             job=self.queue.claim(session,scope_id,kinds=['memory.compress'],lease_seconds=lease_seconds)
             if job is None: return {'state':'idle'}
             payload=job['payload'];head=self.get(session,scope_id,payload['cache_id'])
+            if self._profile_managed(scope_id,payload['cache_id']):return self.queue.retry(session,scope_id,job['id'],job['fencing_token'],error_code='PROFILE_CONFIGURATION',retryable=False)
             config=self.models.get(session,scope_id)
         try:
             skill=payload['skill']

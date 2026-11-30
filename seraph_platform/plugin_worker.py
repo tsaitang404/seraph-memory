@@ -35,10 +35,13 @@ class NativePluginWorker:
             maximum=self.store.db.execute('SELECT COALESCE(MAX(sequence),0) FROM outbox WHERE scope_id=?',(scope,)).fetchone()[0]
             cursor=self._state(scope,key,None);pending=list(dict.fromkeys([*self._state(scope,kind+'_inflight',[]),*self._state(scope,pending_key,[])]))
             if cursor is None:cursor=maximum
-            events=self.store.db.execute("SELECT * FROM outbox WHERE scope_id=? AND sequence>? AND sequence<=? AND event_type IN ('source.recorded','entity.updated','entity.type_changed','assertion.created','assertion.updated','acceptance.changed') ORDER BY sequence LIMIT 1000",(scope,cursor,maximum)).fetchall()
+            events=self.store.db.execute("SELECT * FROM outbox WHERE scope_id=? AND sequence>? AND sequence<=? AND event_type IN ('source.recorded','entity.updated','entity.type_changed','assertion.created','assertion.updated','acceptance.changed','profile.file_created','profile.file_updated') ORDER BY sequence LIMIT 1000",(scope,cursor,maximum)).fetchall()
             candidates=[]
             for event in events:
                 identity=event['aggregate_id']
+                if event['event_type'].startswith('profile.'):
+                    if kind=='document':candidates.extend(r[0] for r in self.store.db.execute('''SELECT h.document_id FROM profile_binding_heads h JOIN profile_binding_revisions b USING(scope_id,document_id,revision) JOIN profile_files f ON f.id=b.file_id WHERE h.scope_id=? AND f.preset_id=(SELECT preset_id FROM profile_files WHERE scope_id=? AND id=?)''',(scope,scope,identity)))
+                    continue
                 if event['event_type']=='source.recorded':
                     if kind=='document':candidates.extend(r[0] for r in self.store.db.execute('SELECT id FROM plugin_documents WHERE scope_id=? AND source_id=?',(scope,identity)))
                     candidates.extend(r[0] for r in self.store.db.execute('SELECT DISTINCT m.id FROM '+table+''' m JOIN legacy_http_revisions r
@@ -77,9 +80,15 @@ class NativePluginWorker:
         h=self.plugins.require(session,scope,'hermes','files.read','files.write');t=self.plugins.require(session,scope,'trilium','notes.read','notes.write')
         config=t['config'];remote=TriliumConnector(config['endpoint'],config['instance_id'],config['credential_ref'],self.resolver,timeout=15,allow_writes=True)
         sync=DocumentSync(self.store,files=self.files_factory(h['config']['home']),remote=remote);out=[]
+        from .profile_delivery import ProfileApply
+        profile=ProfileApply(self.store,files=sync.files,remote=remote).process_one(session,scope)
         ready=self._priority(session,scope,'document',files=sync.files,profile=h['config']['profile_id'],limit=limit)
         for key in dict.fromkeys([*ready,*self._page(session,scope,'plugin_documents','document_cursor',limit)]):
             try:
+                from .profile_bindings import ProfileBindings
+                bridge=ProfileBindings(self.store).reconcile(session,scope,key)
+                if bridge['blocked']:
+                    out.append({'document_id':key,'state':bridge['state']});continue
                 result=sync.enqueue(session,scope,document_id=key)
                 if result['state']=='failed' and result.get('payload',{}).get('attempt_id'):
                     result=sync.reconcile(session,scope,attempt_id=result['payload']['attempt_id'])
@@ -87,8 +96,12 @@ class NativePluginWorker:
             except (PlatformError,ClientError) as e:
                 self._retry_priority(scope,'document',key,e.code);out.append({'document_id':key,'error_code':e.code})
         processed=sync.process_one(session,scope)
+        from .profile_bindings import ProfileBindings
+        for key in self._page(session,scope,'plugin_documents','profile_return_cursor',limit):
+            try:ProfileBindings(self.store).reconcile(session,scope,key)
+            except (PlatformError,ClientError) as e:out.append({'document_id':key,'error_code':e.code})
         self._save(scope,'document_inflight',[])
-        return {'checked':out,'delivery':processed['state']}
+        return {'checked':out,'delivery':processed['state'],'profile_delivery':profile['state']}
     def graphs(self,session,scope,limit=5):
         active=self.plugins.require(session,scope,'trilium','notes.read','notes.write','graph.sync')
         from .trilium_connections import TriliumConnections

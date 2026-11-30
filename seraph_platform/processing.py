@@ -109,6 +109,7 @@ class CacheProcessing:
         payload=dict(cache_id=cache_id,action=action,expected_revision=expected_revision,expected_processing_revision=expected_processing_revision,expected_model_revision=expected_model_revision)
         def apply():
             head,model=self._checked(session,scope_id,cache_id,expected_revision,expected_processing_revision,expected_model_revision)
+            if head['configuration_managed']:return {'state':'blocked','reason':'PROFILE_CONFIGURATION'}
             if model['values'] is None:return {'state':'blocked','reason':'MODEL_UNCONFIGURED'}
             if action=='compress':return self.cache.enqueue_compression(session,scope_id,cache_id,force=True)
             archived=self.cache.archives.ensure(session,scope_id,head['source_id'],head['source_revision'])
@@ -122,6 +123,7 @@ class CacheProcessing:
         def action():
             self.store._authorize(session,scope_id,'work')
             head,model=self._checked(session,scope_id,cache_id,expected_revision,expected_processing_revision,expected_model_revision)
+            if head['configuration_managed']:fail('PROFILE_CONFIGURATION','Profile configuration must not be summarized or extracted as working memory.')
             if model['values'] is None:fail('MODEL_UNCONFIGURED','Configure extraction before replacing the working cache.')
             if len(content)>=len(head['content']) or len(content)>head['capacity_chars']:fail('COMPRESSION_CAPACITY','Manual summary must shorten the cache within its capacity.')
             archive=self.cache.archives.ensure(session,scope_id,head['source_id'],head['source_revision'])

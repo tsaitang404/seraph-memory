@@ -63,7 +63,8 @@ class PipelineWorker:
                     derived=self.store.db.execute('SELECT 1 FROM cache_compressions c JOIN memory_caches m ON m.id=c.cache_id AND m.scope_id=c.scope_id WHERE m.source_id=? AND c.scope_id=? AND c.to_source_revision=?',(key,scope_id,event['aggregate_revision'])).fetchone()
                     from .cache_lineage import lookup
                     derived=derived or lookup(self.store,scope_id,key,event['aggregate_revision'])
-                    if (source and source['system'] in EXTRACTABLE_SYSTEMS and not derived and not self._delegated_notification(scope_id,key)
+                    profile_configuration=self.store.db.execute('SELECT 1 FROM profile_binding_heads h JOIN plugin_documents d ON d.id=h.document_id AND d.scope_id=h.scope_id WHERE h.scope_id=? AND d.source_id=?',(scope_id,key)).fetchone()
+                    if (source and source['system'] in EXTRACTABLE_SYSTEMS and not derived and not profile_configuration and not self._delegated_notification(scope_id,key)
                             and not EvidenceTrust(self.store).lineage(scope_id,key,event['aggregate_revision'])['invalid_ancestor']):
                         original=self.store.get_source(session,scope_id,key,event['aggregate_revision'])
                         if original['content'].strip():

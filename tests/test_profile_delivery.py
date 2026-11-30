@@ -24,7 +24,7 @@ class DeliveryTests(unittest.TestCase):
     def test_ready_metadata_is_read_only_and_never_claims_endpoint_or_agent_application(self):
         before=self.store.db.total_changes;plan=self.preview.preview(self.admin,self.scope)
         self.assertEqual(self.store.db.total_changes,before);self.assertEqual(plan['state'],'metadata_ready');self.assertEqual(len(plan['targets']),2)
-        self.assertFalse(plan['host_files_changed']);self.assertFalse(plan['persistent_intent_created']);self.assertTrue(plan['fresh_endpoint_observation_required']);self.assertEqual(plan['host_delivery'],'not_applied')
+        self.assertFalse(plan['host_files_changed']);self.assertFalse(plan['persistent_intent_created']);self.assertTrue(plan['fresh_endpoint_observation_required']);self.assertEqual(plan['host_delivery'],'not_verified')
         self.assertEqual({t['document_id'] for t in plan['targets']},set(self.documents.values()))
         self.assertEqual(self.preview.preview(self.admin,self.scope)['plan_digest'],plan['plan_digest'])
 

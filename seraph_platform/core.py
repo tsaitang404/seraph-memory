@@ -65,7 +65,7 @@ class Session:
 
 
 class PlatformStore:
-    SCHEMA_VERSION = '31'
+    SCHEMA_VERSION = '32'
 
     def __init__(self, path, *, clock=time.time):
         # Explicit path only. No Hermes defaults, discovery or automatic old-schema migration.
@@ -138,13 +138,13 @@ class PlatformStore:
             elif 'platform_meta' not in tables:
                 fail('DATABASE_INCOMPATIBLE', 'Existing database is not a Seraph platform database; nothing was migrated.')
             version = self.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()
-            if not version or version[0] not in ('1','2','3','4','5','6','7','8','9','10','11','12','13','14','15','16','17','18','19','20','21','22','23','24','25','26','27','28','29','30',self.SCHEMA_VERSION):
+            if not version or version[0] not in ('1','2','3','4','5','6','7','8','9','10','11','12','13','14','15','16','17','18','19','20','21','22','23','24','25','26','27','28','29','30','31',self.SCHEMA_VERSION):
                 fail('SCHEMA_VERSION', 'Unsupported platform schema version.')
             checksum = self.db.execute("SELECT value FROM platform_meta WHERE key='schema_digest'").fetchone()
             if not checksum or checksum[0] != schema_digest:
                 fail('SCHEMA_VERSION', 'Schema definition changed without a versioned migration.')
             current = int(version[0])
-            for number in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31):
+            for number in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32):
                 extra_sql = Path(__file__).with_name(f'migration_v{number}.sql').read_text()
                 extra_digest = hashlib.sha256(extra_sql.encode()).hexdigest()
                 if current < number:
@@ -163,7 +163,7 @@ class PlatformStore:
                                         (f'migration_{number}_digest',)).fetchone()
                 if not extra or extra[0] != extra_digest:
                     fail('SCHEMA_VERSION', 'Unexpected migration definition.')
-            required={'profile_presets','profile_preset_revisions','profile_files','profile_file_revisions','profile_selections','profile_selection_revisions','plugin_runtime_state','plugin_heads','plugin_revisions','plugin_documents','plugin_document_baselines','plugin_sync_attempts','plugin_sync_results','workspaces','principals','scopes','scope_grants','sources','source_revisions','entities','entity_keys','entity_revisions','entity_type_revisions','migration_review_holds','migration_review_resolutions','legacy_http_revisions','legacy_http_heads','assertions','assertion_keys','assertion_revisions','assertion_evidence','acceptances','acceptance_history','operations','outbox','outbox_deliveries','jobs'}
+            required={'profile_delivery_requests','profile_binding_revisions','profile_binding_heads','profile_presets','profile_preset_revisions','profile_files','profile_file_revisions','profile_selections','profile_selection_revisions','plugin_runtime_state','plugin_heads','plugin_revisions','plugin_documents','plugin_document_baselines','plugin_sync_attempts','plugin_sync_results','workspaces','principals','scopes','scope_grants','sources','source_revisions','entities','entity_keys','entity_revisions','entity_type_revisions','migration_review_holds','migration_review_resolutions','legacy_http_revisions','legacy_http_heads','assertions','assertion_keys','assertion_revisions','assertion_evidence','acceptances','acceptance_history','operations','outbox','outbox_deliveries','jobs'}
             present={r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             required.update({'assertion_vectors','extraction_claims','pipeline_cursors','l1_archives','skill_revisions','skill_heads','memory_caches','cache_revisions','cache_compressions','source_attestations','source_attestation_heads','identity_attestations','identity_attestation_heads','promotion_policy_revisions','promotion_policy_heads','promotion_records'})
             required.update({'scope_maintenance_heads','scope_maintenance_revisions'})

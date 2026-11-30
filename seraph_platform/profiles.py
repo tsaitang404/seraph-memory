@@ -195,9 +195,13 @@ class Profiles:
     def context(self,session,scope_id,*,preset_id=None):
         with self.store.transaction():
             selection=self.selection(session,scope_id);key=selection['preset_id'] if preset_id is None else text(preset_id,'preset_id')
-            if key is None:return {'selection':selection,'preset':None,'files':[],'host_delivery':'not_applied'}
+            if key is None:return {'selection':selection,'preset':None,'files':[],'host_delivery':'not_verified'}
             preset=self._preset(session,scope_id,key);chosen={}
             for f in self._files(session,scope_id,key):
                 if f['path_key'] not in chosen or f['visibility']=='private':chosen[f['path_key']]=f
             files=sorted((f for f in chosen.values() if f['enabled']),key=lambda f:(f['load_order'],f['path_key']))
-            return {'selection':selection,'preset':preset,'files':files,'host_delivery':'not_applied'}
+            deliveries=[r[0] for r in self.store.db.execute('''SELECT DISTINCT r.job_id FROM profile_binding_heads h
+              JOIN profile_binding_revisions b USING(scope_id,document_id,revision)
+              JOIN profile_delivery_requests r ON r.job_id=b.delivery_job_id
+              WHERE h.scope_id=? AND r.principal_id=? AND r.preset_id=? ORDER BY r.job_id''',(scope_id,session.principal_id,key))]
+            return {'selection':selection,'preset':preset,'files':files,'host_delivery':'delivery_status_required' if deliveries else 'not_verified','delivery_requests':deliveries,'agent_load_confirmed':False}

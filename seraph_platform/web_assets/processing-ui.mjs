@@ -15,12 +15,13 @@ export function createProcessingUI({view,call,element:e,button,message,navigate}
    else c.append(e('p','逻辑缓存，尚未绑定 Agent 文件或笔记。','muted'));
    const controls=e('div',undefined,'actions');c.append(controls);
    controls.append(action('编辑全文与容量',()=>editCache(data,g),g),action('手动总结',()=>manualSummary(data,g),g),action('立即压缩',()=>process(data,'compress',g),g),action('提取知识入 L2',()=>process(data,'extract',g),g),action('历史与原文',()=>history(h,g),g),action('处理提示词',()=>bindings(data,g),g));
+   if(h.configuration_managed){for(const b of controls.querySelectorAll('button'))if(['手动总结','立即压缩','提取知识入 L2'].includes(b.textContent)){b.disabled=true;b.title='该文件作为画像配置维护，不参与记忆总结或提取。';}c.append(e('p','该文件已由画像维护；可编辑全文和查看历史，不参与记忆总结或提取。','muted'));}
    const tasks=e('details');tasks.append(e('summary',`最近任务（${data.jobs.length}）`));for(const j of data.jobs)tasks.append(e('p',`${j.kind} · ${j.state}${j.error_code?' · '+j.error_code:''}${j.skill?' · '+j.skill.skill_id+' @ '+j.skill.release_version:''}`));c.append(tasks);
   }
   view.append(action('刷新文件与任务状态',()=>navigate('caches'),g));if(list.has_more)message('当前显示前 100 份缓存。');
  }
  function versions(data){return {cache_id:data.cache.cache_id,expected_revision:data.cache.revision,expected_processing_revision:data.bindings.revision,expected_model_revision:data.model_revision};}
- async function process(data,kind,g){const r=await call('cache_workbench_process',{...versions(data),action:kind,operation_id:operation()});if(g!==generation)return;message(r.state==='blocked'?'尚未配置模型，请先完成模型配置。':`任务状态：${r.state}。可刷新查看结果。`);}
+ async function process(data,kind,g){const r=await call('cache_workbench_process',{...versions(data),action:kind,operation_id:operation()});if(g!==generation)return;message(r.state==='blocked'?(r.reason==='PROFILE_CONFIGURATION'?'该文件已作为画像配置维护，不参与记忆压缩。':'尚未配置模型，请先完成模型配置。'):`任务状态：${r.state}。可刷新查看结果。`);}
  function editCache(data,g){const h=data.cache,{d,body}=modal('编辑记忆缓存');const content=field(body,'文件全文',h.content,'textarea'),capacity=field(body,'容量（字符）',h.capacity_chars,'number'),threshold=field(body,'压缩阈值（10–100%）',h.compress_at*100,'number');capacity.min=64;capacity.max=100000;threshold.min=10;threshold.max=100;
   const auto=e('input');auto.type='checkbox';auto.checked=h.auto_compress;const label=e('label','自动压缩');label.prepend(auto);body.append(label);const mode=e('select');for(const [v,t] of [['abstractive','抽象摘要'],['extractive','原文摘录']]){const o=e('option',t);o.value=v;mode.append(o);}mode.value=h.compression_mode;body.append(mode);const reason=field(body,'修改原因','','text');body.append(action('保存新版本',async()=>{await call('cache_workbench_edit',{cache_id:h.cache_id,content:content.value,capacity_chars:Number(capacity.value),auto_compress:auto.checked,compress_at:Number(threshold.value)/100,compression_mode:mode.value,expected_revision:h.revision,reason:reason.value,operation_id:operation()});if(g!==generation)return;d.close();navigate('caches');},g));
  }

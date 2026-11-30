@@ -1,0 +1,57 @@
+"""Native plugin bridge between shared profile variants and existing documents."""
+from .core import fail,digest
+from .profiles import Profiles
+from .config_sync import ConfigDocuments
+
+class ProfileBindings:
+    def __init__(self,store):self.store=store
+    def _read(self,scope,document):
+        return self.store.db.execute('''SELECT r.* FROM profile_binding_heads h JOIN profile_binding_revisions r
+          USING(scope_id,document_id,revision) WHERE h.scope_id=? AND h.document_id=?''',(scope,document)).fetchone()
+    def _file(self,session,scope,binding):
+        profiles=Profiles(self.store);f=profiles.file_get(session,scope,file_id=binding['file_id'])
+        req=self.store.db.execute('SELECT * FROM profile_delivery_requests WHERE job_id=? AND scope_id=?',(binding['delivery_job_id'],scope)).fetchone()
+        if not req or req['principal_id']!=session.principal_id or f['visibility']!='shared' or f['preset_id']!=req['preset_id']:fail('PROFILE_BINDING_UNTRUSTED','Existing profile binding is outside the host identity.')
+        context=profiles.context(session,scope,preset_id=req['preset_id'])
+        if not any(item['id']==f['id'] for item in context['files']):fail('PROFILE_ACTIVE_CONTEXT_CHANGED','Applied profile slot was disabled or overridden; review it explicitly.')
+        return f
+    def guard(self,session,scope,document):
+        binding=self._read(scope,document['id'])
+        if not binding:return
+        f=self._file(session,scope,binding)
+        original=Profiles(self.store).file_get(session,scope,file_id=f['id'],file_revision=binding['file_revision'])
+        if f['content']!=original['content'] and not (document['source']['content']==f['content'] and document['baseline']['state']=='adopt_local'):
+            fail('PROFILE_ACTIVE_CHANGED','Profile changed after the document intent; preserve both versions.')
+    def _append(self,session,scope,binding,doc,f,reason):
+        ver=binding['revision']+1
+        self.store.db.execute('INSERT INTO profile_binding_revisions VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',(scope,doc['id'],ver,binding['delivery_job_id'],f['id'],f['revision'],doc['source_id'],doc['source']['revision'],doc['revision'],session.principal_id,reason,self.store.clock()))
+        self.store.db.execute('UPDATE profile_binding_heads SET revision=? WHERE scope_id=? AND document_id=?',(ver,scope,doc['id']))
+    def reconcile(self,session,scope,document_id):
+        with self.store.transaction():
+            self.store._admin(session);self.store._authorize(session,scope,'write')
+            binding=self._read(scope,document_id)
+            if not binding:return {'state':'unbound','blocked':False}
+            f=self._file(session,scope,binding);docs=ConfigDocuments(self.store);doc=docs.get(session,scope,document_id=document_id)
+            if doc['source_id']!=binding['source_id']:fail('PROFILE_BINDING_UNTRUSTED','Document source identity changed.')
+            if doc['baseline']['state']=='conflict':return {'state':'conflict','blocked':True}
+            file_changed=f['revision']!=binding['file_revision'];doc_changed=doc['source']['revision']!=binding['source_revision']
+            confirmed=doc['baseline']['state']=='synced' and doc['baseline']['content']==doc['source']['content']
+            if f['content']==doc['source']['content']:
+                if confirmed and (file_changed or doc_changed or doc['revision']!=binding['document_revision']):self._append(session,scope,binding,doc,f,'Confirmed matching profile and configuration')
+                return {'state':'files_confirmed' if confirmed else 'pending','blocked':False}
+            if file_changed and doc_changed:
+                base=doc['baseline']
+                docs._baseline(session,doc,base['content'],base['local_content'],base['remote_content'],base['remote_blob_id'],'conflict','profile-variant-conflict:'+digest([document_id,f['revision'],doc['source']['revision']]))
+                return {'state':'conflict','blocked':True}
+            if doc_changed:
+                if not confirmed:return {'state':'document_pending','blocked':False}
+                Profiles(self.store).file_edit(session,scope,file_id=f['id'],content=doc['source']['content'],enabled=f['enabled'],load_order=f['load_order'],expected_revision=f['revision'],reason='Confirmed native configuration revision '+str(doc['source']['revision']),operation_id='profile-pull:'+document_id+':'+str(binding['revision'])+':'+str(doc['source']['revision']))
+                f=Profiles(self.store).file_get(session,scope,file_id=f['id']);self._append(session,scope,binding,doc,f,'Confirmed endpoint revision returned to existing variant')
+                return {'state':'pulled','blocked':False}
+            if file_changed:
+                pending=self.store.db.execute('SELECT 1 FROM plugin_sync_attempts a LEFT JOIN plugin_sync_results r ON r.attempt_id=a.id WHERE a.document_id=? AND r.attempt_id IS NULL',(document_id,)).fetchone()
+                if not confirmed or pending:return {'state':'previous_delivery_pending','blocked':True}
+                docs.write(session,scope,document_id=document_id,content=f['content'],expected_revision=doc['source']['revision'],reason='Applied shared profile variant changed',operation_id='profile-push:'+document_id+':'+str(binding['revision'])+':'+str(f['revision']))
+                doc=docs.get(session,scope,document_id=document_id);self._append(session,scope,binding,doc,f,'Existing variant desired state queued for native synchronization')
+                return {'state':'profile_staged','blocked':False}
+            return {'state':'conflict','blocked':True}

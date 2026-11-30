@@ -42,6 +42,7 @@ class ServiceTests(unittest.TestCase):
         status,context=self.call('profile_context')
         self.assertEqual(status,200);self.assertEqual(context['result']['files'][0]['content'],'Synthetic private style')
         self.assertEqual(self.call('profile_context',principal_id=self.owner.principal_id)[0],400)
+        self.assertEqual(self.call('profile_delivery_stage',preset_id=preset,plan_digest='0'*64,reason='Not an administrator',operation_id='forbidden-stage')[0],403)
         status,history=self.call('profile_file_history',file_id=key)
         self.assertEqual(status,200);self.assertEqual(len(history['result']['items']),1)
         self.assertEqual(self.store.db.execute('SELECT count(*) FROM sources').fetchone()[0],0)
