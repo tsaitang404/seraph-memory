@@ -1,21 +1,24 @@
 import {createKnowledgeUI} from './knowledge-ui.mjs';
 import {createProcessingUI} from './processing-ui.mjs';
+import {createSettingsUI} from './settings-ui.mjs';
 let renderTicket=0;
 let identity=null,page=location.hash.slice(1)||'overview',scope=null;
 const $=s=>document.querySelector(s), view=$('#view');
 function element(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;}
 function message(text,error=false){$('#message').textContent=text;$('#message').className=error?'error':'';}
-function loggedOut(){renderTicket++;knowledgeUI.clear();processingUI.clear();identity=null;view.replaceChildren();$('#app').hidden=true;$('#login').hidden=false;$('#connection').textContent='未登录';}
+function loggedOut(){renderTicket++;knowledgeUI.clear();processingUI.clear();settingsUI.clear();identity=null;view.replaceChildren();$('#app').hidden=true;$('#login').hidden=false;$('#connection').textContent='未登录';}
 async function request(path,data){const options={credentials:'same-origin',cache:'no-store',headers:{}};if(data!==undefined){options.method='POST';options.headers['Content-Type']='application/json';if(identity)options.headers['X-CSRF-Token']=identity.csrf;options.body=JSON.stringify(data);}const response=await fetch(path,options);const body=await response.json();if(!response.ok){if(response.status===401&&path!=='/auth/login')loggedOut();throw new Error(body.error||'请求未完成');}return body;}
 async function call(name,args={}){return (await request('/api/call',{name,arguments:{scope_id:scope,...args}})).result;}
 function card(title,subtitle){const box=element('article',undefined,'card');box.append(element('h2',title));if(subtitle)box.append(element('p',subtitle));view.append(box);return box;}
 function button(text,fn){const b=element('button',text);b.addEventListener('click',async()=>{b.disabled=true;try{await fn();}catch(e){message('操作未完成：'+e.message,true);}finally{b.disabled=false;}});return b;}
 const knowledgeUI=createKnowledgeUI({view,call,element,button,message,navigate});
 const processingUI=createProcessingUI({view,call,element,button,message,navigate});
+const settingsUI=createSettingsUI({view,call,element,button,message});
 function navigate(next){if(location.hash!=='#'+next)location.hash=next;else{page=next;render().catch(e=>message(e.message,true));}}
 window.addEventListener('hashchange',()=>{page=location.hash.slice(1)||'overview';if(identity)render().catch(e=>message(e.message,true));});
 async function session(){identity=await request('/api/session');scope=identity.scope_ids[0];$('#username').textContent=identity.username;$('#login').hidden=true;$('#app').hidden=false;$('#connection').textContent='已认证 · 线上数据';await render();}
-async function render(){const ticket=++renderTicket;knowledgeUI.deactivate();processingUI.deactivate();view.replaceChildren();message('');document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('active',b.dataset.page===page));const titles={overview:'工作台',caches:'L1 记忆缓存',entities:'实体列表',memories:'L2 记忆数据库',graph:'L3 知识图谱',documents:'技能与画像同步',plugins:'插件管理',skills:'处理 Skill'};$('#title').textContent=titles[page];
+async function render(){const ticket=++renderTicket;knowledgeUI.deactivate();processingUI.deactivate();settingsUI.deactivate();view.replaceChildren();message('');document.querySelectorAll('[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===page));const titles={overview:'工作台',caches:'L1 记忆缓存',entities:'实体列表',memories:'L2 记忆数据库',graph:'L3 知识图谱',documents:'技能与画像同步',plugins:'插件管理',skills:'处理 Skill',settings:'设置'};$('#title').textContent=titles[page];
+ if(page==='settings')return settingsUI.render();
  if(page==='caches')return processingUI.renderCaches();
  if(page==='skills')return processingUI.renderSkills();
  if(page==='memories')return knowledgeUI.renderL2();
@@ -26,7 +29,7 @@ async function render(){const ticket=++renderTicket;knowledgeUI.deactivate();pro
  if(page==='plugins'){const data=await call('plugin_list');if(ticket!==renderTicket)return;for(const item of data.items||data.plugins||[]){const c=card(item.manifest?.name||item.plugin_id||item.id||item.name,item.enabled?'已启用':'未启用');c.append(element('pre',JSON.stringify(item,null,2)));}return;}}
 $('#login-form').addEventListener('submit',async e=>{e.preventDefault();const form=e.currentTarget,b=form.querySelector('button');b.disabled=true;$('#login-error').textContent='';try{const fields=new FormData(form);await request('/auth/login',{username:fields.get('username'),password:fields.get('password')});form.reset();await session();}catch{$('#login-error').textContent='登录失败，请核对账号和密码；连续失败后请稍后再试。';}finally{b.disabled=false;}});
 $('#logout').addEventListener('click',async()=>{try{await request('/auth/logout',{});loggedOut();}catch(e){message(e.message,true);}});
-document.querySelectorAll('nav button').forEach(b=>b.addEventListener('click',()=>{navigate(b.dataset.page);}));
+document.querySelectorAll('[data-page]').forEach(b=>b.addEventListener('click',()=>{navigate(b.dataset.page);}));
 $('#password-button').addEventListener('click',()=>{$('#password-form').reset();$('#password-error').textContent='';$('#password-dialog').showModal();});$('#cancel-password').addEventListener('click',()=>$('#password-dialog').close());
 $('#password-form').addEventListener('submit',async e=>{e.preventDefault();const fields=new FormData(e.currentTarget);if(fields.get('new_password')!==fields.get('confirmation')){$('#password-error').textContent='两次新密码不一致。';return;}try{await request('/auth/password',{old_password:fields.get('old_password'),new_password:fields.get('new_password')});e.currentTarget.reset();$('#password-dialog').close();loggedOut();}catch{$('#password-error').textContent='修改失败，请核对当前密码及密码长度。';}});
 session().catch(()=>loggedOut());

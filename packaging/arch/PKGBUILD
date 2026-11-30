@@ -2,7 +2,7 @@
 # Standard makepkg recipe: no downloads, dependency installation or service hooks.
 pkgname=seraph-memory
 pkgver=0.3.0
-pkgrel=24
+pkgrel=25
 pkgdesc='Independent memory platform core and offline migration tools (preview)'
 arch=('any')
 url='https://github.com/tsaitang404/seraph-memory'
@@ -14,7 +14,7 @@ checkdepends=('nodejs' 'python-yaml')
 optdepends=('nodejs: generate optional Trilium backend script modules')
 options=('!strip')
 source=("${pkgname}-${pkgver}-${pkgrel}.tar.gz")
-sha256sums=('3719c4506fa87f846aafed91b6ea695abd440d50830af8bc846694a100a6b3e3')
+sha256sums=('181222bc36160f711a61c5bbacf22624e32f61be18ae9034f33b29915aa4579f')
 
 check() {
   cd "${srcdir}/${pkgname}-${pkgver}"
