@@ -8,10 +8,10 @@ from .client import ClientError
 
 
 class NativePluginWorker:
-    def __init__(self,store,*,resolver,files_factory=None,git_resolver=None,git_fetcher_factory=None,git_writer_factory=None):
+    def __init__(self,store,*,resolver,files_factory=None,git_resolver=None,git_fetcher_factory=None,git_writer_factory=None,plugin_http_transport=None):
         self.store=store;self.plugins=PluginRegistry(store);self.resolver=resolver
         self.git_resolver=git_resolver or (lambda ref:None);self.git_fetcher_factory=git_fetcher_factory;self.git_writer_factory=git_writer_factory
-        self.files_factory=files_factory or self._hermes_files
+        self.files_factory=files_factory or self._hermes_files;self.plugin_http_transport=plugin_http_transport
     def _hermes_files(self,home):
         try:from tools.memory_tool_store import MemoryStore
         except ImportError:raise PlatformError('PLUGIN_AGENT_UNAVAILABLE','Hermes file adapter is not installed.') from None
@@ -79,7 +79,12 @@ class NativePluginWorker:
         with self.store.transaction():self._save(scope,kind+'_pending',list(dict.fromkeys([*self._state(scope,kind+'_pending',[]),key])))
     def documents(self,session,scope,limit=5):
         h=self.plugins.require(session,scope,'hermes','files.read','files.write');t=self.plugins.require(session,scope,'trilium','notes.read','notes.write')
-        config=t['config'];remote=TriliumConnector(config['endpoint'],config['instance_id'],config['credential_ref'],self.resolver,timeout=15,allow_writes=True)
+        config=t['config']
+        from .plugin_sdk import NativePluginHost
+        host=NativePluginHost(self.store,resolve_secret=self.resolver,http_transport=self.plugin_http_transport)
+        binding=host.bind(session,scope,plugin_id='trilium',configuration_revision=t['revision'],capabilities=['notes.read','notes.write'])
+        transport=host.trilium_transport(binding,timeout=15)
+        remote=TriliumConnector(config['endpoint'],config['instance_id'],config['credential_ref'],lambda _:None,timeout=15,allow_writes=True,host_request=transport.request_json)
         sync=DocumentSync(self.store,files=self.files_factory(h['config']['home']),remote=remote);out=[]
         from .profile_delivery import ProfileApply
         profile=ProfileApply(self.store,files=sync.files,remote=remote).process_one(session,scope)

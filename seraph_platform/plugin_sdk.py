@@ -25,18 +25,28 @@ CORE_CAPABILITIES={
 
 class NativePluginHost:
     api_version=API_VERSION
-    def __init__(self,store):self._store=store
+    def __init__(self,store,*,resolve_secret=None,http_transport=None,clock=None):
+        self._store=store;self._network_options=dict(resolve_secret=resolve_secret,transport=http_transport,clock=clock);self._network=None
     def bind(self,session,scope_id,*,plugin_id,configuration_revision,capabilities):
         revision(configuration_revision)
         if not isinstance(capabilities,(list,tuple)) or not capabilities or any(not isinstance(c,str) for c in capabilities) or len(set(capabilities))!=len(capabilities):fail('PLUGIN_SDK_CAPABILITIES','Supply a nonempty exact capability ceiling.')
-        binding=PluginBinding(self._store,session,scope_id,plugin_id,configuration_revision,frozenset(capabilities))
+        binding=PluginBinding(self._store,session,scope_id,plugin_id,configuration_revision,frozenset(capabilities),host=self)
         binding.check();return binding
+
+    def trilium_transport(self,binding,*,timeout=30):
+        from .plugin_network import PluginNetworkHost
+        if self._network is None:self._network=PluginNetworkHost(self,**self._network_options)
+        handle=self._network.issue(binding)
+        host=self._network
+        class Transport:
+            def request_json(self,payload):return host.request_json(binding,handle,payload,timeout=timeout)
+        return Transport()
 
 
 class PluginBinding:
-    def __init__(self,store,session,scope,plugin,config_revision,capabilities):
+    def __init__(self,store,session,scope,plugin,config_revision,capabilities,*,host):
         self._store=store;self._session=session;self._scope=scope;self._plugin=plugin
-        self._revision=config_revision;self._capabilities=capabilities;self._manifest_digest=None
+        self._revision=config_revision;self._capabilities=capabilities;self._manifest_digest=None;self._host=host
     def check(self,*capabilities):
         if not set(capabilities)<=self._capabilities:fail('PLUGIN_SDK_CAPABILITY','Operation exceeds this binding capability ceiling.')
         with self._store.transaction():

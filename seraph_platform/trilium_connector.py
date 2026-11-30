@@ -20,7 +20,7 @@ class TriliumObservation:
 
 
 class TriliumConnector:
-    def __init__(self, endpoint, instance_id, credential_ref, resolver, *, timeout=30,allow_writes=False):
+    def __init__(self, endpoint, instance_id, credential_ref, resolver, *, timeout=30,allow_writes=False,host_request=None):
         try:
             if not isinstance(endpoint,str) or any(ord(c)<=32 or ord(c)==127 for c in endpoint):
                 raise ValueError()
@@ -33,12 +33,12 @@ class TriliumConnector:
             origin = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, '', '', ''))
             # Reuse the common HTTPS/loopback, secret-reference and timeout rules.
             PlatformClient(origin, instance_id, credential_ref, resolver, timeout=timeout)
-            if type(allow_writes) is not bool:raise ValueError()
+            if type(allow_writes) is not bool or (host_request is not None and not callable(host_request)):raise ValueError()
         except (ValueError, TypeError, AttributeError, ClientError):
             raise ClientError('TRILIUM_CONNECTOR_CONFIGURATION') from None
         self.endpoint, self.instance_id = endpoint, instance_id
         self._reference, self._resolver, self._timeout = credential_ref, resolver, timeout
-        self.allow_writes=allow_writes
+        self.allow_writes=allow_writes;self._host_request=host_request
         self.binding_id = hashlib.sha256(json.dumps([endpoint, instance_id, credential_ref]).encode()).hexdigest()
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
@@ -46,6 +46,10 @@ class TriliumConnector:
         try:body=json.dumps(payload,ensure_ascii=False,allow_nan=False).encode()
         except (ValueError,TypeError,UnicodeError):raise ClientError('TRILIUM_CONNECTOR_ARGUMENTS') from None
         if len(body)>2097152:raise ClientError('TRILIUM_REQUEST_TOO_LARGE')
+        if self._host_request is not None:
+            from .core import PlatformError
+            try:return self._host_request(payload)
+            except PlatformError as error:raise ClientError(error.code) from None
         try:
             token = self._resolver(self._reference)
             if not isinstance(token, str) or not re.fullmatch(r'[A-Za-z0-9_+/=-]{16,2040}', token):
