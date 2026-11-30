@@ -12,3 +12,5 @@
 fieldset{border:1px solid #e3e8eb;border-radius:8px;margin:20px 0;padding:18px}legend{color:#246d5b;font-weight:600}.account [data-page].active{background:#e8f2ee;color:#246d5b}
 
 fieldset{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}fieldset label{margin:5px 0}@media(max-width:800px){fieldset{grid-template-columns:1fr}}
+
+.oauth-page{padding:32px 20px}.oauth-page main{margin:0 auto;max-width:680px}.oauth-page #callback{overflow-wrap:anywhere}.oauth-page fieldset label{display:flex;align-items:center;gap:8px}.oauth-page input[type=checkbox]{display:inline;width:auto;margin:0}.oauth-page button{margin:12px 8px 0 0}.oauth-page #allow{background:var(--green);color:white}

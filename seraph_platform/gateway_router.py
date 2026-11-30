@@ -5,7 +5,7 @@ cache supports delivery retries; after restart only safe receipt metadata remain
 """
 import collections,json,hashlib,threading
 from contextlib import ExitStack
-from .core import Session,PlatformError,fail,encode,identifier
+from .core import Session,PlatformError,fail,encode,identifier,request_authority
 from .gateway import tool_name
 from .gateway_routing import GatewayRouting,arguments_digest,operation_key
 from .gateway_transport import MCPUpstreamClient,client_lifecycle,record_cleanup,validate_budgets
@@ -78,7 +78,7 @@ class GatewayRouter:
     def call(self,credential,name,envelope):
         if not self._slots.acquire(blocking=False):fail('GATEWAY_BUSY','Upstream call budget is busy; no call was admitted or sent.')
         try:
-            with ExitStack() as leases:return self._call(credential,name,envelope,leases)
+            with request_authority(credential.scope_ids,credential.permissions),ExitStack() as leases:return self._call(credential,name,envelope,leases)
         finally:self._slots.release()
     def _call(self,credential,name,envelope,leases):
         if not isinstance(envelope,dict) or set(envelope)-{'scope_id','arguments','operation_id','approval_id'} or not {'scope_id','arguments','operation_id'}<=set(envelope):fail('GATEWAY_ARGUMENTS','Use the exact gateway argument envelope.')

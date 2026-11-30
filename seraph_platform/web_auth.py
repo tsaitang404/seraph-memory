@@ -3,6 +3,8 @@
 This private database is separate from knowledge exports. No signup endpoint,
 implicit account creation, plaintext passwords or bearer credentials are stored.
 """
+import functools
+import threading
 import hashlib
 import hmac
 import json
@@ -24,9 +26,16 @@ def password_hash(password, salt):
                           maxmem=256*1024*1024, dklen=32)
 
 
+def account_locked(method):
+    @functools.wraps(method)
+    def synchronized(self,*args,**kwargs):
+        with self._lock:return method(self,*args,**kwargs)
+    return synchronized
+
+
 class WebAccounts:
     def __init__(self, path, *, clock=time.time, session_days=90):
-        self.path=Path(path);self.clock=clock
+        self._lock=threading.RLock();self.path=Path(path);self.clock=clock
         if type(session_days) is not int or not 1<=session_days<=90:
             raise ValueError('Session lifetime must be between 1 and 90 days')
         self.lifetime=session_days*86400
@@ -41,7 +50,7 @@ class WebAccounts:
         self.db.row_factory=sqlite3.Row
         self.db.execute('PRAGMA foreign_keys=ON')
         version=self.db.execute('PRAGMA user_version').fetchone()[0]
-        if version not in (0,1):raise ValueError('Unknown account database version')
+        if version not in (0,1,2):raise ValueError('Unknown account database version')
         self.db.executescript('''
         CREATE TABLE IF NOT EXISTS accounts (
           username TEXT PRIMARY KEY, salt BLOB NOT NULL, password_hash BLOB NOT NULL,
@@ -52,10 +61,11 @@ class WebAccounts:
           account_revision INTEGER NOT NULL, created_at REAL NOT NULL, expires_at REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS login_limits (
           bucket TEXT PRIMARY KEY, start REAL NOT NULL, failures INTEGER NOT NULL);
-        PRAGMA user_version=1;
         ''')
+        if version==0:self.db.execute('PRAGMA user_version=1')
         self._dummy_salt=secrets.token_bytes(16)
 
+    @account_locked
     def close(self):self.db.close()
 
     @staticmethod
@@ -70,6 +80,7 @@ class WebAccounts:
             raise ValueError('Password must contain 12 to 1024 characters')
         return value
 
+    @account_locked
     def create(self, username, password, *, principal_id, scope_ids):
         username=self.username(username);self.password(password)
         if not isinstance(principal_id,str) or not principal_id or not scope_ids or not all(isinstance(s,str) and s for s in scope_ids):
@@ -78,6 +89,7 @@ class WebAccounts:
         self.db.execute('INSERT INTO accounts VALUES (?,?,?,?,?,1,1)',
                         (username,salt,password_hash(password,salt),principal_id,json.dumps(sorted(set(scope_ids)))))
 
+    @account_locked
     def change_password(self, username, old_password, new_password):
         username=self.username(username);self.password(new_password)
         row=self.db.execute('SELECT * FROM accounts WHERE username=? AND enabled=1',(username,)).fetchone()
@@ -85,6 +97,7 @@ class WebAccounts:
             raise LoginError('Invalid account or password')
         self.reset_password(username,new_password)
 
+    @account_locked
     def reset_password(self, username, password):
         username=self.username(username);self.password(password);salt=secrets.token_bytes(16)
         encoded=password_hash(password,salt)
@@ -95,6 +108,7 @@ class WebAccounts:
             self.db.execute('DELETE FROM web_sessions WHERE username=?',(username,));self.db.execute('COMMIT')
         except BaseException:self.db.execute('ROLLBACK');raise
 
+    @account_locked
     def login(self, username, password):
         username=self.username(username)
         if not isinstance(password,str) or not 1<=len(password)<=1024:raise LoginError('Invalid account or password')
@@ -116,6 +130,7 @@ class WebAccounts:
         self.db.execute('INSERT INTO web_sessions VALUES (?,?,?,?,?)',(digest,username,row['revision'],now,now+self.lifetime))
         return token
 
+    @account_locked
     def session(self, token):
         if not isinstance(token,str) or not re.fullmatch('[A-Za-z0-9_-]{43}',token):raise LoginError('Login required')
         digest=hashlib.sha256(token.encode()).hexdigest()
@@ -125,5 +140,6 @@ class WebAccounts:
         return {'username':row['username'],'principal_id':row['principal_id'],'scope_ids':json.loads(row['scopes_json']),
                 'expires_at':row['expires_at'],'digest':digest,'csrf':hashlib.sha256(('csrf:'+token).encode()).hexdigest()}
 
+    @account_locked
     def logout(self, token):
         if isinstance(token,str):self.db.execute('DELETE FROM web_sessions WHERE digest=?',(hashlib.sha256(token.encode()).hexdigest(),))

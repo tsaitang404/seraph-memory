@@ -6,6 +6,7 @@ Every access rechecks current database grants, including idempotent replays.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
 import hashlib
@@ -23,6 +24,24 @@ class PlatformError(Exception):
     def __init__(self, code: str, message: str):
         super().__init__(message)
         self.code = code
+
+
+class TokenScopeError(PlatformError):
+    def __init__(self,required_scope):
+        super().__init__('INSUFFICIENT_SCOPE','The delegated token does not allow this operation.')
+        self.required_scope=required_scope
+
+
+_authority=ContextVar('seraph_request_authority',default=None)
+@contextmanager
+def request_authority(scope_ids,permissions):
+    if permissions is None:
+        yield;return
+    previous=_authority.get();scopes=frozenset(scope_ids);rights=frozenset(permissions)
+    if previous is not None:scopes&=previous[0];rights&=previous[1]
+    marker=_authority.set((scopes,rights))
+    try:yield
+    finally:_authority.reset(marker)
 
 
 def fail(code, message):
@@ -240,12 +259,18 @@ class PlatformStore:
         return row
 
     def _admin(self, session):
+        ceiling=_authority.get()
+        if ceiling is not None and 'admin' not in ceiling[1]:raise TokenScopeError('mcp:admin')
         principal = self._principal(session)
         if not principal['admin']:
             fail('FORBIDDEN', 'Administrative identity is required.')
         return principal
 
     def _authorize(self, session, scope_id, permission):
+        ceiling=_authority.get()
+        if ceiling is not None:
+            if scope_id not in ceiling[0]:fail('NOT_FOUND','Scope is unavailable.')
+            if permission not in ceiling[1]:raise TokenScopeError('mcp:read' if permission=='read' else 'mcp:admin' if permission=='maintenance' else 'mcp:write')
         p = self._principal(session)
         scope = self.db.execute('SELECT * FROM scopes WHERE id=? AND workspace_id=?', (scope_id, p['workspace_id'])).fetchone()
         if not scope:

@@ -34,8 +34,10 @@ class Credential:
     principal_id: str
     scope_ids: frozenset
     expires_at: float
+    permissions: frozenset | None = None
 
     def __post_init__(self):
+        if self.permissions is not None and (not isinstance(self.permissions,frozenset) or not self.permissions or not self.permissions <= {'read','write','accept','work','maintenance','admin'}):raise ValueError('Explicit delegated permission ceiling required')
         if not re.fullmatch('[0-9a-f]{64}', self.digest) or not isinstance(self.principal_id, str):
             raise ValueError('Invalid credential metadata')
         if not isinstance(self.scope_ids, frozenset) or not self.scope_ids or not all(isinstance(s,str) and s for s in self.scope_ids):
@@ -46,9 +48,11 @@ class Credential:
 
 class ToolService:
     def __init__(self, store, credentials, *, model_transport=None,legacy_http_bindings=None,
-                 trilium_resolver=None,trilium_read_enabled=False,trilium_write_enabled=False,gateway_routing_enabled=False,gateway_resolver=None,gateway_client_factory=None,gateway_timeout=60,gateway_cleanup_timeout=2):
+                 trilium_resolver=None,trilium_read_enabled=False,trilium_write_enabled=False,gateway_routing_enabled=False,gateway_resolver=None,gateway_client_factory=None,gateway_timeout=60,gateway_cleanup_timeout=2,credential_lookup=None):
         self.store = store
         self.credentials = tuple(credentials)
+        if credential_lookup is not None and not callable(credential_lookup):raise ValueError("A trusted credential lookup is required")
+        self.credential_lookup=credential_lookup
         if len({c.digest for c in self.credentials}) != len(self.credentials):
             raise ValueError('Duplicate credential digest')
         from .legacy_http import LegacyHTTP
@@ -322,17 +326,22 @@ class ToolService:
         matched = None
         for credential in self.credentials:
             if hmac.compare_digest(credential.digest, hashed): matched = credential
+        if matched is None and self.credential_lookup is not None:matched=self.credential_lookup(hashed)
         if matched is None or matched.expires_at <= self.store.clock():
             fail('UNAUTHENTICATED', 'Authentication required.')
         with self.store._lock: self.store._principal(Session(matched.principal_id))
         return matched
 
     def _gateway_authorize(self,credential,scope,permission):
-        if credential not in self.credentials or credential.expires_at<=self.store.clock():fail('UNAUTHENTICATED','Authentication is no longer valid.')
+        current=credential if credential in self.credentials else self.credential_lookup(credential.digest) if self.credential_lookup is not None else None
+        if current!=credential or credential.expires_at<=self.store.clock():fail('UNAUTHENTICATED','Authentication is no longer valid.')
         if self.legacy_http is not None and credential.digest in self.legacy_http.bindings:fail('FORBIDDEN','Legacy credentials cannot route native tools.')
         if not isinstance(scope,str) or scope not in credential.scope_ids:fail('NOT_FOUND','Scope is unavailable.')
         self.store._authorize(Session(credential.principal_id),scope,permission)
     def mcp_descriptors(self,credential,*,cursor=None):
+        from .core import request_authority
+        with request_authority(credential.scope_ids,credential.permissions):return self._mcp_descriptors(credential,cursor=cursor)
+    def _mcp_descriptors(self,credential,*,cursor=None):
         tools=self.descriptors()
         if not self.gateway_router.enabled:
             if cursor is not None:fail('INPUT_INVALID','No cursor for the finite core catalog.')
@@ -475,7 +484,8 @@ class ToolService:
             fail('NOT_FOUND', 'Scope is unavailable.')
         try: signature.bind(Session(credential.principal_id), **arguments)
         except TypeError: fail('INPUT_INVALID', 'Tool arguments do not match its schema.')
-        return method(Session(credential.principal_id), **arguments)
+        from .core import request_authority
+        with request_authority(credential.scope_ids,credential.permissions):return method(Session(credential.principal_id), **arguments)
 
 
 def unique_object(pairs):
@@ -596,25 +606,31 @@ def local_server(service, *, port=0):
 
     # Bound concurrency only in explicitly enabled routing mode. Core-only mode
     # retains its existing serial shutdown/admission contract.
-    import threading
-    class GatewayHTTPServer(ThreadingHTTPServer):
-        request_queue_size=16
-        def __init__(self,*args,**kwargs):
-            self._slots=threading.BoundedSemaphore(16);super().__init__(*args,**kwargs)
-        def process_request(self,request,address):
-            if not self._slots.acquire(blocking=False):
-                body=b'{"error":"SERVER_BUSY"}'
-                try:
-                    request.settimeout(1);request.sendall(b'HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: '+str(len(body)).encode()+b'\r\n\r\n'+body)
-                except OSError:pass
-                self.shutdown_request(request);return
-            try:super().process_request(request,address)
-            except BaseException:self._slots.release();raise
-        def process_request_thread(self,request,address):
-            try:super().process_request_thread(request,address)
-            finally:self._slots.release()
     server_class=GatewayHTTPServer if service.gateway_router.enabled else HTTPServer
     return server_class(('127.0.0.1', port), Handler)
+
+
+
+import threading
+class GatewayHTTPServer(ThreadingHTTPServer):
+    # Drain admitted handlers before callers close their SQLite connections.
+    daemon_threads=False
+    block_on_close=True
+    request_queue_size=16
+    def __init__(self,*args,**kwargs):
+        self._slots=threading.BoundedSemaphore(16);super().__init__(*args,**kwargs)
+    def process_request(self,request,address):
+        if not self._slots.acquire(blocking=False):
+            body=b'{"error":"SERVER_BUSY"}'
+            try:
+                request.settimeout(1);request.sendall(b'HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: '+str(len(body)).encode()+b'\r\n\r\n'+body)
+            except OSError:pass
+            self.shutdown_request(request);return
+        try:super().process_request(request,address)
+        except BaseException:self._slots.release();raise
+    def process_request_thread(self,request,address):
+        try:super().process_request_thread(request,address)
+        finally:self._slots.release()
 
 
 def _load_private_metadata(path):

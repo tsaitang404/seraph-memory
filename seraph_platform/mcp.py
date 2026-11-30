@@ -1,5 +1,5 @@
 """Stateless JSON-response MCP transport adapter; authority stays in ToolService."""
-from .core import PlatformError, encode
+from .core import PlatformError, TokenScopeError, encode
 from . import __version__
 
 VERSIONS = ('2025-11-25', '2025-06-18', '2025-03-26')
@@ -44,12 +44,14 @@ def dispatch(service, credential, message):
         if params['name'] not in service.tools:
             if not service.gateway_router.enabled or not params['name'].startswith('gw_'):return error(request_id,-32602,'Unknown tool')
             try:result=service.gateway_router.call(credential,params['name'],params.get('arguments',{}))
+            except TokenScopeError:raise
             except PlatformError as exc:result={'content':[{'type':'text','text':exc.code}],'isError':True}
             except Exception:return error(request_id,-32603,'Internal error')
             return {'jsonrpc':'2.0','id':request_id,'result':result}
         try:
             value = service.call(credential, params['name'], params.get('arguments',{}))
             result = {'content':[{'type':'text','text':encode(value)}],'isError':False}
+        except TokenScopeError:raise
         except PlatformError as exc:
             result = {'content':[{'type':'text','text':exc.code}],'isError':True}
         except Exception:

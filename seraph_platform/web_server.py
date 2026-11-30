@@ -17,27 +17,30 @@ COOKIE='__Host-seraph_session'
 ASSETS=Path(__file__).with_name('web_assets')
 
 
-def website(service,accounts,*,origin,port=0):
+def website(service,accounts,*,origin,port=0,oauth=None):
     parsed=urlsplit(origin)
     if parsed.scheme!='https' or not parsed.hostname or parsed.path or parsed.query or parsed.fragment or parsed.username or parsed.password:
         raise ValueError('An exact HTTPS public origin is required')
     authority=parsed.netloc
+    from .oauth_http import OAuthHTTP
+    oauth_http=None if oauth is None else OAuthHTTP(oauth,service,origin)
     class Handler(BaseHTTPRequestHandler):
         server_version='Seraph';sys_version=''
         def log_message(self,*args):pass
         def handle_one_request(self):
             self.connection.settimeout(15)
             return super().handle_one_request()
-        def check_host(self):
+        def check_host(self,public=False):
             if self.headers.get_all('Host')!=[authority]:raise LoginError('Invalid host')
-            if self.headers.get('Sec-Fetch-Site')=='cross-site':raise LoginError('Invalid origin')
-        def reply(self,status,body,kind='application/json; charset=utf-8',cookie=None):
-            blob=json.dumps(body,ensure_ascii=False).encode() if kind.startswith('application/json') else body
+            if not public and self.headers.get('Sec-Fetch-Site')=='cross-site':raise LoginError('Invalid origin')
+        def reply(self,status,body,kind='application/json; charset=utf-8',cookie=None,extra=None):
+            blob=b'' if body is None and status in (202,204) else json.dumps(body,ensure_ascii=False).encode() if kind.startswith('application/json') else body
             self.send_response(status);self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(blob)))
             self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff')
             self.send_header('Referrer-Policy','no-referrer');self.send_header('X-Frame-Options','DENY')
             self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
             if cookie is not None:self.send_header('Set-Cookie',cookie)
+            for key,value in (extra or {}).items():self.send_header(key,value)
             self.end_headers();self.wfile.write(blob)
         def cookie(self):
             headers=self.headers.get_all('Cookie',[])
@@ -49,7 +52,7 @@ def website(service,accounts,*,origin,port=0):
             except Exception:return None
         def identity(self):
             self.check_host();identity=accounts.session(self.cookie())
-            service.store._principal(Session(identity['principal_id']))
+            with service.store._lock:service.store._principal(Session(identity['principal_id']))
             return identity
         def body(self):
             if self.headers.get_all('Origin')!=[origin]:raise LoginError('Invalid origin')
@@ -65,6 +68,13 @@ def website(service,accounts,*,origin,port=0):
             if not isinstance(value,dict):raise ValueError('Object required')
             return value
         def do_GET(self):
+            if oauth_http is not None:
+                try:
+                    if oauth_http.handle(self,'GET'):return
+                except (TimeoutError,ConnectionError):self.close_connection=True;return
+                except Exception:self.reply(500,{'error':'INTERNAL_ERROR'});return
+            with service.store._lock:return self.website_GET()
+        def website_GET(self):
             try:
                 self.check_host();path=urlsplit(self.path).path
                 assets={'/':'index.html','/login':'index.html','/app.js':'app.js','/style.css':'style.css'}
@@ -100,13 +110,21 @@ def website(service,accounts,*,origin,port=0):
             except (TimeoutError,ConnectionError):self.close_connection=True
             except Exception:self.reply(500,{'error':'INTERNAL_ERROR'})
         def do_POST(self):
+            if oauth_http is not None:
+                try:
+                    if oauth_http.handle(self,'POST'):return
+                except (TimeoutError,ConnectionError):self.close_connection=True;return
+                except Exception:self.reply(500,{'error':'INTERNAL_ERROR'});return
+            return self.website_POST()
+        def website_POST(self):
             try:
                 self.check_host();body=self.body();path=urlsplit(self.path).path
                 if path=='/auth/login':
                     if set(body)!={'username','password'}:raise ValueError('Invalid fields')
                     token=accounts.login(body['username'],body['password'])
                     # Verify the live platform identity before issuing its session cookie.
-                    try:service.store._principal(Session(accounts.session(token)['principal_id']))
+                    try:
+                        with service.store._lock:service.store._principal(Session(accounts.session(token)['principal_id']))
                     except BaseException:accounts.logout(token);raise
                     return self.reply(200,{'ok':True},cookie=COOKIE+'='+token+'; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age='+str(accounts.lifetime))
                 identity=self.identity();csrf=self.headers.get_all('X-CSRF-Token',[])
@@ -127,7 +145,13 @@ def website(service,accounts,*,origin,port=0):
             except (ValueError,TypeError):self.reply(400,{'error':'INVALID_REQUEST'})
             except (TimeoutError,ConnectionError):self.close_connection=True
             except Exception:self.reply(500,{'error':'INTERNAL_ERROR'})
-    return HTTPServer(('127.0.0.1',port),Handler)
+        def do_OPTIONS(self):
+            try:
+                if oauth_http is not None and oauth_http.handle(self,'OPTIONS'):return
+                self.check_host();self.reply(405,{'error':'METHOD_NOT_ALLOWED'})
+            except LoginError:self.reply(401,{'error':'INVALID_HOST'})
+    from .service import GatewayHTTPServer
+    return (GatewayHTTPServer if oauth is not None else HTTPServer)(('127.0.0.1',port),Handler)
 
 
 def main(argv=None):
@@ -139,7 +163,16 @@ def main(argv=None):
     parser.add_argument('--identity-file',type=Path,help='Explicit existing local identity metadata; only for user-add')
     parser.add_argument('--origin');parser.add_argument('--port',type=int,default=8788)
     parser.add_argument('--session-days',type=int,default=90)
-    args=parser.parse_args(argv);store=accounts=server=None
+    parser.add_argument('--enable-gateway-routing',action='store_true')
+    parser.add_argument('--gateway-secrets',type=Path,help='Existing outbound credential reference map; never inbound OAuth tokens')
+    parser.add_argument('--gateway-timeout',type=float,default=60)
+    parser.add_argument('--gateway-cleanup-timeout',type=float,default=2)
+    parser.add_argument('--enable-oauth',action='store_true',help='Opt in to local-account OAuth on /mcp')
+    parser.add_argument('--oauth-owner',help='Existing workspace administrator principal ID')
+    parser.add_argument('--oauth-registration',action='store_true',help='Explicitly enable bounded dynamic client registration')
+    parser.add_argument('--oauth-access-seconds',type=int,default=900)
+    parser.add_argument('--oauth-refresh-days',type=int,default=90)
+    args=parser.parse_args(argv);store=accounts=server=oauth=None
     try:
         if not args.database.is_file() or args.database.is_symlink():raise ValueError('Explicit existing knowledge database required')
         store=PlatformStore(args.database);accounts=WebAccounts(args.accounts,session_days=args.session_days)
@@ -158,12 +191,20 @@ def main(argv=None):
             if args.action=='user-add':accounts.create(args.username,password,principal_id=args.principal,scope_ids=args.scope)
             else:accounts.reset_password(args.username,password)
             print('账号已保存；现有会话已按操作要求失效。');return 0
-        service=ToolService(store,[]);server=website(service,accounts,origin=args.origin,port=args.port)
+        if args.enable_oauth:
+            if not args.oauth_owner:raise ValueError('Explicit existing OAuth owner required')
+            from .oauth_store import OAuthStore
+            oauth=OAuthStore(store,accounts,issuer=args.origin,owner_principal_id=args.oauth_owner,allow_registration=args.oauth_registration,access_seconds=args.oauth_access_seconds,refresh_days=args.oauth_refresh_days)
+        elif args.oauth_owner or args.oauth_registration:raise ValueError('OAuth is not enabled')
+        from .service import load_secret_map
+        resolver=(lambda ref:load_secret_map(args.gateway_secrets).get(ref)) if args.gateway_secrets else None
+        service=ToolService(store,[],gateway_routing_enabled=args.enable_gateway_routing,gateway_resolver=resolver,gateway_timeout=args.gateway_timeout,gateway_cleanup_timeout=args.gateway_cleanup_timeout);server=website(service,accounts,origin=args.origin,port=args.port,oauth=oauth)
         _serve_until_signal(server);return 0
     except (ValueError,LoginError,PlatformError):
         print('无法完成操作，请检查配置、账号及已有身份权限。');return 1
     finally:
         if server is not None:server.server_close()
+        if oauth is not None:oauth.close()
         if accounts is not None:accounts.close()
         if store is not None:store.close()
 

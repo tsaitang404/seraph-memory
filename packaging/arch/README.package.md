@@ -53,3 +53,5 @@ RELEASE-MANIFEST.json 记录源码文件摘要、基线提交与是否含工作�
 或修改任何目标。旧候选包不覆盖；安装仍不启动服务或执行正式迁移。
 
 原生配置/图谱同步使用 `python -m seraph_platform.plugin_worker`，须显式配置现有身份、空间及私有 Trilium 凭据映射。Hermes 文件适配器复用已安装 Hermes 的文件锁；没有该 Agent 时只报告插件不可用，不自动安装。详见 native-sync-plugins.md。
+
+修订 54 增加入站本地账号 OAuth（默认关闭）、授权确认页和权限上限；知识 schema 仍为 41，只有显式启用 OAuth 时扩展独立账号库到版本 2。详见 docs/design/mcp-inbound-oauth.md。上游 OAuth、客户端完整管理 UI 和真实线上迁移尚未完成；本轮不安装候选或切换服务。
