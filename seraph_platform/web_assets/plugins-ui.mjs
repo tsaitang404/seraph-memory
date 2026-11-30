@@ -1,5 +1,5 @@
 /* Packaged plugins only. Reading never approves upgrades or changes permissions. */
-const CAPABILITIES={'upstreams.read':'读取 MCP 上游','upstreams.configure':'配置 MCP 上游','tools.verify':'验证指定只读 MCP 工具','files.read':'读取已绑定文件','files.write':'写入已绑定文件','notes.read':'读取已绑定笔记','notes.write':'写入已绑定笔记','graph.sync':'知识图谱同步','repository.read':'读取 Git 仓库','repository.write':'写入 Git 仓库'};
+const CAPABILITIES={'tools.route':'路由明确授权的 MCP 工具','tools.write':'路由逐次审批的 MCP 写工具','upstreams.read':'读取 MCP 上游','upstreams.configure':'配置 MCP 上游','tools.verify':'验证指定只读 MCP 工具','files.read':'读取已绑定文件','files.write':'写入已绑定文件','notes.read':'读取已绑定笔记','notes.write':'写入已绑定笔记','graph.sync':'知识图谱同步','repository.read':'读取 Git 仓库','repository.write':'写入 Git 仓库'};
 const FIELDS={hermes:[['profile_id','Hermes Profile 标识'],['home','Hermes 已有目录']],trilium:[['instance_id','Trilium 实例标识'],['endpoint','Trilium 既有地址'],['credential_ref','Trilium 已有凭据引用']],git:[['repository_label','Git 仓库逻辑名称'],['endpoint','Git 仓库 HTTPS 地址'],['branch','Git 完整分支引用'],['username','Git 认证用户名'],['credential_ref','Git 已有凭据引用'],['auth','Git 认证方式']]};
 export function createPluginsUI({view,call,element:e,button,message,navigate}){
  let generation=0;const dialogs=new Set();const alive=g=>g===generation;

@@ -6,7 +6,7 @@ calling identity and credential scope ceiling are server-controlled.
 from dataclasses import dataclass
 import hashlib
 import hmac
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from http.server import HTTPServer, ThreadingHTTPServer, BaseHTTPRequestHandler
 import inspect
 import json
 import math
@@ -46,7 +46,7 @@ class Credential:
 
 class ToolService:
     def __init__(self, store, credentials, *, model_transport=None,legacy_http_bindings=None,
-                 trilium_resolver=None,trilium_read_enabled=False,trilium_write_enabled=False):
+                 trilium_resolver=None,trilium_read_enabled=False,trilium_write_enabled=False,gateway_routing_enabled=False,gateway_resolver=None,gateway_client_factory=None):
         self.store = store
         self.credentials = tuple(credentials)
         if len({c.digest for c in self.credentials}) != len(self.credentials):
@@ -104,7 +104,21 @@ class ToolService:
         self.git_publication=GitPublication(store)
         from .gateway import Gateway
         self.gateway=Gateway(store)
+        from .gateway_routing import GatewayRouting
+        from .gateway_router import GatewayRouter
+        self.gateway_routing=GatewayRouting(store)
+        self.gateway_router=GatewayRouter(store,authorize=self._gateway_authorize,enabled=gateway_routing_enabled,resolve_secret=gateway_resolver,client_factory=gateway_client_factory)
         self.tools = {
+            'gateway_route_preview':(self.gateway_routing.preview,'Administrator previews exact discovered tool, mode and existing caller identities. Upstream annotations do not grant access; no network or mutation.'),
+            'gateway_route_apply':(self.gateway_routing.apply,'Administrator applies an exact CAS/digest-reviewed per-tool ACL. Default deny; write routes additionally require tools.write. Saves no network credentials and changes no core or Hermes grants.'),
+            'gateway_route_list':(self.gateway_routing.routes,'Administrator pages scoped immutable-head route metadata. Disabled/stale routes never authorize upstream access.'),
+            'gateway_call_approval_preview':(self.gateway_routing.approval_preview,'Administrator previews exact write call arguments, caller, operation ID and reviewed route. Preview arguments are transient and never stored; no network.'),
+            'gateway_call_approval_apply':(self.gateway_routing.approval_apply,'Administrator explicitly approves one exact write call for at most 15 minutes. Existing purpose is reused; no upstream credential creation. Does not call the tool or store raw arguments.'),
+            'gateway_call_approval_get':(self.gateway_routing.approval_get,'Read own or administrator one-call approval metadata and consumption/expiry. Does not return credentials or argument bodies.'),
+            'gateway_call_status':(self.gateway_routing.call_status,'Read own or administrator durable call receipt. Issued unknown calls must not be replayed; bodies are not stored. Core task success is not remote confirmation.'),
+            'gateway_call_lookup':(self.gateway_routing.lookup,'Find this identity call receipt by its exact operation ID after timeout or lost response. Never resends or exposes argument/result bodies.'),
+            'gateway_call_list':(self.gateway_routing.calls,'Page own routed calls, or an administrator-selected existing caller, with issued/completed/unknown receipts. No raw arguments/results and no retries.'),
+            'gateway_call_cancel_unissued':(self.gateway_routing.cancel_unissued,'Cancel only an owned or administrator call with no issued attempt. Atomically prevents a paused caller sending later; cannot cancel or retry an already issued remote call.'),
             'gateway_request_list':(self.gateway.requests,'Page this identity durable gateway requests, including failures after restart. Metadata only, no raw upstream responses, sessions or credentials.'),
             'gateway_upstream_history':(self.gateway.history,'Page immutable scoped upstream metadata revisions for audit and repair. Viewing never restores a configuration or creates a replacement.'),
             'gateway_upstream_get':(self.gateway.get,'Read scoped existing upstream metadata and historical discovery/verification state. Does not connect; configured/tools_loaded are not call_verified.'),
@@ -302,6 +316,37 @@ class ToolService:
         with self.store._lock: self.store._principal(Session(matched.principal_id))
         return matched
 
+    def _gateway_authorize(self,credential,scope,permission):
+        if credential not in self.credentials or credential.expires_at<=self.store.clock():fail('UNAUTHENTICATED','Authentication is no longer valid.')
+        if self.legacy_http is not None and credential.digest in self.legacy_http.bindings:fail('FORBIDDEN','Legacy credentials cannot route native tools.')
+        if not isinstance(scope,str) or scope not in credential.scope_ids:fail('NOT_FOUND','Scope is unavailable.')
+        self.store._authorize(Session(credential.principal_id),scope,permission)
+    def mcp_descriptors(self,credential,*,cursor=None):
+        tools=self.descriptors()
+        if not self.gateway_router.enabled:
+            if cursor is not None:fail('INPUT_INVALID','No cursor for the finite core catalog.')
+            return {'tools':tools}
+        try:tools+=self.gateway_router.descriptors(credential)
+        except PlatformError as error:
+            if cursor is not None:fail('GATEWAY_CATALOG_CHANGED','Gateway availability changed; restart listing.')
+            return {'tools':tools,'_meta':{'seraph.gateway_error':error.code}}
+        fingerprint=hashlib.sha256((credential.digest+json.dumps(tools,sort_keys=True,ensure_ascii=False,separators=(',',':'))).encode()).hexdigest();offset=0
+        if cursor is not None:
+            if not isinstance(cursor,str) or not re.fullmatch(r'[0-9]{1,6}:[0-9a-f]{64}',cursor):fail('INPUT_INVALID','Use the current returned catalog cursor.')
+            n,previous=cursor.split(':')
+            if previous!=fingerprint:fail('GATEWAY_CATALOG_CHANGED','Authorized tools changed; restart listing.')
+            offset=int(n)
+            if offset>=len(tools):fail('INPUT_INVALID','Catalog cursor is outside the result.')
+        selected=[];size=0
+        for tool in tools[offset:offset+50]:
+            item_size=len(encode(tool).encode())
+            if selected and size+item_size>786432:break
+            if item_size>786432:fail('GATEWAY_CATALOG_SIZE','Tool descriptor exceeds the response budget.')
+            selected.append(tool);size+=item_size
+        page={'tools':selected}
+        if offset+len(selected)<len(tools):page['nextCursor']=str(offset+len(selected))+':'+fingerprint
+        return page
+
     def descriptors(self):
         result = []
         for name, (method, description) in self.tools.items():
@@ -352,8 +397,14 @@ class ToolService:
                     properties[key]={'type':'array','minItems':1,'maxItems':2,'items':{'type':'object','properties':{'document_id':{'type':'string'},'source_revision':{'type':'integer','minimum':1},'document_revision':{'type':'integer','minimum':1}},'required':['document_id','source_revision','document_revision'],'additionalProperties':False}}
                 elif key=='proof' and name in ('skill_git_preview','skill_git_import','skill_git_bind_release'):
                     properties[key]={'type':'object','description':'Bounded exact algorithm, commit_id, path and base64 commit/trees/blob inclusion proof. No repository identity attestation.'}
-                elif key=='arguments' and name=='gateway_verification_request':
-                    properties[key]={'type':'object','description':'Bounded non-secret synthetic verification arguments; never credentials or real memory.'}
+                elif key=='principal_ids' and name in ('gateway_route_preview','gateway_route_apply'):
+                    properties[key]={'type':'array','items':{'type':'string'},'maxItems':100}
+                elif key=='mode' and name in ('gateway_route_preview','gateway_route_apply'):
+                    properties[key]={'type':'string','enum':['read','write']}
+                elif key=='valid_for' and name=='gateway_call_approval_apply':
+                    properties[key]={'type':'integer','minimum':1,'maximum':900}
+                elif key=='arguments' and name in ('gateway_verification_request','gateway_call_approval_preview','gateway_call_approval_apply'):
+                    properties[key]={'type':'object','description':'Bounded non-secret synthetic verification arguments; never credentials or real memory.' if name=='gateway_verification_request' else 'Exact transient business arguments, up to 128 KiB. Raw values are never stored in approval/audit records.'}
                 elif key in {'body'}:
                     properties[key] = {'type':'object', 'description':'Core assertion body; evidence and identities must be verified independently.'}
                 elif key=='tags':
@@ -374,7 +425,7 @@ class ToolService:
                 else:
                     properties[key] = {'type':['string','null'] if param.default is None else 'string'}
                 if key == 'target_revision' and name == 'skill_restore_draft': properties[key]['minimum'] = 0
-                if key == 'expected_revision' and name in ('automation_policy_configure','model_configuration_configure','skill_save_draft','skill_restore_draft','skill_git_import','git_repository_configure','gateway_upstream_configure','plugin_configure','plugin_review_apply','promotion_policy_configure','trilium_connection_configure','graph_tags_set','graph_view_set'): properties[key]['minimum'] = 0
+                if key == 'expected_revision' and name in ('automation_policy_configure','model_configuration_configure','skill_save_draft','skill_restore_draft','skill_git_import','git_repository_configure','gateway_upstream_configure','gateway_route_apply','plugin_configure','plugin_review_apply','promotion_policy_configure','trilium_connection_configure','graph_tags_set','graph_view_set'): properties[key]['minimum'] = 0
                 if key=='expected_approval_revision': properties[key]['minimum']=0
                 if key in ('skill_revision','expected_processing_revision','expected_model_revision') or key=='expected_revision' and name=='cache_processing_set': properties[key]['minimum'] = 0
                 if key == 'expected_revision' and name=='profile_selection_set': properties[key]['minimum']=0
@@ -530,7 +581,27 @@ def local_server(service, *, port=0):
 
         do_DELETE = do_GET
 
-    return HTTPServer(('127.0.0.1', port), Handler)
+    # Bound concurrency only in explicitly enabled routing mode. Core-only mode
+    # retains its existing serial shutdown/admission contract.
+    import threading
+    class GatewayHTTPServer(ThreadingHTTPServer):
+        request_queue_size=16
+        def __init__(self,*args,**kwargs):
+            self._slots=threading.BoundedSemaphore(16);super().__init__(*args,**kwargs)
+        def process_request(self,request,address):
+            if not self._slots.acquire(blocking=False):
+                body=b'{"error":"SERVER_BUSY"}'
+                try:
+                    request.settimeout(1);request.sendall(b'HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: '+str(len(body)).encode()+b'\r\n\r\n'+body)
+                except OSError:pass
+                self.shutdown_request(request);return
+            try:super().process_request(request,address)
+            except BaseException:self._slots.release();raise
+        def process_request_thread(self,request,address):
+            try:super().process_request_thread(request,address)
+            finally:self._slots.release()
+    server_class=GatewayHTTPServer if service.gateway_router.enabled else HTTPServer
+    return server_class(('127.0.0.1', port), Handler)
 
 
 def _load_private_metadata(path):
@@ -572,7 +643,7 @@ def load_legacy_http_bindings(path):
 
 
 def _serve_until_signal(server):
-    """Stop admission on SIGINT/TERM; let the serial current request finish.
+    """Stop admission on SIGINT/TERM; drain admitted work before closing SQLite.
 
     BaseServer.shutdown must run outside its serving thread. Signal handlers
     only set a flag: they never acquire locks, interrupt a transaction or close it.
@@ -620,6 +691,7 @@ def main(argv=None):
     parser.add_argument('--enable-trilium-write',action='store_true',help='Explicitly permit trusted queued CAS delivery; also requires --enable-trilium-read and a writable connection')
     parser.add_argument('--trilium-secrets',type=Path,help='Private secret-reference map for Trilium observations; not shared implicitly with model credentials')
     parser.add_argument('--legacy-http-bindings',type=Path,help='Optional private explicit credential/scope/import-instance bindings; legacy routes are disabled by default')
+    parser.add_argument('--enable-gateway-routing',action='store_true');parser.add_argument('--gateway-secrets',type=Path,help='Existing outbound MCP reference map; no implicit credential fallback')
     args = parser.parse_args(argv)
     store = server = None
     try:
@@ -637,7 +709,7 @@ def main(argv=None):
         trilium_secrets = None if args.trilium_secrets is None else load_secret_map(args.trilium_secrets)
         service = ToolService(store, credentials, model_transport=transport,legacy_http_bindings=bindings,
             trilium_resolver=None if trilium_secrets is None else lambda ref:trilium_secrets.get(ref),
-            trilium_read_enabled=args.enable_trilium_read,trilium_write_enabled=args.enable_trilium_write)
+            trilium_read_enabled=args.enable_trilium_read,trilium_write_enabled=args.enable_trilium_write,gateway_routing_enabled=args.enable_gateway_routing,gateway_resolver=(lambda ref:load_secret_map(args.gateway_secrets).get(ref)) if args.gateway_secrets else None)
         # Refuse credentials for nonexistent or disabled principals at startup.
         for credential in credentials: store._principal(Session(credential.principal_id))
         server = local_server(service, port=args.port)

@@ -89,7 +89,8 @@ class PluginNetworkHost:
         if type(timeout) is not int or not 1<=timeout<=30:fail('PLUGIN_NETWORK_TIMEOUT','Use a bounded timeout from 1 to 30 seconds.')
         action,body=self._payload(payload);config,record=self._validate(binding,handle)
         capability='notes.write' if action=='compare_replace' else 'notes.read';binding.check(capability)
-        if binding._store.db.in_transaction:fail('PLUGIN_NETWORK_TRANSACTION','Network I/O cannot hold a database transaction open.')
+        with binding._store._lock:
+            if binding._store.db.in_transaction:fail('PLUGIN_NETWORK_TRANSACTION','Network I/O cannot hold a database transaction open.')
         # Revalidate the same existing endpoint with the standalone adapter contract.
         from .trilium_connector import TriliumConnector
         try:TriliumConnector(config['endpoint'],config['instance_id'],config['credential_ref'],lambda _:None,timeout=timeout)
@@ -100,7 +101,8 @@ class PluginNetworkHost:
         except Exception:fail('TRILIUM_CREDENTIAL_UNAVAILABLE','The existing host-managed credential is unavailable.')
         # A secret resolver may block or withdraw authority. Check again at the wire boundary.
         self._validate(binding,handle);binding.check(capability)
-        if binding._store.db.in_transaction:fail('PLUGIN_NETWORK_TRANSACTION','Network I/O cannot hold a database transaction open.')
+        with binding._store._lock:
+            if binding._store.db.in_transaction:fail('PLUGIN_NETWORK_TRANSACTION','Network I/O cannot hold a database transaction open.')
         try:raw=self._transport.send(config['endpoint'],body,'Bearer '+token,timeout=timeout,max_response=8388608)
         except PlatformError:raise
         except Exception:fail('TRILIUM_TRANSPORT_ERROR','Host transport failed; no upstream diagnostics retained.')

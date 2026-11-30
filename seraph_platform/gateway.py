@@ -31,12 +31,12 @@ class Gateway:
         with self.store.transaction():
             self.store._authorize(session,scope_id,'read');row=self._row(scope_id,upstream_id);plugin=self.plugins.inspect(session,scope_id,plugin_id='gateway')
             observed=self.store.db.execute('SELECT o.* FROM gateway_observations o JOIN gateway_requests r ON r.job_id=o.job_id WHERE r.scope_id=? AND r.upstream_id=? AND r.upstream_revision=? AND r.plugin_revision=? ORDER BY o.rowid DESC LIMIT 1',(scope_id,upstream_id,row['revision'],plugin['revision'])).fetchone()
-            verified=None if observed is None else self.store.db.execute('SELECT v.verified_at FROM gateway_verifications v JOIN gateway_requests r ON r.job_id=v.job_id JOIN gateway_observations o ON o.job_id=v.discovery_job_id WHERE r.scope_id=? AND r.upstream_id=? AND r.upstream_revision=? AND r.plugin_revision=? AND o.tools_digest=? ORDER BY v.rowid DESC LIMIT 1',(scope_id,upstream_id,row['revision'],plugin['revision'],observed['tools_digest'])).fetchone()
+            verified=None if observed is None else self.store.db.execute('SELECT v.verified_at FROM gateway_verifications v JOIN gateway_requests r ON r.job_id=v.job_id JOIN gateway_observations o ON o.job_id=v.discovery_job_id WHERE r.scope_id=? AND r.upstream_id=? AND r.upstream_revision=? AND r.plugin_revision=? AND o.tools_digest=? AND o.server_info_json=? AND o.protocol_version=? ORDER BY v.rowid DESC LIMIT 1',(scope_id,upstream_id,row['revision'],plugin['revision'],observed['tools_digest'],observed['server_info_json'],observed['protocol_version'])).fetchone()
             return {'upstream_id':upstream_id,'revision':row['revision'],'owner_principal_id':row['owner_principal_id'],'config':json.loads(row['config_json']),
                 'state':'plugin_disabled' if not plugin['enabled'] else 'call_verified' if verified else 'tools_loaded' if observed else 'configured_not_checked',
                 'discovery_job_id':None if observed is None else observed['job_id'],'tools_count':0 if observed is None else len(json.loads(observed['tools_json'])),
                 'credential_used':None if observed is None else bool(observed['credential_used']),'observed_at':None if observed is None else observed['observed_at'],'verified_at':None if verified is None else verified['verified_at'],
-                'current_connection_unchecked':True,'transparent_calls_enabled':False}
+                'current_connection_unchecked':True,'transparent_calls_enabled':None,'routing_requires_host_and_policy':True}
     def list(self,session,scope_id,*,after='',limit=25):
         if not isinstance(after,str) or len(after)>40 or type(limit) is not int or not 1<=limit<=100:fail('INPUT_INVALID','Use bounded upstream pages.')
         with self.store.transaction():
@@ -115,7 +115,7 @@ class Gateway:
             current=self.get(session,scope_id,upstream_id=upstream_id)
             if current['discovery_job_id'] is None:return {'items':[],'next_after':None}
             observed=self.store.db.execute('SELECT tools_json FROM gateway_observations WHERE job_id=?',(current['discovery_job_id'],)).fetchone();tools=sorted((t for t in json.loads(observed[0]) if t['name']>after),key=lambda t:t['name'])
-            return {'items':[{**t,'name':tool_name(scope_id,upstream_id,t['name']),'upstream_tool_name':t['name'],'verification_selected':t['name']==current['config']['verification_tool']} for t in tools[:limit]],'next_after':tools[limit-1]['name'] if len(tools)>limit else None,'call_routing_enabled':False}
+            return {'items':[{**t,'name':tool_name(scope_id,upstream_id,t['name']),'upstream_tool_name':t['name'],'verification_selected':t['name']==current['config']['verification_tool']} for t in tools[:limit]],'next_after':tools[limit-1]['name'] if len(tools)>limit else None,'call_routing_enabled':None,'descriptors_only':True}
     def process_one(self,session,scope_id,*,client_factory):
         with self.store.transaction():
             self.store._admin(session);job=self.queue.claim(session,scope_id,kinds=['gateway.discover/1','gateway.verify/1'],lease_seconds=600)
@@ -134,7 +134,8 @@ class Gateway:
                 return json.loads(current['config_json'])
         def network_guard():
             config=guard()
-            if self.store.db.in_transaction:fail('GATEWAY_TRANSACTION','Network cannot hold a database transaction open.')
+            with self.store._lock:
+                if self.store.db.in_transaction:fail('GATEWAY_TRANSACTION','Network cannot hold a database transaction open.')
             return config
         try:
             config=guard()
@@ -145,7 +146,7 @@ class Gateway:
             if req['kind']=='discover':outcome={'state':'tools_loaded','tools_count':len(found['tools']),'credential_used':found['credential_used']}
             else:
                 old=self._observation(scope_id,req['upstream_id'],req['discovery_job_id'],req['upstream_revision'],req['plugin_revision'])
-                if digest(found['tools'])!=old['tools_digest']:fail('GATEWAY_CATALOG_CHANGED','Catalog changed; explicitly rediscover before verification.')
+                if digest(found['tools'])!=old['tools_digest'] or encode(found['server_info'])!=old['server_info_json'] or found['protocol_version']!=old['protocol_version']:fail('GATEWAY_CATALOG_CHANGED','Catalog changed; explicitly rediscover before verification.')
                 result=client.call(config['verification_tool'],job['payload']['arguments']);guard()
                 if result.get('isError',False):fail('GATEWAY_TOOL_ERROR','Verification tool returned an upstream business error; not verified.')
                 outcome={'state':'call_verified','tool_name':config['verification_tool'],'result_digest':digest(result)}

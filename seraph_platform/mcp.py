@@ -35,13 +35,18 @@ def dispatch(service, credential, message):
     elif method == 'ping':
         result = {}
     elif method == 'tools/list':
-        if set(params) - {'_meta'}: return error(request_id,-32602,'No pagination cursor is supported for this finite tool list')
-        result = {'tools':service.descriptors()}
+        if set(params)-{'_meta','cursor'} or 'cursor' in params and not isinstance(params['cursor'],str):return error(request_id,-32602,'Invalid listing params')
+        try:result=service.mcp_descriptors(credential,cursor=params.get('cursor'))
+        except PlatformError as exc:return error(request_id,-32602,exc.code)
     elif method == 'tools/call':
         if set(params) - {'name','arguments','_meta'} or not isinstance(params.get('name'),str) or not isinstance(params.get('arguments',{}),dict):
             return error(request_id,-32602,'Invalid tool call params')
         if params['name'] not in service.tools:
-            return error(request_id,-32602,'Unknown tool')
+            if not service.gateway_router.enabled or not params['name'].startswith('gw_'):return error(request_id,-32602,'Unknown tool')
+            try:result=service.gateway_router.call(credential,params['name'],params.get('arguments',{}))
+            except PlatformError as exc:result={'content':[{'type':'text','text':exc.code}],'isError':True}
+            except Exception:return error(request_id,-32603,'Internal error')
+            return {'jsonrpc':'2.0','id':request_id,'result':result}
         try:
             value = service.call(credential, params['name'], params.get('arguments',{}))
             result = {'content':[{'type':'text','text':encode(value)}],'isError':False}

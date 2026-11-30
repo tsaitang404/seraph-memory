@@ -71,7 +71,7 @@ class MCPUpstreamClient:
                 if message.get('method')=='notifications/tools/list_changed':fail('GATEWAY_TOOLS_CHANGED','Tools changed during observation; explicitly discover again.')
                 if message.get('jsonrpc')!='2.0' or not isinstance(message.get('method'),str):fail('GATEWAY_RESPONSE_INVALID','Invalid SSE notification.')
             elif line.startswith(b'data:'):data.append(line[5:].removeprefix(b' '))
-    def _post(self,message):
+    def _post(self,message,*,before_send=None):
         self._guard();token=None
         if self.config['auth']=='bearer':
             try:
@@ -83,6 +83,7 @@ class MCPUpstreamClient:
         if self._session:headers['MCP-Session-Id']=self._session
         if self._version:headers['MCP-Protocol-Version']=self._version
         request=urllib.request.Request(self.config['endpoint'],method='POST',data=encode(message).encode(),headers=headers)
+        if before_send is not None:before_send()
         try:response=self._opener.open(request,timeout=15)
         except urllib.error.HTTPError as error:
             status=error.code;error.close()
@@ -103,9 +104,9 @@ class MCPUpstreamClient:
                         self._session=sessions[0] if sessions else None
         except (OSError,TimeoutError):fail('GATEWAY_TRANSPORT_ERROR','Response was interrupted; no automatic replay.')
         self._guard();return result
-    def rpc(self,method,params):
+    def rpc(self,method,params,*,before_send=None):
         self._counter+=1;request_id='seraph-'+str(self._counter)
-        result=self._post({'jsonrpc':'2.0','id':request_id,'method':method,'params':params})
+        result=self._post({'jsonrpc':'2.0','id':request_id,'method':method,'params':params},before_send=before_send)
         if (result.get('jsonrpc')!='2.0' or 'method' in result or result.get('id')!=request_id or ('result' in result)==('error' in result)):fail('GATEWAY_PROTOCOL','Response does not match this request.')
         if 'error' in result:fail('GATEWAY_RPC_ERROR','Upstream returned a protocol error; diagnostic text withheld.')
         if not isinstance(result['result'],dict):fail('GATEWAY_PROTOCOL','Expected an object result.')
@@ -132,8 +133,8 @@ class MCPUpstreamClient:
             if not isinstance(cursor,str) or not 1<=len(cursor)<=1024 or cursor in cursors:fail('GATEWAY_PAGINATION','Invalid or repeated upstream cursor; partial catalog discarded.')
             cursors.add(cursor)
         fail('GATEWAY_PAGINATION','Pagination limit reached; partial catalog discarded.')
-    def call(self,name,arguments):
+    def call(self,name,arguments,*,before_send=None):
         if self._version is None:fail('GATEWAY_SESSION_REQUIRED','Initialize before calling a tool.')
-        result=self.rpc('tools/call',{'name':name,'arguments':arguments})
+        result=self.rpc('tools/call',{'name':name,'arguments':arguments},before_send=before_send)
         if not isinstance(result.get('content'),list) or 'isError' in result and type(result['isError']) is not bool:fail('GATEWAY_TOOL_RESULT','Invalid tool result.')
         return result
