@@ -17,7 +17,7 @@ function card(title,subtitle){const box=element('article',undefined,'card');box.
 function button(text,fn){const b=element('button',text);b.addEventListener('click',async()=>{b.disabled=true;try{await fn();}catch(e){message('操作未完成：'+e.message,true);}finally{b.disabled=false;}});return b;}
 const knowledgeUI=createKnowledgeUI({view,call,element,button,message,navigate});
 const processingUI=createProcessingUI({view,call,element,button,message,navigate});
-const settingsUI=createSettingsUI({view,call,element,button,message});
+const settingsUI=createSettingsUI({view,call,element,button,message,request});
 const profilesUI=createProfilesUI({view,call,element,button,message});
 const pluginsUI=createPluginsUI({view,call,element,button,message,navigate,onManifestList:pluginNavigation});
 const gatewayUI=createGatewayUI({view,call,element,button,message,navigate});

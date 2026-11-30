@@ -85,5 +85,13 @@ class WebsiteTests(unittest.TestCase):
         self.assertEqual(self.request('/../web_auth.py')[0],401)
         self.assertEqual(self.accounts.db.execute('SELECT count(*) FROM accounts').fetchone()[0],1)
 
+    def test_disabled_oauth_status_requires_login_and_does_not_migrate_accounts(self):
+        self.assertEqual(self.request('/api/oauth/status')[0],401)
+        token,_=self.login();status,body,_=self.request('/api/oauth/status',token=token)
+        self.assertEqual(status,200);self.assertEqual(json.loads(body),{'enabled':False})
+        self.assertEqual(self.accounts.db.execute('PRAGMA user_version').fetchone()[0],1)
+        self.assertEqual(self.accounts.db.execute("SELECT count(*) FROM sqlite_master WHERE name='oauth_clients'").fetchone()[0],0)
+        status,_,headers=self.request('/oauth-management.mjs');self.assertEqual(status,200);self.assertTrue(headers['Content-Type'].startswith('text/javascript'))
+
 
 if __name__=='__main__':unittest.main()

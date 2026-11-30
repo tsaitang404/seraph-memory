@@ -1,7 +1,7 @@
 pkgbase = seraph-memory
 	pkgdesc = Independent memory platform core and offline migration tools (preview)
 	pkgver = 0.3.0
-	pkgrel = 54
+	pkgrel = 56
 	url = https://github.com/tsaitang404/seraph-memory
 	arch = any
 	license = MIT
@@ -14,7 +14,7 @@ pkgbase = seraph-memory
 	optdepends = nodejs: generate optional Trilium backend script modules
 	optdepends = git: native HTTPS Skill repository reads and explicitly approved publication
 	options = !strip
-	source = seraph-memory-0.3.0-54.tar.gz
-	sha256sums = df8afdbb458355d18f8c528588d608328506284d2c236656fabaa0c8d004414e
+	source = seraph-memory-0.3.0-56.tar.gz
+	sha256sums = 0f925bace1925ca9bc20c92e8d408332b43a22462c7f9242083a82e0684fe7cd
 
 pkgname = seraph-memory

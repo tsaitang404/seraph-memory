@@ -116,6 +116,29 @@ class OAuthStore:
             self._owner(session);row=self.db.execute('SELECT * FROM oauth_clients WHERE id=?',(client_id,)).fetchone()
             if row is None or row['revision']!=expected_revision:raise OAuthError('revision_conflict',409)
             self.db.execute('UPDATE oauth_clients SET enabled=?,revision=revision+1 WHERE id=?',(int(enabled),client_id));self._audit('client_enabled' if enabled else 'client_disabled',client_id)
+    def management(self,identity):
+        with self.transaction():
+            account=self._identity(identity)
+            return {'enabled':True,'resource':self.resource,'access_seconds':self.access_seconds,'refresh_days':self.refresh_seconds//86400,'registration_enabled':self.allow_registration,'is_owner':account['principal_id']==self.owner and bool(self.store._principal(Session(account['principal_id']))['admin'])}
+    def _client_plan(self,identity,client_id,enabled,expected_revision):
+        account=self._identity(identity);self._owner(Session(account['principal_id']))
+        if type(enabled) is not bool or type(expected_revision) is not int or not isinstance(client_id,str):raise OAuthError('invalid_request')
+        row=self.db.execute('SELECT * FROM oauth_clients WHERE id=?',(client_id,)).fetchone()
+        if row is None or row['revision']!=expected_revision:raise OAuthError('revision_conflict',409)
+        families=self.db.execute('SELECT * FROM oauth_families WHERE client_id=? ORDER BY id',(client_id,)).fetchall()
+        active=sum(not f['revoked'] and f['expires_at']>self.clock() and self._live(f) for f in families)
+        latest=self.db.execute('SELECT max(created_at) FROM oauth_audit WHERE client_id=?',(client_id,)).fetchone()[0]
+        plan={'client':{**self._client_result(row),'enabled':bool(row['enabled']),'revision':row['revision']},'enabled':enabled,'expected_revision':expected_revision,'grants_total':len(families),'grants_active':active,'authorizations':[{'grant_id':f['id'],'username':f['username'],'scope_ids':json.loads(f['spaces_json']),'scopes':json.loads(f['scopes_json']),'expires_at':f['expires_at'],'active':not f['revoked'] and f['expires_at']>self.clock() and self._live(f)} for f in families],'last_authorization_activity':latest,'existing_grants_will_be_invalidated':True}
+        binding=digest({'plan':plan,'families':[dict(f) for f in families],'session':identity['digest'],'account_revision':account['revision']})
+        return {**plan,'plan_digest':binding}
+    def client_plan(self,identity,client_id,*,enabled,expected_revision):
+        with self.transaction():return self._client_plan(identity,client_id,enabled,expected_revision)
+    def client_apply(self,identity,client_id,*,enabled,expected_revision,plan_digest):
+        with self.transaction():
+            plan=self._client_plan(identity,client_id,enabled,expected_revision)
+            if not isinstance(plan_digest,str) or not hmac.compare_digest(plan['plan_digest'],plan_digest):raise OAuthError('consent_changed',409)
+            self.db.execute('UPDATE oauth_clients SET enabled=?,revision=revision+1 WHERE id=?',(int(enabled),client_id));self._audit('client_enabled' if enabled else 'client_disabled',client_id,identity['username'])
+            return {'client_id':client_id,'enabled':enabled,'revision':expected_revision+1}
     def begin(self,params):
         if not isinstance(params,dict) or set(params)-{'response_type','client_id','redirect_uri','code_challenge','code_challenge_method','state','scope','resource'}:raise OAuthError('invalid_request')
         if params.get('response_type')!='code':raise OAuthError('unsupported_response_type')

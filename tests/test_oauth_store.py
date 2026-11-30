@@ -148,4 +148,29 @@ class OAuthTests(OAuthFixture):
         self.assertEqual(sum(isinstance(v,dict) for v in results),1);self.assertIn('invalid_grant',results)
         issued=next(v for v in results if isinstance(v,dict));self.assertIsNone(self.oauth.credential(hashed(issued['access_token'])))
 
+    def test_client_management_preview_is_readonly_and_invalidates_existing_tokens(self):
+        tokens=self.exchange();before=self.oauth.db.total_changes
+        plan=self.oauth.client_plan(self.identity,self.client,enabled=False,expected_revision=1)
+        self.assertEqual(self.oauth.db.total_changes,before);self.assertEqual(plan['grants_active'],1)
+        self.assertNotIn('secret_hash',str(plan));self.assertNotIn(tokens['access_token'],str(plan))
+        self.oauth.client_apply(self.identity,self.client,enabled=False,expected_revision=1,plan_digest=plan['plan_digest'])
+        self.assertIsNone(self.oauth.credential(hashed(tokens['access_token'])))
+        plan=self.oauth.client_plan(self.identity,self.client,enabled=True,expected_revision=2)
+        self.oauth.client_apply(self.identity,self.client,enabled=True,expected_revision=2,plan_digest=plan['plan_digest'])
+        self.assertIsNone(self.oauth.credential(hashed(tokens['access_token'])))
+    def test_client_management_rejects_changed_activity_or_other_cookie(self):
+        tokens=self.exchange();plan=self.oauth.client_plan(self.identity,self.client,enabled=False,expected_revision=1)
+        self.now+=1;self.refresh(tokens['refresh_token'])
+        self.assert_error('consent_changed',lambda:self.oauth.client_apply(self.identity,self.client,enabled=False,expected_revision=1,plan_digest=plan['plan_digest']))
+        plan=self.oauth.client_plan(self.identity,self.client,enabled=False,expected_revision=1)
+        other=self.a.session(self.a.login('admin','fictional-password-123'))
+        self.assert_error('consent_changed',lambda:self.oauth.client_apply(other,self.client,enabled=False,expected_revision=1,plan_digest=plan['plan_digest']))
+    def test_ordinary_user_can_only_manage_own_grants_not_clients(self):
+        agent=Session(self.store.provision_principal(self.owner,'Fictional reader'));self.store.set_grants(self.owner,agent.principal_id,self.scope,['read'])
+        self.a.create('reader','fictional-password-123',principal_id=agent.principal_id,scope_ids=[self.scope]);identity=self.a.session(self.a.login('reader','fictional-password-123'))
+        self.assertFalse(self.oauth.management(identity)['is_owner']);self.assertEqual(self.oauth.grants(identity)['items'],[])
+        with self.assertRaises(PlatformError):self.oauth.client_plan(identity,self.client,enabled=False,expected_revision=1)
+        self.exchange();grant=self.oauth.grants(self.identity)['items'][0]['grant_id']
+        self.assert_error('invalid_request',lambda:self.oauth.revoke_grant(identity,grant))
+
 if __name__=='__main__':unittest.main()

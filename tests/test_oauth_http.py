@@ -74,6 +74,17 @@ class OAuthHTTPTests(OAuthFixture):
         self.assertEqual(status,202);self.assertEqual(body,b'');self.assertEqual(response['Content-Length'],'0')
         status,body,_=self.http('POST','/mcp','{broken',headers);self.assertEqual(status,400);self.assertEqual(json.loads(body)['error']['code'],-32700)
 
+    def test_management_endpoints_csrf_and_stale_preview(self):
+        headers={'Cookie':COOKIE+'='+self.cookie,'Origin':self.oauth.issuer,'Content-Type':'application/json','X-CSRF-Token':self.identity['csrf']}
+        status,body,_=self.http('GET','/api/oauth/status',headers=headers);self.assertEqual(status,200);self.assertTrue(json.loads(body)['is_owner'])
+        status,body,_=self.http('GET','/api/oauth/clients?limit=1',headers=headers);self.assertEqual(status,200);self.assertEqual(json.loads(body)['items'][0]['client_id'],self.client)
+        values={'client_id':self.client,'enabled':False,'expected_revision':1}
+        self.assertEqual(self.http('POST','/api/oauth/client-preview',json.dumps(values),{k:v for k,v in headers.items() if k!='X-CSRF-Token'})[0],403)
+        status,body,_=self.http('POST','/api/oauth/client-preview',json.dumps(values),headers);self.assertEqual(status,200);plan=json.loads(body)
+        self.assertEqual(self.http('POST','/api/oauth/client-apply',json.dumps({**values,'plan_digest':plan['plan_digest']}),headers)[0],200)
+        self.assertEqual(self.http('POST','/api/oauth/client-apply',json.dumps({**values,'plan_digest':plan['plan_digest']}),headers)[0],409)
+        status,_,_=self.http('GET','/oauth-management.mjs');self.assertEqual(status,200)
+
 
 import unittest
 

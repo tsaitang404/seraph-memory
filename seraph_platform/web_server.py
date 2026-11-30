@@ -78,12 +78,13 @@ def website(service,accounts,*,origin,port=0,oauth=None):
             try:
                 self.check_host();path=urlsplit(self.path).path
                 assets={'/':'index.html','/login':'index.html','/app.js':'app.js','/style.css':'style.css'}
-                assets.update({ '/'+name:name for name in ('gateway-ui.mjs','git-publications-ui.mjs','plugins-ui.mjs','profiles-ui.mjs','settings-ui.mjs','processing-ui.mjs','knowledge-ui.mjs','graph-view.mjs','graph-scope.mjs','tag-regions.mjs','layout-storage.mjs')})
+                assets.update({ '/'+name:name for name in ('gateway-ui.mjs','git-publications-ui.mjs','plugins-ui.mjs','profiles-ui.mjs','settings-ui.mjs','processing-ui.mjs','knowledge-ui.mjs','graph-view.mjs','graph-scope.mjs','tag-regions.mjs','layout-storage.mjs','oauth-management.mjs')})
                 if path in assets:
                     asset=assets[path]
                     kind='text/javascript; charset=utf-8' if asset.endswith(('.js','.mjs')) else 'text/css; charset=utf-8' if asset.endswith('.css') else 'text/html; charset=utf-8'
                     return self.reply(200,(ASSETS/asset).read_bytes(),kind)
                 identity=self.identity()
+                if path=='/api/oauth/status':return self.reply(200,{'enabled':False})
                 if path=='/api/session':return self.reply(200,{k:identity[k] for k in ('username','scope_ids','expires_at','csrf')})
                 if path=='/api/tools':return self.reply(200,{'tools':service.descriptors()})
                 if path=='/api/overview':

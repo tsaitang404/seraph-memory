@@ -52,7 +52,7 @@ class OAuthHTTP:
         parsed=urlsplit(h.path);path=parsed.path
         public_get={'/.well-known/oauth-authorization-server','/.well-known/oauth-protected-resource','/.well-known/oauth-protected-resource/mcp','/authorize','/oauth/consent','/oauth-consent.js'}
         public_post={'/token','/revoke','/register','/mcp'}
-        if path not in public_get|public_post|{'/api/oauth/consent','/api/oauth/grants','/api/oauth/revoke'}:return False
+        if path not in public_get|public_post|{'/api/oauth/consent','/api/oauth/grants','/api/oauth/revoke','/api/oauth/status','/api/oauth/clients','/api/oauth/client-preview','/api/oauth/client-apply'}:return False
         try:
             h.check_host(public=True)
             if method=='OPTIONS':
@@ -68,6 +68,14 @@ class OAuthHTTP:
                     from .web_server import ASSETS
                     asset='oauth-consent.js' if path.endswith('.js') else 'oauth-consent.html'
                     h.reply(200,(ASSETS/asset).read_bytes(),kind='text/javascript; charset=utf-8' if asset.endswith('.js') else 'text/html; charset=utf-8')
+                elif path=='/api/oauth/status':h.reply(200,self.oauth.management(h.identity()))
+                elif path=='/api/oauth/clients':
+                    params=fields(parsed.query)
+                    if set(params)-{'after','limit'}:raise OAuthError('invalid_request')
+                    from .core import Session
+                    account=self.oauth.management(h.identity())
+                    if not account['is_owner']:raise OAuthError('access_denied',403)
+                    h.reply(200,self.oauth.clients(Session(self.oauth.owner),after=params.get('after',''),limit=int(params.get('limit','25'))))
                 elif path=='/api/oauth/consent':
                     params=fields(parsed.query)
                     if set(params)!={'request'}:raise OAuthError('invalid_request')
@@ -88,13 +96,19 @@ class OAuthHTTP:
                     body=json.loads(self.raw_body(h,'application/json'),object_pairs_hook=unique_object)
                     h.reply(201,self.oauth.register(body),extra={'Access-Control-Allow-Origin':'*'})
                 elif path=='/mcp':self.mcp(h)
-                elif path in ('/api/oauth/consent','/api/oauth/revoke'):
+                elif path in ('/api/oauth/consent','/api/oauth/revoke','/api/oauth/client-preview','/api/oauth/client-apply'):
                     import hmac
                     body=h.body();identity=h.identity();csrf=h.headers.get_all('X-CSRF-Token',[])
                     if len(csrf)!=1 or not hmac.compare_digest(csrf[0],identity['csrf']):raise OAuthError('csrf_required',403)
                     if path.endswith('/consent'):
                         if set(body)!={'request','scope_ids','approved_scopes','plan_digest','allow'}:raise OAuthError('invalid_request')
                         h.reply(200,{'redirect_uri':self.oauth.approve(identity,body['request'],scope_ids=body['scope_ids'],approved_scopes=body['approved_scopes'],plan_digest=body['plan_digest'],allow=body['allow'])})
+                    elif path in ('/api/oauth/client-preview','/api/oauth/client-apply'):
+                        required={'client_id','enabled','expected_revision'}
+                        if path.endswith('apply'):required.add('plan_digest')
+                        if set(body)!=required:raise OAuthError('invalid_request')
+                        fn=self.oauth.client_apply if path.endswith('apply') else self.oauth.client_plan
+                        h.reply(200,fn(identity,**body))
                     else:
                         if set(body)!={'grant_id'}:raise OAuthError('invalid_request')
                         self.oauth.revoke_grant(identity,body['grant_id']);h.reply(200,{'ok':True})
