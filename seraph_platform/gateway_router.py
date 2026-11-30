@@ -8,16 +8,17 @@ from contextlib import ExitStack
 from .core import Session,PlatformError,fail,encode,identifier
 from .gateway import tool_name
 from .gateway_routing import GatewayRouting,arguments_digest,operation_key
-from .gateway_transport import MCPUpstreamClient
+from .gateway_transport import MCPUpstreamClient,client_lifecycle,record_cleanup,validate_budgets
 
 
 class GatewayRouter:
-    def __init__(self,store,*,authorize,enabled=False,resolve_secret=None,client_factory=None):
+    def __init__(self,store,*,authorize,enabled=False,resolve_secret=None,client_factory=None,transport_timeout=60,cleanup_timeout=2):
+        validate_budgets(transport_timeout,cleanup_timeout)
         if type(enabled) is not bool:raise ValueError('Explicit routing flag required')
         from .gateway_executors import GatewayExecutors
         self.executors=GatewayExecutors(store)
         self.store=store;self.routing=GatewayRouting(store);self.enabled=enabled;self._authorize=authorize
-        self._factory=client_factory or (lambda config,**kwargs:MCPUpstreamClient(config,resolve_secret=resolve_secret,**kwargs))
+        self._factory=client_factory or (lambda config,**kwargs:MCPUpstreamClient(config,resolve_secret=resolve_secret,timeout=transport_timeout,cleanup_timeout=cleanup_timeout,**kwargs))
         self._cache=collections.OrderedDict();self._lock=threading.RLock();self._slots=threading.BoundedSemaphore(4)
     def _allow(self,credential,scope,permission='read'):
         if not self.enabled:fail('GATEWAY_ROUTING_DISABLED','Outbound MCP routing is disabled.')
@@ -112,15 +113,18 @@ class GatewayRouter:
                 guard();self._approval(session,scope,policy,fingerprint,operation,approval)
                 self.store.db.execute('INSERT INTO gateway_call_attempts VALUES (?,?)',(key,self.store.clock()))
                 if approval:self.store.db.execute('INSERT INTO gateway_approval_uses VALUES (?,?)',(approval,key))
+        cleanup=[]
         try:
-            client=self._factory(config,before_request=network_guard);found=client.discover();network_guard()
-            observed=self.store.db.execute('SELECT tools_digest,server_info_json,protocol_version FROM gateway_observations WHERE job_id=?',(policy['discovery_job_id'],)).fetchone()
-            from .core import digest
-            if observed is None or digest(found['tools'])!=observed['tools_digest'] or encode(found['server_info'])!=observed['server_info_json'] or found['protocol_version']!=observed['protocol_version']:fail('GATEWAY_CATALOG_CHANGED','Live upstream catalog differs from the reviewed native observation.')
-            result=client.call(policy['tool_name'],args,before_send=before_send);guard()
+            with client_lifecycle(self._factory(config,before_request=network_guard,execution_fd=lease.fd),cleanup) as client:
+                found=client.discover();network_guard()
+                observed=self.store.db.execute('SELECT tools_digest,server_info_json,protocol_version FROM gateway_observations WHERE job_id=?',(policy['discovery_job_id'],)).fetchone()
+                from .core import digest
+                if observed is None or digest(found['tools'])!=observed['tools_digest'] or encode(found['server_info'])!=observed['server_info_json'] or found['protocol_version']!=observed['protocol_version']:fail('GATEWAY_CATALOG_CHANGED','Live upstream catalog differs from the reviewed native observation.')
+                result=client.call(policy['tool_name'],args,before_send=before_send);guard()
             raw=json.dumps(result,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False).encode();result_hash=hashlib.sha256(raw).hexdigest();too_large=len(raw)>786432
             with self.store.transaction():
                 guard();self.store.db.execute('INSERT INTO gateway_call_results VALUES (?,?,?,?,?,?,?)',(key,'tool_error' if result.get('isError',False) else 'success','GATEWAY_RESULT_SIZE' if too_large else None,result_hash,self.store.clock(),session.principal_id,None))
+                record_cleanup(self.store,scope,session.principal_id,cleanup[0] if cleanup else None,call_id=key)
             if too_large:result={'content':[{'type':'text','text':'GATEWAY_RESULT_SIZE: execution completed; inspect the call receipt, do not resend.'}],'isError':True};raw=encode(result).encode()
             with self._lock:
                 self._cache[key]=(self.store.clock()+300,raw)
@@ -130,4 +134,5 @@ class GatewayRouter:
             with self.store.transaction():
                 sent=bool(self.store.db.execute('SELECT 1 FROM gateway_call_attempts WHERE call_id=?',(key,)).fetchone())
                 self.store.db.execute('INSERT OR IGNORE INTO gateway_call_results VALUES (?,?,?,?,?,?,?)',(key,'unknown' if sent else 'not_sent',error.code,None,self.store.clock(),session.principal_id,None))
+                record_cleanup(self.store,scope,session.principal_id,cleanup[0] if cleanup else None,call_id=key)
             raise

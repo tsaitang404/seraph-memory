@@ -3,11 +3,11 @@
 Protocol: https://modelcontextprotocol.io/specification/2025-11-25/basic/transports
 JSON and bounded POST SSE are supported; no reconnect, server requests or OAuth yet.
 """
-import ipaddress,json,re,ssl,urllib.request,urllib.error
+import ipaddress,math,re,time
+from contextlib import contextmanager
 from urllib.parse import urlsplit,urlunsplit
-from .core import fail,encode
-from .models import strict_json
-from .client import _NoRedirect
+from .core import PlatformError,fail,encode,identifier
+from .gateway_wire import exchange,GatewayExecutorStillRunning
 from .mcp import VERSIONS
 
 
@@ -32,78 +32,59 @@ def configuration(value):
     return {**value,'endpoint':urlunsplit((u.scheme,netloc,u.path or '/','',''))}
 
 
+def validate_budgets(timeout,cleanup_timeout):
+    if type(timeout) not in (int,float) or not math.isfinite(timeout) or not .05<=timeout<=120:raise ValueError('Use a finite MCP transport budget between .05 and 120 seconds')
+    if type(cleanup_timeout) not in (int,float) or not math.isfinite(cleanup_timeout) or not .05<=cleanup_timeout<=5:raise ValueError('Use a separate bounded cleanup budget')
+
+
 class MCPUpstreamClient:
-    def __init__(self,config,*,resolve_secret=None,ca_file=None,before_request=lambda:None):
-        self.config=configuration(config);self._resolver=resolve_secret;self._guard=before_request
-        self._opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),_NoRedirect(),urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=ca_file)))
-        self._session=None;self._version=None;self._counter=0
-    def _message(self,response,expected,token):
-        kind=response.headers.get_content_type()
-        def decode(raw):
-            try:
-                if token and token.encode() in raw:raise ValueError()
-                result=strict_json(raw.decode('utf-8'))
-                if token and token in json.dumps(result,ensure_ascii=False):raise ValueError()
-                if not isinstance(result,dict):raise ValueError()
-                return result
-            except Exception:fail('GATEWAY_RESPONSE_INVALID','Invalid JSON or credential echo; no response body retained.')
-        if kind=='application/json':
-            raw=response.read(2097153)
-            if len(raw)>2097152:fail('GATEWAY_RESPONSE_SIZE','Response exceeds the MCP exchange limit.')
-            return decode(raw)
-        if kind!='text/event-stream':fail('GATEWAY_RESPONSE_INVALID','Expected JSON or a POST SSE stream.')
-        total=0;events=0;data=[]
-        while True:
-            line=response.readline(1048577);total+=len(line)
-            if total>2097152 or len(line)>1048576:fail('GATEWAY_RESPONSE_SIZE','SSE stream exceeds the exchange limit.')
-            if not line:fail('GATEWAY_STREAM_INCOMPLETE','Stream ended before the matching response; no automatic replay.')
-            line=line.rstrip(b'\r\n')
-            if line==b'':
-                events+=1
-                if events>256:fail('GATEWAY_RESPONSE_SIZE','Too many SSE events.')
-                if not data:continue
-                raw=b'\n'.join(data);data=[]
-                if not raw:continue
-                message=decode(raw)
-                if 'id' in message:
-                    if 'method' in message:fail('GATEWAY_SERVER_REQUEST_UNSUPPORTED','Server-initiated requests are not enabled.')
-                    return message
-                if message.get('method')=='notifications/tools/list_changed':fail('GATEWAY_TOOLS_CHANGED','Tools changed during observation; explicitly discover again.')
-                if message.get('jsonrpc')!='2.0' or not isinstance(message.get('method'),str):fail('GATEWAY_RESPONSE_INVALID','Invalid SSE notification.')
-            elif line.startswith(b'data:'):data.append(line[5:].removeprefix(b' '))
-    def _post(self,message,*,before_send=None):
-        self._guard();token=None
-        if self.config['auth']=='bearer':
-            try:
-                token=self._resolver(self.config['credential_ref']) if self._resolver else None
-                if not isinstance(token,str) or not re.fullmatch(r'[A-Za-z0-9._~+/-]{16,4096}=*',token):raise ValueError()
-            except Exception:fail('GATEWAY_CREDENTIAL_UNAVAILABLE','Existing outbound credential is unavailable.')
-        self._guard();headers={'Content-Type':'application/json','Accept':'application/json, text/event-stream'}
+    def __init__(self,config,*,resolve_secret=None,ca_file=None,before_request=lambda:None,timeout=60,cleanup_timeout=2,execution_fd=None):
+        validate_budgets(timeout,cleanup_timeout)
+        self.config=configuration(config);self._resolver=resolve_secret;self._guard=before_request;self._ca_file=str(ca_file) if ca_file is not None else None
+        self._timeout=timeout;self._cleanup_timeout=cleanup_timeout;self._deadline=None;self._execution_fd=execution_fd;self._closed=False
+        self._session=None;self._version=None;self._session_expired=False;self._counter=0;self.cleanup=None
+    def _token(self):
+        if self.config['auth']!='bearer':return None
+        try:
+            token=self._resolver(self.config['credential_ref']) if self._resolver else None
+            if not isinstance(token,str) or len(token)>4096 or not re.fullmatch(r'[A-Za-z0-9._~+/-]{16,4096}=*',token):raise ValueError()
+            return token
+        except Exception:fail('GATEWAY_CREDENTIAL_UNAVAILABLE','Existing outbound credential is unavailable.')
+    def _headers(self,token):
+        headers={'Content-Type':'application/json','Accept':'application/json, text/event-stream'}
         if token:headers['Authorization']='Bearer '+token
         if self._session:headers['MCP-Session-Id']=self._session
         if self._version:headers['MCP-Protocol-Version']=self._version
-        request=urllib.request.Request(self.config['endpoint'],method='POST',data=encode(message).encode(),headers=headers)
-        if before_send is not None:before_send()
-        try:response=self._opener.open(request,timeout=15)
-        except urllib.error.HTTPError as error:
-            status=error.code;error.close()
-            if status==404 and self._session:self._session=None;self._version=None;fail('GATEWAY_SESSION_EXPIRED','Start a fresh session explicitly; no automatic call replay.')
-            fail({401:'GATEWAY_AUTHENTICATION',403:'GATEWAY_FORBIDDEN',404:'GATEWAY_ENDPOINT_UNAVAILABLE'}.get(status,'GATEWAY_HTTP_ERROR'),'Upstream HTTP failure; no response body or headers retained.')
-        except Exception:fail('GATEWAY_TRANSPORT_ERROR','Transport failed; no automatic retry.')
+        return headers
+    def _post(self,message,*,before_send=None):
+        if self._closed:fail('GATEWAY_SESSION_CLOSED','This client is closed; never replay its request.')
+        if self._deadline is None:self._deadline=time.monotonic()+self._timeout
+        self._guard();token=self._token();self._guard()
+        def admitted():
+            self._guard()
+            if before_send is not None:before_send()
+        def session(value):self._session=value
+        payload={'endpoint':self.config['endpoint'],'method':'POST','data':encode(message),'headers':self._headers(token),'ca_file':self._ca_file,'token':token,'notification':'id' not in message,'initialize':message['method']=='initialize'}
+        try:result=exchange(payload,deadline=self._deadline,before_send=admitted,on_session=session,execution_fd=self._execution_fd)
+        except PlatformError as error:
+            if error.code=='GATEWAY_SESSION_EXPIRED':self._session=None;self._version=None;self._session_expired=True
+            raise
+        self._guard();return result['message']
+    def close(self):
+        if self._closed:return self.cleanup
+        self._closed=True;attempted=False
         try:
-            with response:
-                if 'id' not in message:
-                    if response.status!=202 or response.read(1):fail('GATEWAY_PROTOCOL','Notifications require an empty 202 response.')
-                    result=None
-                else:
-                    if response.status!=200:fail('GATEWAY_PROTOCOL','Expected a successful MCP response.')
-                    result=self._message(response,message['id'],token)
-                    if message['method']=='initialize':
-                        sessions=response.headers.get_all('MCP-Session-Id',[])
-                        if len(sessions)>1 or sessions and (not 1<=len(sessions[0])<=512 or any(not 33<=ord(c)<=126 for c in sessions[0])):fail('GATEWAY_PROTOCOL','Invalid session metadata.')
-                        self._session=sessions[0] if sessions else None
-        except (OSError,TimeoutError):fail('GATEWAY_TRANSPORT_ERROR','Response was interrupted; no automatic replay.')
-        self._guard();return result
+            if self._session is None:self.cleanup={'outcome':'expired' if self._session_expired else 'not_required','attempted':False};return self.cleanup
+            self._guard();token=self._token();self._guard()
+            payload={'endpoint':self.config['endpoint'],'method':'DELETE','data':'','headers':self._headers(token),'ca_file':self._ca_file,'token':token,'notification':False,'initialize':False}
+            def admitted():
+                nonlocal attempted
+                self._guard();attempted=True
+            result=exchange(payload,deadline=time.monotonic()+self._cleanup_timeout,before_send=admitted,on_session=lambda value:None,execution_fd=self._execution_fd)
+            self.cleanup={'outcome':result['cleanup'],'attempted':attempted}
+        except PlatformError as error:self.cleanup={'outcome':'deadline' if error.code=='GATEWAY_DEADLINE' else 'failed' if attempted else 'blocked','attempted':attempted}
+        finally:self._session=None;self._version=None
+        return self.cleanup
     def rpc(self,method,params,*,before_send=None):
         self._counter+=1;request_id='seraph-'+str(self._counter)
         result=self._post({'jsonrpc':'2.0','id':request_id,'method':method,'params':params},before_send=before_send)
@@ -112,7 +93,9 @@ class MCPUpstreamClient:
         if not isinstance(result['result'],dict):fail('GATEWAY_PROTOCOL','Expected an object result.')
         return result['result']
     def initialize(self):
-        self._session=None;self._version=None
+        if self._session is not None or self._version is not None:
+            self.close();self._closed=False;self._deadline=None;self.cleanup=None
+        self._session_expired=False;self._session=None;self._version=None
         result=self.rpc('initialize',{'protocolVersion':VERSIONS[0],'capabilities':{},'clientInfo':{'name':'seraph-gateway','version':'0.3.0'}})
         if result.get('protocolVersion') not in VERSIONS or not isinstance(result.get('capabilities'),dict) or not isinstance(result['capabilities'].get('tools'),dict):fail('GATEWAY_CAPABILITIES','Upstream must negotiate a supported version and tools capability.')
         info=result.get('serverInfo')
@@ -138,3 +121,15 @@ class MCPUpstreamClient:
         result=self.rpc('tools/call',{'name':name,'arguments':arguments},before_send=before_send)
         if not isinstance(result.get('content'),list) or 'isError' in result and type(result['isError']) is not bool:fail('GATEWAY_TOOL_RESULT','Invalid tool result.')
         return result
+
+
+@contextmanager
+def client_lifecycle(client,receipts):
+    try:yield client
+    finally:receipts.append(client.close())
+
+
+def record_cleanup(store,scope,principal,cleanup,*,call_id=None,job_id=None):
+    if cleanup is None:return
+    if (set(cleanup)!={'outcome','attempted'} or cleanup['outcome'] not in ('closed','expired','not_supported','not_required','deadline','failed','blocked') or type(cleanup['attempted']) is not bool or (call_id is None)==(job_id is None)):fail('GATEWAY_CLEANUP_RECEIPT','Use a native bounded cleanup receipt.')
+    store.db.execute('INSERT INTO gateway_session_cleanups VALUES (?,?,?,?,?,?,?,?)',(identifier(),scope,call_id,job_id,cleanup['outcome'],int(cleanup['attempted']),store.clock(),principal))

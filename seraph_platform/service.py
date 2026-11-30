@@ -46,7 +46,7 @@ class Credential:
 
 class ToolService:
     def __init__(self, store, credentials, *, model_transport=None,legacy_http_bindings=None,
-                 trilium_resolver=None,trilium_read_enabled=False,trilium_write_enabled=False,gateway_routing_enabled=False,gateway_resolver=None,gateway_client_factory=None):
+                 trilium_resolver=None,trilium_read_enabled=False,trilium_write_enabled=False,gateway_routing_enabled=False,gateway_resolver=None,gateway_client_factory=None,gateway_timeout=60,gateway_cleanup_timeout=2):
         self.store = store
         self.credentials = tuple(credentials)
         if len({c.digest for c in self.credentials}) != len(self.credentials):
@@ -107,7 +107,7 @@ class ToolService:
         from .gateway_routing import GatewayRouting
         from .gateway_router import GatewayRouter
         self.gateway_routing=GatewayRouting(store)
-        self.gateway_router=GatewayRouter(store,authorize=self._gateway_authorize,enabled=gateway_routing_enabled,resolve_secret=gateway_resolver,client_factory=gateway_client_factory)
+        self.gateway_router=GatewayRouter(store,authorize=self._gateway_authorize,enabled=gateway_routing_enabled,resolve_secret=gateway_resolver,client_factory=gateway_client_factory,transport_timeout=gateway_timeout,cleanup_timeout=gateway_cleanup_timeout)
         from .gateway_executors import GatewayRecovery
         self.gateway_recovery=GatewayRecovery(store,self.gateway_router.executors)
         self.tools = {
@@ -705,6 +705,7 @@ def main(argv=None):
     parser.add_argument('--trilium-secrets',type=Path,help='Private secret-reference map for Trilium observations; not shared implicitly with model credentials')
     parser.add_argument('--legacy-http-bindings',type=Path,help='Optional private explicit credential/scope/import-instance bindings; legacy routes are disabled by default')
     parser.add_argument('--enable-gateway-routing',action='store_true');parser.add_argument('--gateway-secrets',type=Path,help='Existing outbound MCP reference map; no implicit credential fallback')
+    parser.add_argument('--gateway-timeout',type=float,default=60);parser.add_argument('--gateway-cleanup-timeout',type=float,default=2)
     args = parser.parse_args(argv)
     store = server = None
     try:
@@ -722,7 +723,7 @@ def main(argv=None):
         trilium_secrets = None if args.trilium_secrets is None else load_secret_map(args.trilium_secrets)
         service = ToolService(store, credentials, model_transport=transport,legacy_http_bindings=bindings,
             trilium_resolver=None if trilium_secrets is None else lambda ref:trilium_secrets.get(ref),
-            trilium_read_enabled=args.enable_trilium_read,trilium_write_enabled=args.enable_trilium_write,gateway_routing_enabled=args.enable_gateway_routing,gateway_resolver=(lambda ref:load_secret_map(args.gateway_secrets).get(ref)) if args.gateway_secrets else None)
+            trilium_read_enabled=args.enable_trilium_read,trilium_write_enabled=args.enable_trilium_write,gateway_routing_enabled=args.enable_gateway_routing,gateway_resolver=(lambda ref:load_secret_map(args.gateway_secrets).get(ref)) if args.gateway_secrets else None,gateway_timeout=args.gateway_timeout,gateway_cleanup_timeout=args.gateway_cleanup_timeout)
         # Refuse credentials for nonexistent or disabled principals at startup.
         for credential in credentials: store._principal(Session(credential.principal_id))
         server = local_server(service, port=args.port)

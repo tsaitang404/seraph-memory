@@ -65,3 +65,8 @@ Schema 40 只增加 gateway_call_executors。39 升级保留调用和所有回�
 
 整体仍待 OAuth、传输总时限与会话清理、第三方插件隔离，以及真实 Portal 迁移验收；
 本轮不是这些功能的完成证明。
+
+## 后续传输生命周期
+
+[上游总预算与会话生命周期](mcp-gateway-transport-lifecycle.md) 已补齐可终止的网络交换、
+原锁描述符传递、独立 DELETE 预算及清理回执。OAuth 和真实线上切换仍未完成。

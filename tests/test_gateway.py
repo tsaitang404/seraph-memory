@@ -15,14 +15,19 @@ class GatewayTests(unittest.TestCase):
         self.store=self.f.store;self.owner=self.f.owner;self.scope=self.f.scope;self.api=Gateway(self.store);self.registry=PluginRegistry(self.store)
         self.registry.configure(self.owner,self.scope,plugin_id='gateway',enabled=True,grants=['upstreams.read','upstreams.configure','tools.verify'],config={},expected_revision=0,reason='Synthetic native gateway',operation_id='gateway-plugin')
         self.config={'name':'Synthetic MCP','endpoint':self.f.config['endpoint'],'transport':'streamable-http','auth':'bearer','credential_ref':'secret://existing/mcp','verification_tool':'echo'}
-        self.server_identity_version='1.0.0';self.on_call=None;self.requests=[];self.sse=False;self.repeat=False;self.duplicate=False;self.business_error=False;self.auth_status=200;self.wrong_id=False;self.changed=False
+        self.deletes=[];self.delete_status=204;self.before_http=None;self.delete_hook=None;self.server_identity_version='1.0.0';self.on_call=None;self.requests=[];self.sse=False;self.repeat=False;self.duplicate=False;self.business_error=False;self.auth_status=200;self.wrong_id=False;self.changed=False
         self.catalog=[{'name':'echo','description':'Read-only synthetic echo','inputSchema':{'type':'object','properties':{'text':{'type':'string'}}},'annotations':{'readOnlyHint':True}},{'name':'inspect','inputSchema':{'type':'object','additionalProperties':False}}]
         owner=self
         class Handler(BaseHTTPRequestHandler):
             def log_message(self,*args):pass
+            def do_DELETE(self):
+                owner.deletes.append({'path':self.path,'auth_ok':self.headers.get('Authorization')=='Bearer '+owner.f.remote.token,'session_ok':self.headers.get('MCP-Session-Id')=='fictional-session','version':self.headers.get('MCP-Protocol-Version')})
+                if owner.delete_hook:owner.delete_hook(self)
+                else:self.send_response(owner.delete_status);self.send_header('Content-Length','0');self.end_headers()
             def do_POST(self):
                 message=json.loads(self.rfile.read(int(self.headers['Content-Length'])));method=message['method']
                 owner.requests.append({'method':method,'path':self.path,'auth_ok':self.headers.get('Authorization')=='Bearer '+owner.f.remote.token,'session_ok':self.headers.get('MCP-Session-Id')=='fictional-session','version':self.headers.get('MCP-Protocol-Version'),'accept':self.headers.get('Accept')})
+                if owner.before_http and owner.before_http(self,message):return
                 if owner.auth_status!=200:
                     raw=json.dumps({'error':owner.f.remote.token}).encode();self.send_response(owner.auth_status);self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw);return
                 if method=='notifications/initialized':
@@ -114,8 +119,8 @@ class GatewayTests(unittest.TestCase):
         from pathlib import Path
         unconfigured_scope=self.store.create_scope(self.owner,'Unconfigured gateway fixture')
         legacy=Path(self.f.f.temp.name)/'gateway-schema36.db';db=sqlite3.connect(legacy);self.store.db.backup(db)
-        for table in ('gateway_call_executors','gateway_approval_reconciliations','gateway_call_reconciliations','gateway_call_results','gateway_approval_uses','gateway_call_attempts','gateway_calls','gateway_call_approvals','gateway_route_heads','gateway_route_revisions','gateway_verifications','gateway_observations','gateway_requests','gateway_upstream_heads','gateway_upstream_revisions'):db.execute('DROP TABLE '+table)
-        db.execute("DELETE FROM platform_meta WHERE key='migration_40_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_39_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_38_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_37_digest'");db.execute("UPDATE platform_meta SET value='36' WHERE key='schema_version'");db.commit();db.close()
+        for table in ('gateway_session_cleanups','gateway_call_executors','gateway_approval_reconciliations','gateway_call_reconciliations','gateway_call_results','gateway_approval_uses','gateway_call_attempts','gateway_calls','gateway_call_approvals','gateway_route_heads','gateway_route_revisions','gateway_verifications','gateway_observations','gateway_requests','gateway_upstream_heads','gateway_upstream_revisions'):db.execute('DROP TABLE '+table)
+        db.execute("DELETE FROM platform_meta WHERE key='migration_41_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_40_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_39_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_38_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_37_digest'");db.execute("UPDATE platform_meta SET value='36' WHERE key='schema_version'");db.commit();db.close()
         upgraded=PlatformStore(legacy)
         try:
             existing=PluginRegistry(upgraded).get(self.owner,self.scope,plugin_id='trilium');self.assertEqual(existing['revision'],1);self.assertEqual(existing['grants'],['notes.read'])
@@ -123,7 +128,7 @@ class GatewayTests(unittest.TestCase):
             unconfigured=PluginRegistry(upgraded).get(self.owner,unconfigured_scope,plugin_id='gateway');self.assertFalse(unconfigured['enabled']);self.assertEqual(unconfigured['revision'],0)
             # The original scope was explicitly enabled before backup; no upstream is invented.
             self.assertEqual(Gateway(upgraded).list(self.owner,self.scope)['items'],[])
-            self.assertEqual(upgraded.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()[0],'40')
+            self.assertEqual(upgraded.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()[0],'41')
         finally:upgraded.close()
 
     def test_request_and_configuration_history_survive_reopen_without_replaying_network(self):

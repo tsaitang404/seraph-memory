@@ -8,7 +8,9 @@ from .client import ClientError
 
 
 class NativePluginWorker:
-    def __init__(self,store,*,resolver,files_factory=None,git_resolver=None,git_fetcher_factory=None,git_writer_factory=None,plugin_http_transport=None,gateway_enabled=False,gateway_resolver=None,gateway_client_factory=None):
+    def __init__(self,store,*,resolver,files_factory=None,git_resolver=None,git_fetcher_factory=None,git_writer_factory=None,plugin_http_transport=None,gateway_enabled=False,gateway_resolver=None,gateway_client_factory=None,gateway_timeout=60,gateway_cleanup_timeout=2):
+        from .gateway_transport import validate_budgets
+        validate_budgets(gateway_timeout,gateway_cleanup_timeout);self.gateway_timeout=gateway_timeout;self.gateway_cleanup_timeout=gateway_cleanup_timeout
         if type(gateway_enabled) is not bool:raise PlatformError('GATEWAY_NETWORK_FLAG','Use an explicit gateway network flag.')
         self.gateway_enabled=gateway_enabled;self.gateway_resolver=gateway_resolver;self.gateway_client_factory=gateway_client_factory
         self.store=store;self.plugins=PluginRegistry(store);self.resolver=resolver
@@ -181,7 +183,7 @@ class NativePluginWorker:
         if not self.gateway_enabled:return {'state':'network_disabled'}
         from .gateway import Gateway
         from .gateway_transport import MCPUpstreamClient
-        factory=self.gateway_client_factory or (lambda config,**kwargs:MCPUpstreamClient(config,resolve_secret=self.gateway_resolver,**kwargs))
+        factory=self.gateway_client_factory or (lambda config,**kwargs:MCPUpstreamClient(config,resolve_secret=self.gateway_resolver,timeout=self.gateway_timeout,cleanup_timeout=self.gateway_cleanup_timeout,**kwargs))
         result=Gateway(self.store).process_one(session,scope,client_factory=factory)
         return {'state':result['state'],'job_id':result.get('id'),'error_code':result.get('error_code')}
 
@@ -203,10 +205,11 @@ def main(argv=None):
     parser.add_argument('--database',type=Path,required=True);parser.add_argument('--principal',required=True);parser.add_argument('--scope',required=True)
     parser.add_argument('--git-secrets',type=Path,help='Explicit existing Git secret-reference file; no fallback to Trilium credentials');parser.add_argument('--trilium-secrets',type=Path);parser.add_argument('--once',action='store_true')
     parser.add_argument('--enable-gateway-network',action='store_true');parser.add_argument('--gateway-secrets',type=Path,help='Existing private MCP upstream reference map; never falls back to Trilium, Git or model credentials')
+    parser.add_argument('--gateway-timeout',type=float,default=60);parser.add_argument('--gateway-cleanup-timeout',type=float,default=2)
     args=parser.parse_args(argv);store=None;stop=threading.Event()
     try:
         if not args.database.is_file() or args.database.is_symlink():raise ValueError()
-        secrets=load_secret_map(args.trilium_secrets) if args.trilium_secrets else {};store=PlatformStore(args.database);worker=NativePluginWorker(store,resolver=lambda ref:secrets.get(ref),git_resolver=(lambda ref:load_secret_map(args.git_secrets).get(ref)) if args.git_secrets else None,gateway_enabled=args.enable_gateway_network,gateway_resolver=(lambda ref:load_secret_map(args.gateway_secrets).get(ref)) if args.gateway_secrets else None)
+        secrets=load_secret_map(args.trilium_secrets) if args.trilium_secrets else {};store=PlatformStore(args.database);worker=NativePluginWorker(store,resolver=lambda ref:secrets.get(ref),git_resolver=(lambda ref:load_secret_map(args.git_secrets).get(ref)) if args.git_secrets else None,gateway_enabled=args.enable_gateway_network,gateway_resolver=(lambda ref:load_secret_map(args.gateway_secrets).get(ref)) if args.gateway_secrets else None,gateway_timeout=args.gateway_timeout,gateway_cleanup_timeout=args.gateway_cleanup_timeout)
         for sig in (signal.SIGINT,signal.SIGTERM):signal.signal(sig,lambda *_:stop.set())
         while not stop.is_set():
             result=worker.step(Session(args.principal),args.scope)

@@ -110,3 +110,8 @@ Schema 38 增加版本化 ACL、一次审批、调用、attempt、审批消费�
 
 [调用执行者锁与崩溃回收](mcp-gateway-executor-recovery.md) 为新调用持久化原始本地锁身份，
 支持有保护记录的明确回收。旧无锁记录不会自动解除；回收 unknown 不代表远端执行确认。
+
+## 后续传输生命周期
+
+[上游总预算与会话生命周期](mcp-gateway-transport-lifecycle.md) 已补齐可终止的网络交换、
+原锁描述符传递、独立 DELETE 预算及清理回执。OAuth 和真实线上切换仍未完成。

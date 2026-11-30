@@ -8,7 +8,7 @@ from .plugins import PluginRegistry
 from .plugin_sdk import NativePluginHost
 from .queue import JobQueue
 from .privacy import credential_like
-from .gateway_transport import configuration
+from .gateway_transport import configuration,client_lifecycle,record_cleanup
 
 
 def _upstream_id(value):
@@ -101,7 +101,7 @@ class Gateway:
             observed=self.store.db.execute('SELECT tools_json,credential_used FROM gateway_observations WHERE job_id=?',(job_id,)).fetchone()
             verified=self.store.db.execute('SELECT tool_name,result_digest FROM gateway_verifications WHERE job_id=?',(job_id,)).fetchone()
             result={'state':'tools_loaded','tools_count':len(json.loads(observed['tools_json'])),'credential_used':bool(observed['credential_used'])} if observed else {'state':'call_verified','tool_name':verified['tool_name'],'result_digest':verified['result_digest']} if verified else None
-            return {'job_id':job_id,'kind':row['kind'],'state':job['state'],'error_code':job['error_code'],'native_observation':bool(observed),'native_verification':bool(verified),'result':result}
+            return {'job_id':job_id,'kind':row['kind'],'state':job['state'],'error_code':job['error_code'],'native_observation':bool(observed),'native_verification':bool(verified),'result':result,'session_cleanup':(lambda r:None if r is None else dict(r))(self.store.db.execute('SELECT outcome,attempted,recorded_at FROM gateway_session_cleanups WHERE job_id=?',(job_id,)).fetchone())}
     def requests(self,session,scope_id,*,after='',limit=25):
         if not isinstance(after,str) or type(limit) is not int or not 1<=limit<=100:fail('INPUT_INVALID','Use bounded task pages.')
         with self.store.transaction():
@@ -146,23 +146,29 @@ class Gateway:
             with self.store._lock:
                 if self.store.db.in_transaction:fail('GATEWAY_TRANSACTION','Network cannot hold a database transaction open.')
             return config
+        cleanup=[]
         try:
             config=guard()
-            # Network never runs inside the completion transaction.
-            client=client_factory(config,before_request=network_guard);found=client.discover();guard()
-            names=[tool_name(scope_id,req['upstream_id'],t['name']) for t in found['tools']]
-            if len(set(names))!=len(names):fail('GATEWAY_NAMESPACE_COLLISION','Do not expose ambiguous namespaced tools.')
-            if req['kind']=='discover':outcome={'state':'tools_loaded','tools_count':len(found['tools']),'credential_used':found['credential_used']}
-            else:
-                old=self._observation(scope_id,req['upstream_id'],req['discovery_job_id'],req['upstream_revision'],req['plugin_revision'])
-                if digest(found['tools'])!=old['tools_digest'] or encode(found['server_info'])!=old['server_info_json'] or found['protocol_version']!=old['protocol_version']:fail('GATEWAY_CATALOG_CHANGED','Catalog changed; explicitly rediscover before verification.')
-                result=client.call(config['verification_tool'],job['payload']['arguments']);guard()
-                if result.get('isError',False):fail('GATEWAY_TOOL_ERROR','Verification tool returned an upstream business error; not verified.')
-                outcome={'state':'call_verified','tool_name':config['verification_tool'],'result_digest':digest(result)}
+            with client_lifecycle(client_factory(config,before_request=network_guard),cleanup) as client:
+                found=client.discover();guard()
+                names=[tool_name(scope_id,req['upstream_id'],t['name']) for t in found['tools']]
+                if len(set(names))!=len(names):fail('GATEWAY_NAMESPACE_COLLISION','Do not expose ambiguous namespaced tools.')
+                if req['kind']=='discover':outcome={'state':'tools_loaded','tools_count':len(found['tools']),'credential_used':found['credential_used']}
+                else:
+                    old=self._observation(scope_id,req['upstream_id'],req['discovery_job_id'],req['upstream_revision'],req['plugin_revision'])
+                    if digest(found['tools'])!=old['tools_digest'] or encode(found['server_info'])!=old['server_info_json'] or found['protocol_version']!=old['protocol_version']:fail('GATEWAY_CATALOG_CHANGED','Catalog changed; explicitly rediscover before verification.')
+                    result=client.call(config['verification_tool'],job['payload']['arguments']);guard()
+                    if result.get('isError',False):fail('GATEWAY_TOOL_ERROR','Verification tool returned an upstream business error; not verified.')
+                    outcome={'state':'call_verified','tool_name':config['verification_tool'],'result_digest':digest(result)}
             def effect():
                 guard()
                 if req['kind']=='discover':self.store.db.execute('INSERT INTO gateway_observations VALUES (?,?,?,?,?,?,?)',(job['id'],encode(found['tools']),digest(found['tools']),encode(found['server_info']),found['protocol_version'],int(found['credential_used']),self.store.clock()))
                 else:self.store.db.execute('INSERT INTO gateway_verifications VALUES (?,?,?,?,?)',(job['id'],req['discovery_job_id'],config['verification_tool'],outcome['result_digest'],self.store.clock()))
+                record_cleanup(self.store,scope_id,session.principal_id,cleanup[0] if cleanup else None,job_id=job['id'])
                 return outcome
             return self.queue.complete(session,scope_id,job['id'],job['fencing_token'],result=outcome,effect=effect)
-        except PlatformError as error:return self.queue.retry(session,scope_id,job['id'],job['fencing_token'],error_code=error.code,retryable=False)
+        except PlatformError as error:
+            with self.store.transaction():
+                result=self.queue.retry(session,scope_id,job['id'],job['fencing_token'],error_code=error.code,retryable=False)
+                record_cleanup(self.store,scope_id,session.principal_id,cleanup[0] if cleanup else None,job_id=job['id'])
+                return result

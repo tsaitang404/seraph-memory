@@ -1,5 +1,5 @@
 """Real spawned executors, SIGKILL/SIGSTOP and actual synthetic TLS business calls."""
-import hashlib,json,multiprocessing,os,signal,sqlite3,threading,unittest
+import hashlib,json,multiprocessing,os,signal,sqlite3,threading,time,unittest
 from pathlib import Path
 from unittest.mock import patch
 import test_gateway_routing as fixtures
@@ -30,6 +30,13 @@ def executor_process(database,principal,scope,now,config,remote_token,cert,opera
     finally:channel.close();store.close()
 
 
+def hold_inherited_guard(fd,channel):
+    from seraph_platform.gateway_wire import _secure_child
+    _secure_child(os.getppid());channel.send('holding-original-inode')
+    try:channel.recv()
+    finally:os.close(fd);channel.close()
+
+
 class ExecutorTests(unittest.TestCase):
     def setUp(self):
         self.f=fixtures.RoutingTests();self.f.setUp();self.addCleanup(self.f.doCleanups);self.store=self.f.store;self.owner=self.f.owner;self.agent=self.f.agent;self.scope=self.f.scope
@@ -46,8 +53,14 @@ class ExecutorTests(unittest.TestCase):
         return process,parent,approval
     def receipt(self,operation='child-call'):return self.api.lookup(self.agent,self.scope,call_operation_id=operation)
     def kill(self,process):process.kill();process.join(5);self.assertFalse(process.is_alive())
-    def recover(self,call):
-        plan=self.recovery.preview(self.owner,self.scope,call_id=call['id']);return self.recovery.apply(self.owner,self.scope,call_id=call['id'],plan_digest=plan['plan_digest'],reason='Original kernel execution lock is now free',operation_id=self.f.op())
+    def recover(self,call,wait_for_kernel=False):
+        deadline=time.monotonic()+3
+        while True:
+            try:plan=self.recovery.preview(self.owner,self.scope,call_id=call['id']);break
+            except PlatformError as error:
+                if not wait_for_kernel or error.code!='GATEWAY_EXECUTOR_ACTIVE' or time.monotonic()>=deadline:raise
+                time.sleep(.01)
+        return self.recovery.apply(self.owner,self.scope,call_id=call['id'],plan_digest=plan['plan_digest'],reason='Original kernel execution lock is now free',operation_id=self.f.op())
     def assert_code(self,code,fn):
         with self.assertRaises(PlatformError) as error:fn()
         self.assertEqual(error.exception.code,code)
@@ -68,7 +81,7 @@ class ExecutorTests(unittest.TestCase):
         process,_,approval=self.start(False)
         try:
             self.assertTrue(entered.wait(5));call=self.receipt();self.assertTrue(call['may_have_been_sent']);self.assert_code('GATEWAY_EXECUTOR_ACTIVE',lambda:self.recovery.preview(self.owner,self.scope,call_id=call['id']));self.kill(process)
-            result=self.recover(call);self.assertEqual(result['result']['outcome'],'unknown');self.assertEqual(result['receipt_provenance'],'executor_recovery');self.assertEqual(self.f.remote_writes,1)
+            result=self.recover(call,wait_for_kernel=True);self.assertEqual(result['result']['outcome'],'unknown');self.assertEqual(result['receipt_provenance'],'executor_recovery');self.assertEqual(self.f.remote_writes,1)
             source=self.store.record_source(self.owner,self.scope,system='manual-upstream-log',external_id='synthetic-child-write',content='Fictional operator inspected upstream business evidence.',operation_id=self.f.op())
             plan=self.api.reconciliation_preview(self.owner,self.scope,call_id=call['id'],decision='effect_confirmed',source_id=source['source_id'],source_revision=source['revision']);self.assertEqual(plan['native_receipt']['outcome'],'unknown')
             self.f.assert_error(self.f.routed(self.f.write_name,{},'child-call',approval),'GATEWAY_CALL_UNCERTAIN');self.assertEqual(self.f.remote_writes,1)
@@ -105,7 +118,7 @@ class ExecutorTests(unittest.TestCase):
         r=self.f.rpc('gateway_call_recovery_apply',{**args,'plan_digest':plan['plan_digest'],'reason':'Exact orphan ownership evidence','operation_id':'rpc-recovery'},token=self.f.admin_token);self.assertFalse(r['result']['isError']);self.assertEqual(json.loads(r['result']['content'][0]['text'])['result']['outcome'],'not_sent')
         self.assert_code('GATEWAY_CALL_COMPLETED',lambda:self.recovery.preview(self.owner,self.scope,call_id=call['id']))
     def test_legacy_schema39_upgrade_never_invents_executor_guards(self):
-        process,_,_=self.start();call=self.receipt();self.kill(process);path=self.store.path.parent/'legacy39.db';db=sqlite3.connect(path);self.store.db.backup(db);db.execute('DROP TABLE gateway_call_executors');db.execute("DELETE FROM platform_meta WHERE key='migration_40_digest'");db.execute("UPDATE platform_meta SET value='39' WHERE key='schema_version'");db.commit();db.close();legacy=PlatformStore(path)
+        process,_,_=self.start();call=self.receipt();self.kill(process);path=self.store.path.parent/'legacy39.db';db=sqlite3.connect(path);self.store.db.backup(db);db.execute('DROP TABLE gateway_session_cleanups');db.execute('DROP TABLE gateway_call_executors');db.execute("DELETE FROM platform_meta WHERE key='migration_41_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_40_digest'");db.execute("UPDATE platform_meta SET value='39' WHERE key='schema_version'");db.commit();db.close();legacy=PlatformStore(path)
         try:
             api=GatewayRecovery(legacy,GatewayExecutors(legacy));self.assertFalse(GatewayRouting(legacy).call_status(self.agent,self.scope,call_id=call['id'])['executor_guarded']);self.assert_code('GATEWAY_RECOVERY_UNPROTECTED',lambda:api.preview(self.owner,self.scope,call_id=call['id']));self.assertEqual(legacy.db.execute('PRAGMA foreign_key_check').fetchall(),[])
         finally:legacy.close()
@@ -140,6 +153,17 @@ class ExecutorTests(unittest.TestCase):
         self.store.db.execute("CREATE TRIGGER reject_recovery_command BEFORE INSERT ON operations WHEN NEW.operation_id='recover-rollback' BEGIN SELECT RAISE(ABORT,'synthetic command rollback'); END")
         with self.assertRaises(sqlite3.IntegrityError):self.recovery.apply(self.owner,self.scope,call_id=call['id'],plan_digest=plan['plan_digest'],reason='Must not delete uncommitted ownership',operation_id='recover-rollback')
         self.assertIsNone(self.receipt()['result']);self.assertTrue((self.host.root/call['id']).exists());self.assertEqual(self.recover(call)['result']['outcome'],'not_sent');self.assertFalse((self.host.root/call['id']).exists())
+    def test_network_child_keeps_original_kernel_lock_after_parent_lease_scope_ends(self):
+        from seraph_platform.gateway_wire import _InheritedDescriptor
+        from seraph_platform.core import identifier,encode
+        from seraph_platform.gateway_routing import arguments_digest
+        key=identifier();policy=self.api._head(self.scope,'synthetic','inspect');context=multiprocessing.get_context('spawn');parent,child=context.Pipe()
+        with self.host.lease(key,create=True) as lease:
+            with self.store.transaction():
+                self.store.db.execute('INSERT INTO gateway_calls VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',(key,self.scope,self.agent.principal_id,'synthetic',policy['upstream_revision'],policy['plugin_revision'],'inspect',policy['revision'],policy['discovery_job_id'],arguments_digest({}),'inherited-only',None,self.store.clock()))
+                self.store.db.execute('INSERT INTO gateway_call_executors VALUES (?,?,?)',(key,encode(lease.metadata),self.store.clock()))
+            process=context.Process(target=hold_inherited_guard,args=(_InheritedDescriptor(lease.fd),child));process.start();child.close();self.children.append((process,parent));self.assertTrue(parent.poll(5));self.assertEqual(parent.recv(),'holding-original-inode')
+        self.assert_code('GATEWAY_EXECUTOR_ACTIVE',lambda:self.recovery.preview(self.owner,self.scope,call_id=key));self.assertTrue((self.host.root/key).exists());parent.send('close');process.join(3);self.assertFalse(process.is_alive());self.assertEqual(self.recover({'id':key})['result']['outcome'],'not_sent')
     def test_guard_records_are_immutable_and_receipt_insert_failure_can_be_recovered_safely(self):
         approval=self.f.approve({},'failed-receipt');self.store.db.execute("CREATE TRIGGER fail_receipt BEFORE INSERT ON gateway_call_results BEGIN SELECT RAISE(ABORT,'synthetic failure'); END")
         response=self.f.routed(self.f.write_name,{},'failed-receipt',approval);self.assertEqual(response['error']['code'],-32603);call=self.receipt('failed-receipt');self.assertTrue(call['may_have_been_sent']);self.assertIsNone(call['result']);self.assertEqual(self.f.remote_writes,1)

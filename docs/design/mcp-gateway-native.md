@@ -88,3 +88,8 @@ CFMCP 迁移。整体原型目标保持，不以此管线完成标记整个门�
 阶段的 false 路由标记现改为未知（registry 无法决定某个服务进程的开关），另明确
 routing_requires_host_and_policy；实际可用性以当前认证的 MCP 聚合目录与实时授权为准。
 OAuth、管理界面、会话清理与真实迁移仍未完成，CFMCP/Hermes 访问路径未调整。
+
+## 后续传输生命周期
+
+[上游总预算与会话生命周期](mcp-gateway-transport-lifecycle.md) 已补齐可终止的网络交换、
+原锁描述符传递、独立 DELETE 预算及清理回执。OAuth 和真实线上切换仍未完成。
