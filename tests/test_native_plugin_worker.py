@@ -34,3 +34,43 @@ class NativeWorkerTests(unittest.TestCase):
         calls=len(self.f.remote.calls)
         with self.assertRaises(PlatformError):self.worker.graphs(self.owner,self.scope)
         self.assertEqual(len(self.f.remote.calls),calls)
+
+    def test_transport_echo_does_not_invalidate_knowledge_snapshot(self):
+        from seraph_platform.trilium_mapping import TriliumMapping
+        mapping=TriliumMapping(self.store);before=mapping.snapshot(self.owner,self.scope,self.f.entity)
+        self.store.record_source(self.owner,self.scope,system='trilium.notification/1',external_id='echo',content='Template echo',operation_id='echo')
+        with self.store.transaction():self.store._event(self.scope,'legacy_http','echo',1,'legacy.http_received','echo-event')
+        self.assertEqual(mapping.snapshot(self.owner,self.scope,self.f.entity),before)
+        entity=self.store.get_entity(self.owner,self.scope,self.f.entity)
+        self.store.revise_entity(self.owner,self.scope,self.f.entity,name='Actual knowledge edit',description=entity['description'],expected_revision=entity['current_revision'],reason='Actual edit',operation_id='edit')
+        self.assertNotEqual(mapping.snapshot(self.owner,self.scope,self.f.entity)['version'],before['version'])
+
+    def test_initial_adoption_with_real_ingress_callback_preserves_old_evidence(self):
+        import json,hashlib,secrets
+        from seraph_platform.service import Credential
+        from seraph_platform.legacy_http import LegacyHTTP
+        g=fixtures.AdoptionTests();g.setUp();self.addCleanup(g.doCleanups)
+        token=secrets.token_urlsafe(30);credential=Credential(hashlib.sha256(token.encode()).hexdigest(),g.session.principal_id,frozenset({g.scope}),g.store.clock()+900)
+        bridge=LegacyHTTP(g.store,[credential],[dict(credential_sha256=credential.digest,scope_id=g.scope,instance_id='fixture')])
+        bridge.ingest(credential,dict(note_id='unbound',content=g.raw))
+        old=bridge._head(g.scope,'fixture','unbound')['source_id']
+        g.store.db.execute('INSERT INTO plugin_runtime_state VALUES (?,?,?,?)',(g.scope,'trilium','managed_note_ids',json.dumps(['unbound'])))
+        respond=g.remote.respond
+        def notified(payload):
+            status,body=respond(payload)
+            if payload['action']=='compare_replace' and status==200:bridge.ingest(credential,dict(note_id='unbound',content=payload['content']))
+            return status,body
+        g.remote.respond=notified
+        self.assertEqual(g.send(g.stage()['adoption_id'])['state'],'confirmed')
+        self.assertEqual(g.store.db.execute('SELECT current_revision FROM sources WHERE id=?',(old,)).fetchone()[0],1)
+        head=bridge._head(g.scope,'fixture','unbound');self.assertNotEqual(head['source_id'],old)
+        self.assertEqual(g.store.db.execute('SELECT system FROM sources WHERE id=?',(head['source_id'],)).fetchone()[0],'trilium.notification/1')
+
+    def test_event_priority_is_durable_and_replays_interrupted_ready_ids(self):
+        self.worker._priority(self.owner,self.scope,'graph')
+        entity=self.store.get_entity(self.owner,self.scope,self.f.entity)
+        self.store.revise_entity(self.owner,self.scope,self.f.entity,name='Priority edit',description=entity['description'],expected_revision=entity['current_revision'],reason='Edit',operation_id='priority-edit')
+        first=self.worker._priority(self.owner,self.scope,'graph');self.assertEqual(len(first),1)
+        # No completion checkpoint: reopening the host retains the in-flight IDs.
+        again=NativePluginWorker(self.store,resolver=lambda _:self.f.remote.token)
+        self.assertEqual(again._priority(self.owner,self.scope,'graph'),first)

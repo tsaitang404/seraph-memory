@@ -26,18 +26,68 @@ class NativePluginWorker:
             after=self._state(scope,cursor,'');rows=self.store.db.execute('SELECT id FROM '+table+' WHERE scope_id=? AND id>? ORDER BY id LIMIT ?',(scope,after,limit)).fetchall()
             self._save(scope,cursor,rows[-1]['id'] if len(rows)==limit else '')
             return [r['id'] for r in rows]
+    def _priority(self,session,scope,kind,*,files=None,profile=None,limit=5):
+        """Persist event cursors and FIFO priorities; periodic scans remain repair."""
+        key=kind+'_signal_cursor';pending_key=kind+'_pending'
+        table='plugin_documents' if kind=='document' else 'trilium_sync_maps'
+        with self.store.transaction():
+            self.store._admin(session);self.store._authorize(session,scope,'work')
+            maximum=self.store.db.execute('SELECT COALESCE(MAX(sequence),0) FROM outbox WHERE scope_id=?',(scope,)).fetchone()[0]
+            cursor=self._state(scope,key,None);pending=list(dict.fromkeys([*self._state(scope,kind+'_inflight',[]),*self._state(scope,pending_key,[])]))
+            if cursor is None:cursor=maximum
+            events=self.store.db.execute("SELECT * FROM outbox WHERE scope_id=? AND sequence>? AND sequence<=? AND event_type IN ('source.recorded','entity.updated','entity.type_changed','assertion.created','assertion.updated','acceptance.changed') ORDER BY sequence LIMIT 1000",(scope,cursor,maximum)).fetchall()
+            candidates=[]
+            for event in events:
+                identity=event['aggregate_id']
+                if event['event_type']=='source.recorded':
+                    if kind=='document':candidates.extend(r[0] for r in self.store.db.execute('SELECT id FROM plugin_documents WHERE scope_id=? AND source_id=?',(scope,identity)))
+                    candidates.extend(r[0] for r in self.store.db.execute('SELECT DISTINCT m.id FROM '+table+''' m JOIN legacy_http_revisions r
+                        ON r.scope_id=m.scope_id AND r.note_id=m.note_id WHERE m.scope_id=? AND r.source_id=? AND r.source_revision=?''',(scope,identity,event['aggregate_revision'])))
+                elif kind=='graph':
+                    if event['event_type'].startswith('entity.'):
+                        candidates.extend(r[0] for r in self.store.db.execute('SELECT id FROM trilium_sync_maps WHERE scope_id=? AND entity_id=?',(scope,identity)))
+                    else:
+                        candidates.extend(r[0] for r in self.store.db.execute("""SELECT DISTINCT m.id FROM trilium_sync_maps m JOIN assertion_revisions r
+                            ON r.scope_id=m.scope_id AND (json_extract(r.body_json,'$.subject_id')=m.entity_id OR json_extract(r.body_json,'$.object_entity_id')=m.entity_id)
+                            WHERE m.scope_id=? AND r.assertion_id=?""",(scope,identity)))
+            self._save(scope,pending_key,list(dict.fromkeys([*pending,*candidates])))
+            self._save(scope,key,events[-1]['sequence'] if len(events)==1000 else maximum)
+            if kind=='document':
+                rows=self.store.db.execute("""SELECT d.id,d.relative_path,r.content,b.content AS baseline FROM plugin_documents d JOIN sources s ON s.id=d.source_id
+                    JOIN source_revisions r ON r.source_id=s.id AND r.revision=s.current_revision
+                    JOIN plugin_document_baselines b ON b.document_id=d.id AND b.revision=d.revision
+                    WHERE d.scope_id=? AND d.profile_id=? ORDER BY d.id LIMIT 10001""",(scope,profile)).fetchall()
+                if len(rows)>10000:raise PlatformError('PLUGIN_WORKLOAD_TOO_LARGE','Page the configured file profile explicitly.')
+            else:rows=[]
+        # No database transaction is held while taking Agent locks or reading files.
+        for row in rows:
+            try:
+                with files.locked(row['relative_path']):local=files.read(row['relative_path'])
+                if local!=row['baseline'] or row['content']!=row['baseline']:candidates.append(row['id'])
+            except (PlatformError,OSError):candidates.append(row['id'])
+        with self.store.transaction():
+            pending=list(dict.fromkeys([*self._state(scope,pending_key,pending),*candidates]))
+            if len(pending)>10000:raise PlatformError('PLUGIN_WORKLOAD_TOO_LARGE','Pending plugin work exceeds its bounded page.')
+            ready=pending[:limit];self._save(scope,pending_key,pending[limit:]);self._save(scope,kind+'_inflight',ready)
+            return ready
+    def _retry_priority(self,scope,kind,key,error):
+        if error not in ('TRILIUM_TRANSPORT_ERROR','TRILIUM_REMOTE_ERROR','CLIENT_TRANSPORT_ERROR'):return
+        with self.store.transaction():self._save(scope,kind+'_pending',list(dict.fromkeys([*self._state(scope,kind+'_pending',[]),key])))
     def documents(self,session,scope,limit=5):
         h=self.plugins.require(session,scope,'hermes','files.read','files.write');t=self.plugins.require(session,scope,'trilium','notes.read','notes.write')
         config=t['config'];remote=TriliumConnector(config['endpoint'],config['instance_id'],config['credential_ref'],self.resolver,timeout=15,allow_writes=True)
         sync=DocumentSync(self.store,files=self.files_factory(h['config']['home']),remote=remote);out=[]
-        for key in self._page(session,scope,'plugin_documents','document_cursor',limit):
+        ready=self._priority(session,scope,'document',files=sync.files,profile=h['config']['profile_id'],limit=limit)
+        for key in dict.fromkeys([*ready,*self._page(session,scope,'plugin_documents','document_cursor',limit)]):
             try:
                 result=sync.enqueue(session,scope,document_id=key)
                 if result['state']=='failed' and result.get('payload',{}).get('attempt_id'):
                     result=sync.reconcile(session,scope,attempt_id=result['payload']['attempt_id'])
                 out.append({'document_id':key,'state':result['state']})
-            except (PlatformError,ClientError) as e:out.append({'document_id':key,'error_code':e.code})
+            except (PlatformError,ClientError) as e:
+                self._retry_priority(scope,'document',key,e.code);out.append({'document_id':key,'error_code':e.code})
         processed=sync.process_one(session,scope)
+        self._save(scope,'document_inflight',[])
         return {'checked':out,'delivery':processed['state']}
     def graphs(self,session,scope,limit=5):
         active=self.plugins.require(session,scope,'trilium','notes.read','notes.write','graph.sync')
@@ -56,7 +106,8 @@ class NativePluginWorker:
         def resolve(ref):policy();return self.resolver(ref)
         queue=TriliumPushQueue(self.store,resolver=resolve,enabled=True,host_guard=destination)
         delivered=queue.process_one(session,scope)
-        for key in self._page(session,scope,'trilium_sync_maps','graph_cursor',limit):
+        ready=self._priority(session,scope,'graph',limit=limit)
+        for key in dict.fromkeys([*ready,*self._page(session,scope,'trilium_sync_maps','graph_cursor',limit)]):
             try:
                 current=mapping.get(session,scope,mapping_id=key);config=registry.get(session,scope,instance_id=current['instance_id'])
                 destination(session,scope,current,config)
@@ -79,7 +130,9 @@ class NativePluginWorker:
                     policy()
                     mapping.acknowledge(session,scope,plan_id=prepared['plan_id'],expected_revision=current['revision'],operation_id='plugin-ack:'+digest(op))
                 out.append({'mapping_id':key,'state':state})
-            except (PlatformError,ClientError) as e:out.append({'mapping_id':key,'error_code':e.code})
+            except (PlatformError,ClientError) as e:
+                self._retry_priority(scope,'graph',key,e.code);out.append({'mapping_id':key,'error_code':e.code})
+        self._save(scope,'graph_inflight',[])
         return {'checked':out,'delivery':None if delivered is None else delivered['state']}
     def step(self,session,scope,*,limit=5):
         with self.store.transaction():self.store._admin(session);self.store._authorize(session,scope,'work')

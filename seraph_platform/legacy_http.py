@@ -35,7 +35,7 @@ class LegacyHTTP:
             WHERE h.scope_id=? AND h.instance_id=? AND h.note_id=?''',(scope,instance,note)).fetchone()
 
     def delegated(self,scope,instance,note):
-        return bool(self.store.db.execute("SELECT 1 FROM plugin_runtime_state s,json_each(s.value_json) v WHERE s.scope_id=? AND s.plugin_id='trilium' AND s.key='configuration_note_ids' AND v.value=?",(scope,note)).fetchone()
+        return bool(self.store.db.execute("SELECT 1 FROM plugin_runtime_state s,json_each(s.value_json) v WHERE s.scope_id=? AND s.plugin_id='trilium' AND s.key IN ('configuration_note_ids','managed_note_ids') AND v.value=?",(scope,note)).fetchone()
             or self.store.db.execute('SELECT 1 FROM plugin_documents WHERE scope_id=? AND note_id=?',(scope,note)).fetchone()
             or self.store.db.execute('SELECT 1 FROM trilium_sync_maps WHERE scope_id=? AND instance_id=? AND note_id=?',(scope,instance,note)).fetchone())
 
@@ -74,21 +74,25 @@ class LegacyHTTP:
                         return {'accepted':True,'inserted':False,'note_id':note,'revision':old['revision'],
                             'stored_as':'plugin_notification' if self.delegated(scope,instance,note) else 'L1','processed':False,'processing_status_requires_poll':True}
                 version=old['revision']+1 if old else 1
-                if old and source['content']==values['content']:
+                delegated=self.delegated(scope,instance,note)
+                old_meta=None if old is None else self.store.db.execute('SELECT system,external_id FROM sources WHERE id=?',(old['source_id'],)).fetchone()
+                old_system=None if old_meta is None else old_meta['system']
+                transitioning=delegated and old_system not in (None,'trilium.notification/1')
+                if old and source['content']==values['content'] and not transitioning:
                     sid,source_version=old['source_id'],old['source_revision']
                 else:
-                    delegated=self.delegated(scope,instance,note)
-                    system=('trilium.notification/1' if delegated else 'memory.l1/1') if old is None else self.store.db.execute('SELECT system FROM sources WHERE id=?',(old['source_id'],)).fetchone()[0]
-                    recorded=self.store.record_source(session,scope,system=system,
-                        external_id='legacy-http:'+digest([instance,note]),content=values['content'],
-                        expected_revision=old['source_revision'] if old else 0,external_revision=str(version),
+                    system='trilium.notification/1' if delegated else old_system or 'memory.l1/1'
+                    external=old_meta['external_id'] if old_meta is not None and old_system==system else ('legacy-notification:' if system=='trilium.notification/1' else 'legacy-http:')+digest([instance,note])
+                    previous=self.store.db.execute('SELECT current_revision FROM sources WHERE scope_id=? AND system=? AND external_id=?',(scope,system,external)).fetchone()
+                    recorded=self.store.record_source(session,scope,system=system,external_id=external,content=values['content'],
+                        expected_revision=previous[0] if previous else 0,external_revision=str(version),
                         operation_id='legacy-http-source:'+digest(operation))
                     sid,source_version=recorded['source_id'],recorded['revision']
                 parent=self.store.db.execute('''SELECT n.source_id,s.current_revision FROM trilium_notes n
                     JOIN sources s ON s.id=n.source_id AND s.scope_id=n.scope_id
                     WHERE n.batch_id=? AND n.note_id=?''',(batch['id'],note)).fetchone()
                 parent_id=parent['source_id'] if parent else None;parent_version=parent['current_revision'] if parent else None
-                if old and source_version==old['source_revision']:
+                if old and sid==old['source_id'] and source_version==old['source_revision']:
                     parent_id,parent_version=old['parent_source_id'],old['parent_source_revision']
                 self.store.db.execute('INSERT INTO legacy_http_revisions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
                     (scope,instance,note,version,sid,source_version,fingerprint,values['title'],values['tags'],

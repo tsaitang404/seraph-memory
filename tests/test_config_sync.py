@@ -121,3 +121,10 @@ class SyncTests(unittest.TestCase):
         self.assertTrue(recovered['reconciled']);self.assertEqual(self.remote.writes,1)
         self.assertEqual(self.store.db.execute('SELECT state FROM jobs WHERE id=?',(job['id'],)).fetchone()[0],'failed')
         self.assertEqual(self.stage()['state'],'unchanged')
+
+    def test_dirty_local_files_are_prioritized_before_the_periodic_page(self):
+        from seraph_platform.plugin_worker import NativePluginWorker
+        worker=NativePluginWorker(self.store,resolver=lambda _:None,files_factory=lambda _:self.files)
+        self.assertEqual(worker._priority(self.admin,self.scope,'document',files=self.files,profile='fixture'),[])
+        self.file.write_text('Changed outside the platform.')
+        self.assertEqual(worker._priority(self.admin,self.scope,'document',files=self.files,profile='fixture'),[self.key])
