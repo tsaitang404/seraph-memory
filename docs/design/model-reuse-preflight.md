@@ -200,3 +200,13 @@ Embedding 服务/本地模型；不会把向量生成交给语言模型伪造，
 
 源码及路由私有证据保存在 artifacts/target-validation/formal-migration/
 codex-embedding-research。此次只读研究没有读取通道密钥、追加模型调用或改变服务。
+
+## 用户改用 Workers AI 后的当前状态
+
+Cloudflare Workers AI 的 BGE-M3 已通过安装版 Seraph 的实际合成请求：HTTP 200，
+3 条 1024 维向量，中文相关性冒烟通过。复用现有令牌，没有新增云对象或改权限；
+当前没有 Workers Paid，按免费计划每日 10000 Neurons 共享额度封顶。
+配置和私有秘密引用已在 soul 准备好，临时副本已清理。原生生产数据库尚未
+配置、Hermes 未切换，真实冻结导入及业务验收仍须完成。
+旧 OpenAI 通道 8 的 429 并未被修复；本次通过明确选择不同的 Embedding 模型
+解除连接门禁。完整配置、免费边界和证据见 cloudflare-workers-ai.md。
