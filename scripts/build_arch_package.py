@@ -41,6 +41,8 @@ def main():
            ROOT/'tests/test_automation_policy.py',ROOT/'tests/test_model_transport.py',ROOT/'tests/test_vector_index.py',
            ROOT/'tests/test_extraction.py',ROOT/'tests/test_pipeline_worker.py',ROOT/'tests/test_skill_registry.py',ROOT/'tests/test_memory_cache.py',ROOT/'tests/test_promotion.py']
     files+=sorted((ROOT/'seraph_platform').glob('*.py'))+sorted((ROOT/'seraph_platform').glob('*.sql'))
+    files+=sorted((ROOT/'seraph_platform/web_assets').glob('*'))
+    files.append(ROOT/'packaging/arch/seraph-memory-web')
     files.append(ROOT/'tests/test_trilium_editor_runtime.py')
     files.append(ROOT/'tests/test_trilium_connector.py')
     files.append(ROOT/'tests/test_trilium_connections.py')

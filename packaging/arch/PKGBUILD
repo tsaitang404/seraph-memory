@@ -2,7 +2,7 @@
 # Standard makepkg recipe: no downloads, dependency installation or service hooks.
 pkgname=seraph-memory
 pkgver=0.3.0
-pkgrel=16
+pkgrel=17
 pkgdesc='Independent memory platform core and offline migration tools (preview)'
 arch=('any')
 url='https://github.com/tsaitang404/seraph-memory'
@@ -32,6 +32,10 @@ package() {
   /usr/bin/python -m compileall -q --invalidation-mode checked-hash \
     -d "/${_site}/seraph_platform" "${pkgdir}/${_site}/seraph_platform"
   install -Dm755 packaging/arch/seraph-memory-migrate "${pkgdir}/usr/bin/seraph-memory-migrate"
+  install -Dm755 packaging/arch/seraph-memory-web "${pkgdir}/usr/bin/seraph-memory-web"
+  for _file in seraph_platform/web_assets/*; do
+    install -Dm644 "${_file}" "${pkgdir}/${_site}/${_file}"
+  done
   install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
   install -Dm644 RELEASE-MANIFEST.json "${pkgdir}/usr/share/doc/${pkgname}/RELEASE-MANIFEST.json"
   install -Dm644 packaging/arch/README.package.md "${pkgdir}/usr/share/doc/${pkgname}/README.md"
