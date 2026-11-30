@@ -45,6 +45,7 @@ class InstalledTriliumTests(unittest.TestCase):
             self.assertTrue(result['native_etapi_revocation'])
             self.assertTrue(result['local_http_core_verified'])
             self.assertTrue(result['native_script_module_verified'])
+            self.assertTrue(result['native_write_scope_verified'])
             self.assertTrue(result['installed_express_parsers_verified'])
             self.assertTrue(result['native_custom_route_verified'])
             self.assertTrue(result['python_connector_verified'])

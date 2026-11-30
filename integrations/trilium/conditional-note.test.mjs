@@ -97,3 +97,25 @@ test('declared asynchronous writer cannot execute under a synchronous contract',
     assert.equal((await f.handler(f.request)).status, 503);
     assert.equal(attempted, false);
 });
+
+test('explicit write subset preserves observation but blocks business writes before lookup',async()=>{
+    const f=fixture({allowedNoteIds:['fixture','synthetic'],writableNoteIds:['synthetic']});
+    assert.equal((await f.handler({method:'POST',body:{action:'capabilities'}})).body.write_enabled,true);
+    assert.equal((await f.handler({method:'POST',body:{action:'observe',note_id:'fixture'}})).status,200);
+    const before=f.lookups();
+    assert.equal((await f.handler(f.request)).body.error,'NOTE_READ_ONLY');
+    assert.equal(f.lookups(),before);assert.equal(f.writes(),0);
+    const writable=fixture({writableNoteIds:['fixture']});
+    assert.equal((await writable.handler(writable.request)).body.state,'updated');
+});
+test('empty write subset is read-only and explicit subset cannot bypass runtime verification',async()=>{
+    const f=fixture({writableNoteIds:[]});
+    assert.equal((await f.handler({method:'POST',body:{action:'capabilities'}})).body.write_enabled,false);
+    assert.equal((await f.handler(f.request)).status,403);assert.equal(f.lookups(),0);
+    const gated=fixture({writableNoteIds:['fixture'],runtimeVerified:false});
+    assert.equal((await gated.handler(gated.request)).status,503);assert.equal(gated.lookups(),0);
+});
+test('write subset rejects unknown IDs, duplicates and malformed configuration',()=>{
+    for(const ids of [['other'],['fixture','fixture'],null,'fixture'])
+        assert.throws(()=>fixture({writableNoteIds:ids}),/COMPANION_CONFIGURATION/);
+});

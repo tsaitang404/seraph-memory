@@ -145,6 +145,15 @@ async function main() {
         assert(scriptRunner,'NATIVE_SCRIPT_RUNNER_REQUIRED');
         const gated=scriptRunner.executeNote(scriptNote,{startNote:scriptNote});
         assert.equal((await gated.handle({method:'POST',headers,body:{action:'capabilities'}})).body.write_enabled,false);
+        scriptNote.setContent(await buildScriptModule({allowedNoteIds:['fixtureNote','syntheticOnly'],
+            writableNoteIds:['syntheticOnly'],runtimeVerified:true}));
+        const restricted=scriptRunner.executeNote(scriptNote,{startNote:scriptNote});
+        const beforeScopeCheck=db.prepare('SELECT COUNT(*) AS n FROM entity_changes').get().n;
+        assert.equal((await restricted.handle({method:'POST',headers,body:{action:'observe',note_id:'fixtureNote'}})).status,200);
+        assert.equal((await restricted.handle({method:'POST',headers,body:{action:'compare_replace',note_id:'fixtureNote',
+            expected_blob_id:note.blobId,expected_content:original,content:desired}})).status,403);
+        assert.equal(note.getContent(),original);
+        assert.equal(db.prepare('SELECT COUNT(*) AS n FROM entity_changes').get().n,beforeScopeCheck);
         scriptNote.setContent(await buildScriptModule({allowedNoteIds:['fixtureNote'],runtimeVerified:true}));
         const loaded=scriptRunner.executeNote(scriptNote,{startNote:scriptNote});
         assert.equal(typeof loaded?.handle,'function');
@@ -369,6 +378,7 @@ async function main() {
             native_script_api:true,native_etapi_auth:true,native_etapi_revocation:true,
             local_http_core_verified:true,
             native_script_module_verified:true,
+            native_write_scope_verified:true,
             installed_express_parsers_verified:true,
             native_custom_route_verified:true,
             python_connector_verified:true,

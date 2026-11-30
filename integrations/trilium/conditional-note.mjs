@@ -4,7 +4,7 @@ const response = (status, code) => ({status, body: {error: code}});
 const thenable = value => value && typeof value.then === 'function';
 const bytes = value => new TextEncoder().encode(value).length;
 
-export function createConditionalNoteHandler({api, authorize, allowedNoteIds, runtimeVerified = false}) {
+export function createConditionalNoteHandler({api, authorize, allowedNoteIds, writableNoteIds, runtimeVerified = false}) {
     if (!api || typeof api.transactional !== 'function' || typeof api.getNote !== 'function'
         || typeof authorize !== 'function' || !Array.isArray(allowedNoteIds)
         || allowedNoteIds.some(id => typeof id !== 'string' || !/^[A-Za-z0-9]{1,64}$/.test(id)
@@ -12,6 +12,10 @@ export function createConditionalNoteHandler({api, authorize, allowedNoteIds, ru
         throw new Error('COMPANION_CONFIGURATION');
     }
     const allowed = new Set(allowedNoteIds);
+    const writes = writableNoteIds === undefined ? allowedNoteIds : writableNoteIds;
+    if (!Array.isArray(writes) || writes.some(id => !allowed.has(id))
+        || new Set(writes).size !== writes.length) throw new Error('COMPANION_CONFIGURATION');
+    const writable = new Set(writes);
     return async request => {
         // Authentication is host-owned and runs before any note lookup or capability disclosure.
         try {
@@ -24,7 +28,7 @@ export function createConditionalNoteHandler({api, authorize, allowedNoteIds, ru
         const runtimeSupported = info?.appVersion === '0.107.0'
             && info?.buildRevision === PINNED_BUILD
             && api.transactional.constructor?.name !== 'AsyncFunction';
-        const writeEnabled = runtimeVerified && runtimeSupported;
+        const writeEnabled = runtimeVerified && runtimeSupported && writable.size > 0;
         const input = request.body;
         if (!input || typeof input !== 'object' || Array.isArray(input)) return response(400, 'INPUT_INVALID');
         if (input.action === 'capabilities' && Object.keys(input).length === 1) {
@@ -41,6 +45,8 @@ export function createConditionalNoteHandler({api, authorize, allowedNoteIds, ru
             || typeof input.content !== 'string' || bytes(input.content) + bytes(input.expected_content) > 1048576)) {
             return response(400, 'INPUT_INVALID');
         }
+        // A readable note never becomes writable merely because another note is enabled.
+        if (!observe && !writable.has(input.note_id)) return response(403, 'NOTE_READ_ONLY');
         // A version match in metadata is insufficient proof of real runtime behavior.
         if (observe ? !runtimeSupported : !writeEnabled) return response(503, 'RUNTIME_VALIDATION_REQUIRED');
         try {
