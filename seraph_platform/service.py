@@ -102,7 +102,18 @@ class ToolService:
         self.git_repository=GitRepository(store)
         from .git_publication import GitPublication
         self.git_publication=GitPublication(store)
+        from .gateway import Gateway
+        self.gateway=Gateway(store)
         self.tools = {
+            'gateway_request_list':(self.gateway.requests,'Page this identity durable gateway requests, including failures after restart. Metadata only, no raw upstream responses, sessions or credentials.'),
+            'gateway_upstream_history':(self.gateway.history,'Page immutable scoped upstream metadata revisions for audit and repair. Viewing never restores a configuration or creates a replacement.'),
+            'gateway_upstream_get':(self.gateway.get,'Read scoped existing upstream metadata and historical discovery/verification state. Does not connect; configured/tools_loaded are not call_verified.'),
+            'gateway_upstream_list':(self.gateway.list,'Page all existing scoped upstreams before adding or repairing a connection. Never creates replacement objects, credentials or network traffic.'),
+            'gateway_upstream_configure':(self.gateway.configure,'Administrator configures a stable upstream ID with CAS and existing outbound secret reference. Deduplicates canonical endpoint plus auth identity across the entire scoped registry. Does not connect or create remote resources.'),
+            'gateway_discovery_request':(self.gateway.discover,'Administrator queues one owner-bound complete Streamable HTTP MCP initialization and paginated tool discovery. Metadata-only receipt, no automatic retry; does not call business tools or imply readiness.'),
+            'gateway_verification_request':(self.gateway.verify,'Administrator explicitly queues the configured reviewed read-only verification tool with bounded non-secret synthetic arguments, after native current discovery. Calls no other tool, stores only result digest; upstream annotations alone do not authorize verification.'),
+            'gateway_request_status':(self.gateway.status,'Read this identity gateway task metadata and native receipts. Generic queue success is not native verification; upstream error bodies, sessions and credential values are withheld.'),
+            'gateway_tool_list':(self.gateway.tools,'Page namespaced native-discovered tool descriptors as untrusted metadata. No transparent call routing yet, no inferred permissions or automatic execution.'),
             'git_publication_request':(self.git_publication.request,'Administrator queues a read-only deterministic candidate for an exact published Skill and own native branch observation. No remote writes or repository creation. Stable publication identity survives credential/grant revisions for the same repository.'),
             'git_publication_list':(self.git_publication.list,'Page this identity own durable publication requests and safe task/check metadata. No credentials or implicit retries.'),
             'git_publication_status':(self.git_publication.status,'Read this identity publication receipts. Confirmed means native observed historical branch membership, not latest content or signature trust. Uncertain writes require read-only reconciliation.'),
@@ -327,8 +338,8 @@ class ToolService:
                     properties[key] = {'type':'object','properties':{'enabled':{'type':'boolean'},'min_confidence':{'type':'number','minimum':0,'maximum':1},'min_independent_sources':{'type':'integer','minimum':1,'maximum':10},'require_structured':{'type':'boolean'}},'required':['enabled','min_confidence','min_independent_sources','require_structured'],'additionalProperties':False}
                 elif key == 'values' and name == 'model_configuration_configure':
                     properties[key] = configuration_schema()
-                elif key=='values' and name=='git_repository_configure':
-                    properties[key]={'type':'object','description':'Exact non-secret repository_label, endpoint, branch, auth, username and credential_ref settings.'}
+                elif key=='values' and name in ('git_repository_configure','gateway_upstream_configure'):
+                    properties[key]={'type':'object','description':'Exact non-secret upstream name, endpoint, transport, auth, credential_ref and verification_tool.' if name=='gateway_upstream_configure' else 'Exact non-secret repository_label, endpoint, branch, auth, username and credential_ref settings.'}
                 elif key == 'values':
                     properties[key] = {'type':'object','properties':{'auto_verify':{'type':'boolean'},'verify_below':{'type':'number','minimum':0,'maximum':1}},'required':['auto_verify','verify_below'],'additionalProperties':False}
                 elif key == 'expected_revisions' and name in ('legacy_fact_feedback','legacy_fact_remove','legacy_fact_update'):
@@ -341,6 +352,8 @@ class ToolService:
                     properties[key]={'type':'array','minItems':1,'maxItems':2,'items':{'type':'object','properties':{'document_id':{'type':'string'},'source_revision':{'type':'integer','minimum':1},'document_revision':{'type':'integer','minimum':1}},'required':['document_id','source_revision','document_revision'],'additionalProperties':False}}
                 elif key=='proof' and name in ('skill_git_preview','skill_git_import','skill_git_bind_release'):
                     properties[key]={'type':'object','description':'Bounded exact algorithm, commit_id, path and base64 commit/trees/blob inclusion proof. No repository identity attestation.'}
+                elif key=='arguments' and name=='gateway_verification_request':
+                    properties[key]={'type':'object','description':'Bounded non-secret synthetic verification arguments; never credentials or real memory.'}
                 elif key in {'body'}:
                     properties[key] = {'type':'object', 'description':'Core assertion body; evidence and identities must be verified independently.'}
                 elif key=='tags':
@@ -361,7 +374,7 @@ class ToolService:
                 else:
                     properties[key] = {'type':['string','null'] if param.default is None else 'string'}
                 if key == 'target_revision' and name == 'skill_restore_draft': properties[key]['minimum'] = 0
-                if key == 'expected_revision' and name in ('automation_policy_configure','model_configuration_configure','skill_save_draft','skill_restore_draft','skill_git_import','git_repository_configure','plugin_configure','plugin_review_apply','promotion_policy_configure','trilium_connection_configure','graph_tags_set','graph_view_set'): properties[key]['minimum'] = 0
+                if key == 'expected_revision' and name in ('automation_policy_configure','model_configuration_configure','skill_save_draft','skill_restore_draft','skill_git_import','git_repository_configure','gateway_upstream_configure','plugin_configure','plugin_review_apply','promotion_policy_configure','trilium_connection_configure','graph_tags_set','graph_view_set'): properties[key]['minimum'] = 0
                 if key=='expected_approval_revision': properties[key]['minimum']=0
                 if key in ('skill_revision','expected_processing_revision','expected_model_revision') or key=='expected_revision' and name=='cache_processing_set': properties[key]['minimum'] = 0
                 if key == 'expected_revision' and name=='profile_selection_set': properties[key]['minimum']=0

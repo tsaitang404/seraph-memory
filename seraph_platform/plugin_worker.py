@@ -8,7 +8,9 @@ from .client import ClientError
 
 
 class NativePluginWorker:
-    def __init__(self,store,*,resolver,files_factory=None,git_resolver=None,git_fetcher_factory=None,git_writer_factory=None,plugin_http_transport=None):
+    def __init__(self,store,*,resolver,files_factory=None,git_resolver=None,git_fetcher_factory=None,git_writer_factory=None,plugin_http_transport=None,gateway_enabled=False,gateway_resolver=None,gateway_client_factory=None):
+        if type(gateway_enabled) is not bool:raise PlatformError('GATEWAY_NETWORK_FLAG','Use an explicit gateway network flag.')
+        self.gateway_enabled=gateway_enabled;self.gateway_resolver=gateway_resolver;self.gateway_client_factory=gateway_client_factory
         self.store=store;self.plugins=PluginRegistry(store);self.resolver=resolver
         self.git_resolver=git_resolver or (lambda ref:None);self.git_fetcher_factory=git_fetcher_factory;self.git_writer_factory=git_writer_factory
         self.files_factory=files_factory or self._hermes_files;self.plugin_http_transport=plugin_http_transport
@@ -175,10 +177,18 @@ class NativePluginWorker:
             result=GitPublication(self.store).process_one(session,scope,kind=job['kind'].split('.')[2].split('/')[0],writer=writer)
         return {'state':result['state'],'job_id':result.get('id'),'error_code':result.get('error_code')}
 
+    def gateway(self,session,scope,limit=5):
+        if not self.gateway_enabled:return {'state':'network_disabled'}
+        from .gateway import Gateway
+        from .gateway_transport import MCPUpstreamClient
+        factory=self.gateway_client_factory or (lambda config,**kwargs:MCPUpstreamClient(config,resolve_secret=self.gateway_resolver,**kwargs))
+        result=Gateway(self.store).process_one(session,scope,client_factory=factory)
+        return {'state':result['state'],'job_id':result.get('id'),'error_code':result.get('error_code')}
+
     def step(self,session,scope,*,limit=5):
         with self.store.transaction():self.store._admin(session);self.store._authorize(session,scope,'work')
         results={}
-        for kind in ('documents','graphs','git'):
+        for kind in ('documents','graphs','git','gateway'):
             try:results[kind]=getattr(self,kind)(session,scope,limit=limit)
             except (PlatformError,ClientError) as e:results[kind]={'error_code':e.code}
         self._save(scope,'last_step',results);return results
@@ -191,11 +201,12 @@ def main(argv=None):
     from .worker import load_secret_map
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--database',type=Path,required=True);parser.add_argument('--principal',required=True);parser.add_argument('--scope',required=True)
-    parser.add_argument('--git-secrets',type=Path,help='Explicit existing Git secret-reference file; no fallback to Trilium credentials');parser.add_argument('--trilium-secrets',type=Path,required=True);parser.add_argument('--once',action='store_true')
+    parser.add_argument('--git-secrets',type=Path,help='Explicit existing Git secret-reference file; no fallback to Trilium credentials');parser.add_argument('--trilium-secrets',type=Path);parser.add_argument('--once',action='store_true')
+    parser.add_argument('--enable-gateway-network',action='store_true');parser.add_argument('--gateway-secrets',type=Path,help='Existing private MCP upstream reference map; never falls back to Trilium, Git or model credentials')
     args=parser.parse_args(argv);store=None;stop=threading.Event()
     try:
         if not args.database.is_file() or args.database.is_symlink():raise ValueError()
-        secrets=load_secret_map(args.trilium_secrets);store=PlatformStore(args.database);worker=NativePluginWorker(store,resolver=lambda ref:secrets.get(ref),git_resolver=(lambda ref:load_secret_map(args.git_secrets).get(ref)) if args.git_secrets else None)
+        secrets=load_secret_map(args.trilium_secrets) if args.trilium_secrets else {};store=PlatformStore(args.database);worker=NativePluginWorker(store,resolver=lambda ref:secrets.get(ref),git_resolver=(lambda ref:load_secret_map(args.git_secrets).get(ref)) if args.git_secrets else None,gateway_enabled=args.enable_gateway_network,gateway_resolver=(lambda ref:load_secret_map(args.gateway_secrets).get(ref)) if args.gateway_secrets else None)
         for sig in (signal.SIGINT,signal.SIGTERM):signal.signal(sig,lambda *_:stop.set())
         while not stop.is_set():
             result=worker.step(Session(args.principal),args.scope)

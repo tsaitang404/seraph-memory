@@ -4,6 +4,8 @@ from .core import fail,text,revision,digest,encode
 from .privacy import credential_like
 
 MANIFESTS={
+ 'gateway':{'id':'gateway','name':'MCP 网关','version':'1.0.0','api_version':1,
+            'capabilities':['upstreams.read','upstreams.configure','tools.verify'],'contributions':['settings.gateway']},
  'git':{'id':'git','name':'Git Skill 仓库','version':'2.0.0','api_version':1,
         'capabilities':['repository.read','repository.write'],'contributions':['settings.git','skills.git','skills.publish']},
  'hermes':{'id':'hermes','name':'Hermes 配置接入','version':'1.0.0','api_version':1,
@@ -66,6 +68,8 @@ class PluginRegistry:
             from pathlib import Path
             if set(config)!={'profile_id','home'} or not isinstance(config['home'],str) or not Path(config['home']).is_absolute():fail('PLUGIN_CONFIGURATION','Use an explicit Hermes home and profile identity.')
             text(config['profile_id'],'profile_id',100)
+        elif plugin_id=='gateway':
+            if config:fail('PLUGIN_CONFIGURATION','Gateway enablement has no inline upstreams or secrets; use the scoped upstream registry.')
         elif plugin_id=='git':
             from .git_transport import configuration
             config=configuration(config)
