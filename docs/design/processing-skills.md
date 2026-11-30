@@ -71,3 +71,7 @@ artifacts/skills-history-restore.jpg、artifacts/skills-custom-binding.jpg。
 包 SHA-256：0045828416c597212e5760c7ec0d57c1d88228aea87272d742a103d7d14c0511。
 元数据收据 artifacts/plugin-migration/checks/profile-candidate35.json。
 该包未安装到线上；Git 仓库、凭据设置与提交映射仍待后续实现。
+
+0.3.0-36 增加[离线 Git 交换与不可变提交包含关系](skill-git-exchange.md)，支持
+发布模板导出、校验预览、草稿导入和已有发布修订关联。仓库身份、签名和联网
+认证没有验证，设置中的 Git 凭据及受信同步仍待实现；不能据此自动发布。

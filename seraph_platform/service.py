@@ -96,7 +96,14 @@ class ToolService:
         self.profile_delivery=ProfileDelivery(store)
         from .profile_bindings import ProfileBindings
         self.profile_bindings=ProfileBindings(store)
+        from .skill_git import SkillGit
+        self.skill_git=SkillGit(store)
         self.tools = {
+            'skill_git_export':(self.skill_git.export,'Export an exact published processing Skill as canonical JSON. Read-only; no Git commit, repository write, memory or private profile export.'),
+            'skill_git_preview':(self.skill_git.preview,'Verify supplied bounded Git commit/tree/blob inclusion proof and preview a draft import. Object integrity is not repository membership, signature trust or approval. No Git or network execution.'),
+            'skill_git_import':(self.skill_git.import_draft,'Import a reviewed exact Git object plan as a CAS-protected draft with immutable provenance. Deduplicates the same labelled commit/path, never publishes, executes repository code or changes pinned tasks.'),
+            'skill_git_bind_release':(self.skill_git.bind_release,'Administrator binds a verified Git object inclusion to an exact already-published Skill content and release label with head CAS. Does not create a commit, publish, push or attest repository ownership/signature trust.'),
+            'skill_git_links':(self.skill_git.links,'Page immutable processing-Skill Git inclusion provenance. Repository labels and commit inclusion do not attest repository ownership or signature trust.'),
             'profile_conflict_preview':(self.profile_bindings.conflict_preview,'Read preserved shared-profile, platform document and historical endpoint conflict sides for the current host identity. No fresh endpoint calls or writes. Exact digest is required to resolve.'),
             'profile_conflict_resolve':(self.profile_bindings.conflict_resolve,'Administrator explicitly selects profile, document, local or remote preserved side. Atomically revises the same profile and document with immutable histories and exact conflict digest. Blocks unresolved deliveries; original native sync must revalidate endpoints. Does not claim Agent loading.'),
             'profile_delivery_list':(self.profile_delivery.list,'Page the authenticated principal own delivery requests without creating jobs or exposing private context.'),
@@ -306,6 +313,8 @@ class ToolService:
                     properties[key] = {'type':'integer','minimum':0,'maximum':9223372036854775807}
                 elif key=='documents' and name=='profile_import_documents':
                     properties[key]={'type':'array','minItems':1,'maxItems':2,'items':{'type':'object','properties':{'document_id':{'type':'string'},'source_revision':{'type':'integer','minimum':1},'document_revision':{'type':'integer','minimum':1}},'required':['document_id','source_revision','document_revision'],'additionalProperties':False}}
+                elif key=='proof' and name in ('skill_git_preview','skill_git_import','skill_git_bind_release'):
+                    properties[key]={'type':'object','description':'Bounded exact algorithm, commit_id, path and base64 commit/trees/blob inclusion proof. No repository identity attestation.'}
                 elif key in {'body'}:
                     properties[key] = {'type':'object', 'description':'Core assertion body; evidence and identities must be verified independently.'}
                 elif key=='tags':
@@ -326,7 +335,7 @@ class ToolService:
                 else:
                     properties[key] = {'type':['string','null'] if param.default is None else 'string'}
                 if key == 'target_revision' and name == 'skill_restore_draft': properties[key]['minimum'] = 0
-                if key == 'expected_revision' and name in ('automation_policy_configure','model_configuration_configure','skill_save_draft','skill_restore_draft','promotion_policy_configure','trilium_connection_configure','graph_tags_set','graph_view_set'): properties[key]['minimum'] = 0
+                if key == 'expected_revision' and name in ('automation_policy_configure','model_configuration_configure','skill_save_draft','skill_restore_draft','skill_git_import','promotion_policy_configure','trilium_connection_configure','graph_tags_set','graph_view_set'): properties[key]['minimum'] = 0
                 if key in ('skill_revision','expected_processing_revision','expected_model_revision') or key=='expected_revision' and name=='cache_processing_set': properties[key]['minimum'] = 0
                 if key == 'expected_revision' and name=='profile_selection_set': properties[key]['minimum']=0
                 if key == 'load_order': properties[key]={'type':'integer','minimum':0,'maximum':999}

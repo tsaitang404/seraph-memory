@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--previous-package',type=Path,required=True);parser.add_argument('--sha256',required=True);parser.add_argument('--target-schema',default='32');parser.add_argument('--source-schema',default='30');args=parser.parse_args()
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--previous-package',type=Path,required=True);parser.add_argument('--sha256',required=True);parser.add_argument('--target-schema',default='33');parser.add_argument('--source-schema',default='30');args=parser.parse_args()
     package=args.previous_package.resolve();assert hashlib.sha256(package.read_bytes()).hexdigest()==args.sha256
     scratch=ROOT/'artifacts/profile-migration';scratch.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=scratch) as folder:
@@ -37,7 +37,7 @@ s.db.backup(sqlite3.connect(sys.argv[3]));print(json.dumps({'principal_id':owner
             d=sqlite3.connect(path)
             if tables is None:
                 tables=['entities','assertions','sources','source_revisions','assertion_revisions','scope_grants','operations','outbox']
-                if args.source_schema=='31':tables+=['profile_presets','profile_preset_revisions','profile_files','profile_file_revisions','profile_selections','profile_selection_revisions']
+                if args.source_schema in ('31','32'):tables+=['profile_presets','profile_preset_revisions','profile_files','profile_file_revisions','profile_selections','profile_selection_revisions']
             rows={table:list(d.execute('SELECT * FROM '+table+' ORDER BY rowid')) for table in tables};d.close();return rows
         before=inventory(database)
         sys.path.insert(0,str(ROOT))
