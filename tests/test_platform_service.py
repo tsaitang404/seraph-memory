@@ -14,6 +14,14 @@ ROOT=Path(__file__).resolve().parents[1]
 
 
 class ServiceTests(unittest.TestCase):
+    def test_source_domain_candidates_over_authenticated_http_reuse_existing_identity(self):
+        entity=self.store.create_entity(self.owner,self.scope,namespace='domain',external_key='service.example',type_key='domain',name='Fictional service',operation_id='domain-candidate')
+        status,source=self.call('source_record',system='fixture',external_id='candidate-source',content='SERVICE.EXAMPLE is mentioned.',operation_id='candidate-source')
+        self.assertEqual(status,200);before=self.store.db.total_changes
+        status,data=self.call('entity_source_domain_candidates',source_id=source['result']['source_id'],source_revision=1)
+        self.assertEqual(status,200);self.assertEqual(data['result']['items'][0]['entity_id'],entity['entity_id'])
+        self.assertFalse(data['result']['registration_performed']);self.assertEqual(self.store.db.total_changes,before)
+
     def test_verification_summary_is_read_only_scoped_and_not_executor_health(self):
         before=self.store.db.total_changes
         status,data=self.call('verification_summary')

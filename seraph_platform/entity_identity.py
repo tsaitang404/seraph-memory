@@ -55,6 +55,46 @@ def registration_key(store,scope,namespace,external_key):
 class EntityIdentity:
     def __init__(self,store):self.store=store
 
+    def source_domain_candidates(self,session,scope_id,*,source_id,source_revision,limit=80):
+        """Exact existing domain mentions, never name similarity or identity approval."""
+        import re
+        from .privacy import mask_credential_lines
+        if type(limit) is not int or not 1<=limit<=80:fail('INPUT_INVALID','Display at most 80 domain candidates.')
+        with self.store.transaction():
+            source=self.store.get_source(session,scope_id,source_id,source_revision)
+            if len(source['content'].encode())>1048576:fail('IDENTITY_SOURCE_LIMIT','Source exceeds the bounded domain mention scan.')
+            rows=self.store.db.execute('''SELECT k.external_key,e.id,e.current_revision,e.type_key
+                FROM entity_keys k JOIN entities e ON e.id=k.entity_id AND e.scope_id=k.scope_id
+                WHERE k.scope_id=? AND k.namespace='domain' ORDER BY k.external_key LIMIT ?''',(scope_id,DOMAIN_SCAN_LIMIT+1)).fetchall()
+            if len(rows)>DOMAIN_SCAN_LIMIT:fail('IDENTITY_NAMESPACE_LIMIT','Domain inventory exceeds the bounded complete scan.')
+            inventory={};invalid=0
+            for row in rows:
+                try:key=domain_key(row['external_key'])
+                except PlatformError as error:
+                    if error.code!='IDENTITY_KEY_INVALID':raise
+                    invalid+=1;continue
+                inventory.setdefault(key,{})[row['id']]=row
+            mentions=set()
+            for match in re.finditer(r'[\w.\-\u3002\uff0e\uff61]+',mask_credential_lines(source['content'])):
+                token=match.group()
+                if len(token)>254 or not any(c in token for c in '.\u3002\uff0e\uff61'):continue
+                try:mentions.add(domain_key(token))
+                except PlatformError as error:
+                    if error.code!='IDENTITY_KEY_INVALID':raise
+            selected={};ambiguous=[]
+            for key in sorted(mentions & inventory.keys()):
+                matches=inventory[key]
+                if len(matches)!=1:ambiguous.append({'canonical_external_key':key,'matched_entity_count':len(matches)});continue
+                entity_id,row=next(iter(matches.items()))
+                selected[entity_id]={'entity_id':entity_id,'revision':row['current_revision'],'type_key':row['type_key']}
+            items=[selected[k] for k in sorted(selected)[:limit]]
+            return {'source_id':source_id,'source_revision':source_revision,'items':items,
+                'matched_entity_count':len(selected),'truncated':len(selected)>limit,'ambiguous_key_count':len(ambiguous),
+                'ambiguous_keys':ambiguous[:limit],'ambiguities_truncated':len(ambiguous)>limit,
+                'examined_key_count':len(rows),'invalid_legacy_key_count':invalid,'inventory_scan_complete':True,
+                'rule':'exact-source-domain-mentions/v1','identity_verification_performed':False,
+                'registration_performed':False,'automatic_changes':False,'absence_proves_distinct_identity':False}
+
     def lookup(self,session,scope_id,*,namespace,external_key,type_key=None,limit=20):
         from .core import text
         namespace=text(namespace,'namespace');external_key=text(external_key,'external_key',254 if namespace==DOMAIN_NAMESPACE else 200)

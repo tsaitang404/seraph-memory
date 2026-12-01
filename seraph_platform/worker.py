@@ -78,7 +78,10 @@ class PipelineWorker:
                         original=self.store.get_source(session,scope_id,key,event['aggregate_revision'])
                         if original['content'].strip():
                             archived=self._archive(session,scope_id,key,event['aggregate_revision'])
-                            self.extraction.enqueue(session,scope_id,source_id=archived,source_revision=1,model_revision=config['revision'])
+                            from .entity_identity import EntityIdentity
+                            candidates=EntityIdentity(self.store).source_domain_candidates(session,scope_id,source_id=archived,source_revision=1)
+                            self.extraction.enqueue(session,scope_id,source_id=archived,source_revision=1,model_revision=config['revision'],
+                                entity_ids=[item['entity_id'] for item in candidates['items']])
                             queued+=1
                 elif kind=='cache.updated':
                     cache=self.store.db.execute('SELECT current_revision FROM memory_caches WHERE id=? AND scope_id=?',(key,scope_id)).fetchone()
