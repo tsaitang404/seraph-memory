@@ -141,3 +141,13 @@ VerificationModelEvaluator 显式选择 skill_id/skill_revision，默认内置�
 固定源码提交 `def3f47de2073ad504ce7891203afe0c5269b387` 在起止工作树干净、测试期间不改实现的条件下完成完整离线回归：Python 1432 项中 1420 项通过、12 项按既有宿主条件跳过，资源警告按错误处理；前端 221 项、Trilium 18 项全部通过。日志 verification-consumer-skill-full-tests.txt、verification-consumer-skill-frontend-tests.txt、verification-consumer-skill-trilium-tests.txt；路径和摘要值见 artifacts/packaging/verification-consumer-skill-regression.json。
 
 本次证明这些源码增量与已有功能的本地合成回归通过，不代表旧包已包含增量。已封存 73 包不改；后续仍需查实宿主调度及显式配置入口、真实模型质量、新增 verify 选项浏览器核验、新候选包解包验证，以及线上与容量验收。不因提案回执或测试通过而宣称自动核实、实体/关系纠错已达业务质量目标。未变更线上、系统配置或 Hermes 访问。
+
+## 一次执行与恢复宿主入口
+
+新增 `python -m seraph_platform.verification_host --config /absolute/private/host.json COMMAND`，COMMAND 为 run-once、status、retry-report、reconcile-report、abandon-report。仅 run-once 配合 --enable-model-network 才启用模型传输；默认返回 blocked/MODEL_DISABLED，不创建日志、不领取任务。其他命令拒绝该开关，不调用模型。不启动循环、线程调度器、系统服务或网络监听；平台自动 worker 集成仍待后续完成。
+
+配置是宿主显式提供的 0600 自有普通 JSON 文件（无链接、大小受限），必需 endpoint、scope_id、credential_ref、credential_file、delivery_path、model_revision；可选 model_credential_file、skill_id/skill_revision、lease_seconds、timeout。只存已有凭据引用和私有文件路径，不写令牌值。平台凭据解析复用 load_secret_map；模型凭据仅从明确的 model_credential_file 读取，不回退到平台/Agent 凭据。Skill 默认 memory.verify 第 0 版，配置与 Skill 固定版本仍由现有只读 API 核对。
+
+报告日志须位于自有 0700 无链接目录，拒绝与配置/凭据路径相同。不存在日志的 status/恢复命令返回 no_pending_report 而不建文件；悬空链接、宽权限或无关文件拒绝，不当作空日志。运行异常只输出固定安全失败 JSON，不回显异常正文、源数据或凭据。放弃命令需额外 --expected-job-id、--expected-fencing-token、--reason 与 --confirm-abandon，仍仅退休本地意图。
+
+退出码：0 表示有界操作完成/空闲（superseded 仍须按 JSON 判定失效），2 为默认模型关闭，3 为报告待重试/未确认/退避，1 为安全失败。输出不代表全队列完成、已采信或 L3 晋升。39 项宿主/模型/消费者/客户端相关测试通过，包含独立 CLI 进程连接实际本地假模型和记忆 API、默认无写、状态无建库、配置私有性、无关文件保留及非法开关拒绝。新增入口仍是未封包源码；73 包及线上环境未改。

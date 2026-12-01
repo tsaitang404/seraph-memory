@@ -1,0 +1,81 @@
+"""Explicit one-shot verification host. No daemon, discovery or automatic model network."""
+import argparse,json,os,stat,sqlite3
+from pathlib import Path
+from .client import PlatformClient,ClientError
+from .core import PlatformError
+from .models import ModelTransport,strict_json
+from .worker import load_secret_map
+from .verification_consumer import VerificationConsumer
+from .verification_delivery import VerificationDelivery
+from .verification_model import VerificationModelEvaluator
+
+
+def load_configuration(path):
+    path=Path(path).absolute()
+    if path.resolve()!=path:raise ClientError('CLIENT_CONFIGURATION')
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(fd,'r',encoding='utf-8') as stream:
+        info=os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid()
+                or stat.S_IMODE(info.st_mode)!=0o600 or info.st_nlink!=1 or info.st_size>65536):raise ClientError('CLIENT_CONFIGURATION')
+        value=strict_json(stream.read(65537))
+    required={'endpoint','scope_id','credential_ref','credential_file','delivery_path','model_revision'}
+    optional={'model_credential_file','skill_id','skill_revision','lease_seconds','timeout'}
+    if not isinstance(value,dict) or not required<=set(value) or set(value)-required-optional:raise ClientError('CLIENT_CONFIGURATION')
+    for key in ('endpoint','scope_id','credential_ref','credential_file','delivery_path'):
+        if not isinstance(value[key],str) or not value[key]:raise ClientError('CLIENT_CONFIGURATION')
+    for key in ('credential_file','delivery_path','model_credential_file'):
+        if key in value and (not isinstance(value[key],str) or not Path(value[key]).is_absolute()):raise ClientError('CLIENT_CONFIGURATION')
+    for key,minimum,maximum,default in (('model_revision',1,2**63-1,None),('skill_revision',0,2**63-1,0),('lease_seconds',1,3600,60),('timeout',1,300,30)):
+        selected=value.get(key,default)
+        if type(selected) is not int or not minimum<=selected<=maximum:raise ClientError('CLIENT_CONFIGURATION')
+    if not isinstance(value.get('skill_id','memory.verify'),str) or not value.get('skill_id','memory.verify'):raise ClientError('CLIENT_CONFIGURATION')
+    return value
+
+
+def main(argv=None):
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--config',type=Path,required=True)
+    parser.add_argument('command',choices=['run-once','status','retry-report','reconcile-report','abandon-report'])
+    parser.add_argument('--enable-model-network',action='store_true')
+    parser.add_argument('--expected-job-id');parser.add_argument('--expected-fencing-token',type=int)
+    parser.add_argument('--reason');parser.add_argument('--confirm-abandon',action='store_true')
+    args=parser.parse_args(argv);journal=None
+    try:
+        config=load_configuration(args.config)
+        if args.command!='abandon-report' and (args.expected_job_id is not None or args.expected_fencing_token is not None or args.reason is not None or args.confirm_abandon):raise ClientError('CLIENT_CONFIGURATION')
+        if args.command=='run-once' and not args.enable_model_network:
+            print(json.dumps({'state':'blocked','reason':'MODEL_DISABLED'}));return 2
+        if args.command!='run-once' and args.enable_model_network:raise ClientError('CLIENT_CONFIGURATION')
+        def resolve(reference):return load_secret_map(config['credential_file'])[reference]
+        client=PlatformClient(config['endpoint'],config['scope_id'],config['credential_ref'],resolve,timeout=config.get('timeout',30))
+        delivery=Path(config['delivery_path']);parent=delivery.parent.stat()
+        if (delivery.parent.resolve()!=delivery.parent or parent.st_uid!=os.getuid() or stat.S_IMODE(parent.st_mode)!=0o700
+                or delivery in {args.config.absolute(),Path(config['credential_file']),Path(config.get('model_credential_file',config['credential_file']))}):raise ClientError('CLIENT_CONFIGURATION')
+        try:delivery.lstat()
+        except FileNotFoundError:
+            if args.command!='run-once':
+                print(json.dumps({'state':'no_pending_report'}));return 0
+        if delivery.is_symlink():raise ClientError('CLIENT_CONFIGURATION')
+        journal=VerificationDelivery(config['delivery_path'],client)
+        def model_secret(reference):
+            if 'model_credential_file' not in config:raise ClientError('MODEL_CREDENTIAL_UNCONFIGURED')
+            return load_secret_map(config['model_credential_file'])[reference]
+        evaluator=VerificationModelEvaluator(client,model_revision=config['model_revision'],
+            skill_id=config.get('skill_id','memory.verify'),skill_revision=config.get('skill_revision',0),
+            transport=ModelTransport(enabled=args.command=='run-once' and args.enable_model_network,resolve_secret=model_secret))
+        consumer=VerificationConsumer(client,evaluator,lease_seconds=config.get('lease_seconds',60),delivery=journal)
+        if args.command=='run-once':result=consumer.run_once()
+        elif args.command=='status':result=consumer.pending_status()
+        elif args.command=='retry-report':result=consumer.retry_report()
+        elif args.command=='reconcile-report':result=consumer.reconcile_report()
+        else:result=consumer.abandon_report(expected_job_id=args.expected_job_id,expected_fencing_token=args.expected_fencing_token,reason=args.reason,confirm_abandon=args.confirm_abandon)
+        print(json.dumps(result,ensure_ascii=False,allow_nan=False))
+        return 3 if result['state'] in ('report_retry_required','unconfirmed','deferred') else 0
+    except (ClientError,PlatformError,OSError,ValueError,TypeError,KeyError,sqlite3.Error):
+        print(json.dumps({'state':'failed','reason':'VERIFICATION_HOST_FAILED'}));return 1
+    finally:
+        if journal is not None:journal.close()
+
+
+if __name__=='__main__':raise SystemExit(main())

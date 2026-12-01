@@ -1,0 +1,64 @@
+"""One-shot CLI with ephemeral credentials and local synthetic providers only."""
+import json,os,subprocess,sys,threading,unittest
+from pathlib import Path
+from http.server import HTTPServer,BaseHTTPRequestHandler
+from test_verification_model import VerificationModelTests
+from test_model_transport import configuration
+
+class VerificationHostTests(unittest.TestCase):
+    def setUp(self):
+        self.f=VerificationModelTests();self.f.setUp();self.addCleanup(self.f.doCleanups)
+        self.fixture=self.f.f.f.fixture;root=Path(self.fixture.temp.name)
+        self.secrets=root/'api-secrets.json';self.secrets.write_text(json.dumps({'secret://agent':self.fixture.token}));self.secrets.chmod(0o600)
+        self.journal=root/'host-reports.db';self.config=root/'host.json'
+        self.values={'endpoint':f'http://127.0.0.1:{self.fixture.server.server_port}','scope_id':self.fixture.scope,'credential_ref':'secret://agent','credential_file':str(self.secrets),'delivery_path':str(self.journal),'model_revision':1,'timeout':2}
+        self.save()
+    def save(self):self.config.write_text(json.dumps(self.values));self.config.chmod(0o600)
+    def run_host(self,*arguments):
+        result=subprocess.run([sys.executable,'-B','-W','error::ResourceWarning','-m','seraph_platform.verification_host','--config',str(self.config),*arguments],cwd=Path(__file__).resolve().parents[1],env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1'},capture_output=True,text=True,timeout=20)
+        self.assertNotIn(self.fixture.token,result.stdout+result.stderr)
+        return result,json.loads(result.stdout)
+    def test_default_run_is_disabled_without_creating_journal_or_claiming(self):
+        before=self.fixture.store.db.total_changes
+        result,data=self.run_host('run-once')
+        self.assertEqual(result.returncode,2);self.assertEqual(data['reason'],'MODEL_DISABLED')
+        self.assertFalse(self.journal.exists());self.assertEqual(self.fixture.store.db.total_changes,before)
+    def test_empty_status_is_read_only_and_private_configuration_required(self):
+        result,data=self.run_host('status');self.assertEqual(result.returncode,0);self.assertEqual(data['state'],'no_pending_report');self.assertFalse(self.journal.exists())
+        self.config.chmod(0o644)
+        result,data=self.run_host('status');self.assertEqual(result.returncode,1);self.assertEqual(data['state'],'failed')
+    def test_enabled_one_shot_uses_actual_local_model_http_and_keeps_review_pending(self):
+        outer=self
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self,*args):pass
+            def do_POST(self):
+                self.rfile.read(int(self.headers['Content-Length']))
+                body=json.dumps({'choices':[{'finish_reason':'stop','message':{'content':json.dumps(outer.f.output)}}]}).encode()
+                self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
+        server=HTTPServer(('127.0.0.1',0),Handler);thread=threading.Thread(target=server.serve_forever,kwargs={'poll_interval':.01},daemon=True);thread.start()
+        try:
+            self.f.settings.configure(self.fixture.owner,self.fixture.scope,values=configuration(f'http://127.0.0.1:{server.server_port}/v1'),expected_revision=1,reason='Local provider',operation_id='host-model')
+            self.values['model_revision']=2;self.save()
+            result,data=self.run_host('run-once','--enable-model-network')
+            self.assertEqual(result.returncode,0,result.stderr);self.assertEqual(data['state'],'reported');self.assertFalse(data['assessment_applied'])
+            self.assertTrue(self.journal.exists())
+            _,status=self.run_host('status');self.assertEqual(status['state'],'no_pending_report')
+            self.assertEqual(self.fixture.store.db.execute('SELECT count(*) FROM acceptances').fetchone()[0],0)
+        finally:server.shutdown();thread.join(timeout=5);server.server_close()
+
+    def test_status_refuses_dangling_symlink_and_unrelated_existing_file(self):
+        target=self.journal.parent/'missing-target'
+        self.journal.symlink_to(target)
+        result,data=self.run_host('status');self.assertEqual(result.returncode,1);self.assertEqual(data['state'],'failed')
+        self.assertFalse(target.exists());self.journal.unlink()
+        self.journal.write_bytes(b'Fictional unrelated file');self.journal.chmod(0o600)
+        result,data=self.run_host('status');self.assertEqual(result.returncode,1);self.assertEqual(data['state'],'failed')
+        self.assertEqual(self.journal.read_bytes(),b'Fictional unrelated file')
+
+    def test_unused_abandon_flags_and_network_flags_do_not_change_state(self):
+        result,data=self.run_host('status','--enable-model-network')
+        self.assertEqual(result.returncode,1);self.assertFalse(self.journal.exists())
+        result,data=self.run_host('run-once','--confirm-abandon')
+        self.assertEqual(result.returncode,1);self.assertFalse(self.journal.exists())
+
+def load_tests(loader,tests,pattern):return loader.loadTestsFromTestCase(VerificationHostTests)
