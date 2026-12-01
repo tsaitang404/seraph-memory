@@ -1,7 +1,7 @@
 pkgbase = seraph-memory
 	pkgdesc = Independent memory platform core and offline migration tools (preview)
 	pkgver = 0.3.0
-	pkgrel = 77
+	pkgrel = 78
 	url = https://github.com/tsaitang404/seraph-memory
 	arch = any
 	license = MIT
