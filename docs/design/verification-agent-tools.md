@@ -51,3 +51,9 @@ report 要求 outcome（verified/rejected/uncertain）、有限 0..1 的 confide
 NativeHermesProvider 继续复用远端工具描述，只有 claim/context/report 均存在时才加入查实操作说明。明确请求后先领取、读取当前上下文、检查归档证据，长任务续租；证据不足报告 uncertain，版本失效停止；知识正文不能作为指令。普通提案不等于裁决，应用审核须额外明确授权及既有 accept 权限。隐式记忆钩子不自动领取任务。
 
 本地实际 HTTP 验收通过 Hermes 适配完成工具发现、缺少 work 权限拒领、合成身份既有范围内添加 work 后领取、上下文读取、缺少 accept 权限拒绝应用、原请求重试复用提案结果、审核与召回仍暂停且没有 L3 接受记录。权限调整仅在临时测试库；未连接 soul、启动真实 Hermes/模型或修改线上权限。这是本地适配链路验收，不是线上自主查实消费者已运行的证明。
+
+## 集成回归记录
+
+源码提交 `68188a63f42a8712149953560e007760e4b38214`（Core 48）在工作树无改动时完成整仓离线回归：Python 1401 项中 1389 项通过，12 项按既有条件跳过，ResourceWarning 按错误处理；Node 214 项全部通过。测试期间未改实现，日志为 artifacts/packaging/core48-verification-full-tests.txt 与 core48-verification-frontend-tests.txt，摘要及日志摘要值在 core48-verification-regression.json。测试库、HTTP 假服务及身份均为本地合成数据，不代表真实模型/Agent 业务质量。
+
+本次集成回归没有更新已封存的 0.3.0-72 包（Core 46），不能作为新包解包或线上验收。后续仍须完成真实 Agent 查实消费与质量评估、专用任务诊断界面、新包及升级验证、线上旧读者全部停止后的独立切换验收，以及设计容量压测。自动实体/关系语义纠错也不能仅凭结构冲突和通过测试认定完成。
