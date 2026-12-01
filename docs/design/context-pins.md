@@ -12,7 +12,7 @@ Core 51 增加 context_pin_revisions / context_pin_heads。每个 scope 和 prin
 
 固定项同样受完整条目字符预算约束；没有借固定加载绕过容量、授权、凭据掩蔽或召回保护。include_pins=false 完全跳过该清单。接口不返回其他调用者选择，不产生模型、提取、向量或晋升任务。私有选择事件从共享检索与 Trilium 知识水位中排除，不因修改个人固定项使公共知识分页或同步失效。
 
-页面只新增固定加载开关、条目标记和失效说明；清单编辑仍先通过上述 Agent 工具，后续需补管理界面。没有生成摘要、自动刷新采信引用、启动后台任务或修改现有隐式 L3 prefetch。
+L1 页面支持固定加载开关、条目标记、失效说明和清单管理；Agent 仍可通过同一组工具维护。没有生成摘要、自动刷新采信引用、启动后台任务或修改现有隐式 L3 prefetch。
 
 本地证据：
 
@@ -22,3 +22,18 @@ Core 51 增加 context_pin_revisions / context_pin_heads。每个 scope 和 prin
 - 实际浏览器只使用本地虚构资料与模拟会话，验证固定项在无匹配关键词时装入、失效正文省略、关闭固定加载后不装入。截图 fixed-context-preview.jpg。临时服务及数据库已清理。认证 HTTP/MCP 专项另行验证原身份和范围约束。
 
 证据位于 artifacts/packaging/core51-full-python-tests.txt、core51-full-frontend-tests.txt、context-pins-interface-tests.txt、context-pins-restore-tests.txt 和 context-pins-core51-compatibility.json。78 源码/安装包不变；没有系统安装、真实模型、线上或 Hermes 访问变更，Core 51 新包尚未构建。
+
+
+## L1 固定清单管理
+
+“固定加载知识”入口复用现有 L1 页，打开时调用只读 context_pins_inspect。该接口在一个事务内返回调用者当前选择、准确版本及仍可正常召回的纯文本；失效项只给引用，不泄露旧正文。输出 schema 为 seraph.context-pins/1，固定 read_only/current_eligibility_checked=true、knowledge_changed/host_files_changed=false。它不输出原来源全文或复制另一份知识。
+
+管理界面显示当前读取版本和顺序，可移除、上移/下移，通过 memory_search(layer=L3) 按关键词分页选择现有已接受知识。同一 ID 的新采信版本只能明确选择后替换原位置；不会按名称创建对象、重复加入或把 L2 候选变成固定已接受知识。失效项必须移除或明确更新后才能保存。清单无变化时不产生多余修订。
+
+修改理由、完整清单预览和确认保存是分开的步骤。第一次提交冻结 references、expected_revision、reason 和 operation_id；含糊响应仅可原样重试，其他编辑保持冻结。版本/资格/权限等明确失败停止旧确认并要求重读；错配回执不显示成功。成功也只说明原操作已记录，要求重读当前清单，不能把历史幂等回执冒充后来没有新修改。空清单保存保留全部历史和原知识。
+
+页面/空间退出或对话框关闭后忽略迟到读取；理由或草稿改变后旧确认失效，重新渲染后的旧移除/排序回调不能操作新的索引位置。查询变动或失败会清除旧查询结果及失效选择回调。正文用纯文本展示，不进入浏览器持久存储；未配置模型也能管理固定引用。
+
+本地验收：13 项管理组件测试，整套前端 270 项通过；53 项核心/来源隔离/恢复/HTTP/MCP 及资源专项通过，另 2 项真实 Cookie/CSRF Web 专项验证管理写入、实时失效检查和静态资源。该阶段未重复整仓后端回归，也未修改 51 迁移。日志 context-pins-management-frontend-tests.txt、context-pins-management-tests.txt、context-pins-management-web-tests.txt。
+
+实际浏览器在仅本地的虚构资料/模拟会话中走通移除失效项、搜索选择已有备份知识、理由预览、确认保存，整页刷新后读取到清单第 2 版和两条有效引用。截图 artifacts/packaging/context-pins-management-preview.jpg。模拟浏览器会话不证明线上认证，真实认证边界由独立 Web 专项覆盖；临时服务和合成库已清理。没有真实模型、系统安装、线上或 Hermes 访问变更，新包尚未构建。

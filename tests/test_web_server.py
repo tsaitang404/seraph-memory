@@ -232,6 +232,26 @@ class WebsiteTests(unittest.TestCase):
         status,body,headers=self.request('/');self.assertEqual(status,200);self.assertIn(b'login-form',body)
         self.assertEqual(headers['Cache-Control'],'no-store');self.assertIn("frame-ancestors 'none'",headers['Content-Security-Policy'])
         for path in ('/api/session','/api/scopes','/api/tools','/api/overview','/api/entities?scope='+self.scope):self.assertEqual(self.request(path)[0],401)
+    def test_authenticated_fixed_selection_management_and_live_inspection(self):
+        source=self.store.record_source(self.owner,self.scope,system='fixture',external_id='web-fixed',content='Synthetic accepted fixed text',operation_id='web-fixed-source')
+        claim=self.store.create_assertion(self.owner,self.scope,body={'text':'Synthetic accepted fixed text'},source_id=source['source_id'],source_revision=1,operation_id='web-fixed-claim')['assertion_id']
+        self.store.accept(self.owner,self.scope,claim,assertion_revision=1,expected_assertion_revision=1,expected_acceptance_revision=0,reason='Synthetic acceptance',operation_id='web-fixed-accept')
+        token,csrf=self.login()
+        payload={'name':'context_pins_set','arguments':{'scope_id':self.scope,'references':[{'assertion_id':claim,'assertion_revision':1,'acceptance_revision':1}],'expected_revision':0,'reason':'Synthetic fixed choice','operation_id':'web-fixed-selection'}}
+        self.assertEqual(self.request('/api/call',payload)[0],401)
+        self.assertEqual(self.request('/api/call',payload,token=token)[0],403)
+        status,body,_=self.request('/api/call',payload,token=token,csrf=csrf)
+        self.assertEqual(status,200);self.assertEqual(json.loads(body)['result']['revision'],1)
+        inspect={'name':'context_pins_inspect','arguments':{'scope_id':self.scope}}
+        before=self.store.db.total_changes
+        status,body,_=self.request('/api/call',inspect,token=token,csrf=csrf)
+        self.assertEqual(status,200);self.assertEqual(json.loads(body)['result']['items'][0]['text'],'Synthetic accepted fixed text')
+        self.assertEqual(self.store.db.total_changes,before)
+        self.store.accept(self.owner,self.scope,claim,assertion_revision=1,expected_assertion_revision=1,expected_acceptance_revision=1,status='disputed',reason='Synthetic changed acceptance',operation_id='web-fixed-dispute')
+        status,body,_=self.request('/api/call',inspect,token=token,csrf=csrf)
+        self.assertEqual(status,200);self.assertEqual(json.loads(body)['result']['items'],[])
+        self.assertNotIn(b'Synthetic accepted fixed text',body)
+
     def test_authenticated_context_preview_uses_current_versions_without_writes(self):
         from seraph_platform.cache import MemoryCache
         cache=MemoryCache(self.store).create(self.owner,self.scope,name='memory/CONTEXT.md',content='Synthetic working context',auto_compress=False,operation_id='context-preview')
@@ -248,7 +268,7 @@ class WebsiteTests(unittest.TestCase):
         self.assertEqual(self.request('/api/call',payload)[0],401)
 
     def test_l1_processing_assets_and_authenticated_full_workbench(self):
-        for path in ('/context-ui.mjs','/extraction-ui.mjs','/verification-ui.mjs','/predicate-settings.mjs','/recovery-ui.mjs','/knowledge-withdrawal.mjs','/knowledge-ui.mjs','/plugins-ui.mjs','/profiles-ui.mjs','/settings-ui.mjs','/processing-ui.mjs','/app.js'):
+        for path in ('/pins-ui.mjs','/context-ui.mjs','/extraction-ui.mjs','/verification-ui.mjs','/predicate-settings.mjs','/recovery-ui.mjs','/knowledge-withdrawal.mjs','/knowledge-ui.mjs','/plugins-ui.mjs','/profiles-ui.mjs','/settings-ui.mjs','/processing-ui.mjs','/app.js'):
             status,body,_=self.request(path);self.assertEqual(status,200);self.assertNotIn(b'fictional-cache-content',body)
         from seraph_platform.cache import MemoryCache
         created=MemoryCache(self.store).create(self.owner,self.scope,name='memory/FICTIONAL.md',content='fictional-cache-content',auto_compress=False,operation_id='web-fixture')

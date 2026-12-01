@@ -22,6 +22,17 @@ class ContextPins:
             return {'revision':row['revision'],'references':json.loads(row['references_json']),'reason':row['reason'],
                 'created_at':row['created_at'],'read_only':True,'current_eligibility_checked':False}
 
+    def inspect(self,session,scope_id):
+        """One scoped snapshot of the caller selection and live eligible text only."""
+        with self.store.transaction():
+            selected=self.get(session,scope_id);resolved=self.resolve(session,scope_id)
+            return {'schema':'seraph.context-pins/1','scope_id':scope_id,'revision':selected['revision'],
+                'references':selected['references'],'items':[{
+                    'reference':{'assertion_id':r['assertion_id'],'assertion_revision':r['revision'],'acceptance_revision':r['acceptance_revision']},
+                    'text':r['body']['text'],'confidence':r['confidence'],'current_revision':r['current_revision']
+                } for r in resolved['items']],'omitted':resolved['omitted'],
+                'read_only':True,'current_eligibility_checked':True,'knowledge_changed':False,'host_files_changed':False}
+
     def _eligible(self,session,scope,ref):
         rows=Retrieval(self.store)._eligible(session,scope,'L3',None,_assertion_id=ref['assertion_id'])
         if not rows:return None

@@ -22,6 +22,11 @@ class ServiceTests(unittest.TestCase):
         status,saved=self.call('context_pins_set',references=[ref],expected_revision=0,reason='Fixed context',operation_id='pin-http-select')
         self.assertEqual(status,200);self.assertFalse(saved['result']['knowledge_changed'])
         self.assertEqual(self.call('context_pins_get')[1]['result']['references'],[ref])
+        before_inspection=self.store.db.total_changes
+        status,inspection=self.call('context_pins_inspect')
+        self.assertEqual(status,200);self.assertEqual(inspection['result']['scope_id'],self.scope)
+        self.assertEqual(inspection['result']['items'][0]['reference'],ref)
+        self.assertEqual(self.store.db.total_changes,before_inspection)
         before=self.store.db.total_changes
         status,data=self.call('memory_context_build',task='nonmatching')
         self.assertEqual(status,200);self.assertTrue(data['result']['items'][0]['pinned'])

@@ -75,6 +75,19 @@ class PinTests(RetrievalTests):
         self.store.set_grants(self.admin,self.agent.principal_id,self.scope,['write'])
         with self.assertRaises(PlatformError):self.save([ref])
 
+    def test_inspection_is_atomic_private_and_does_not_expose_stale_text(self):
+        ref,_=self.accepted();self.save([ref]);before=self.store.db.total_changes
+        inspected=self.pins.inspect(self.agent,self.scope)
+        self.assertEqual(inspected['references'],[ref])
+        self.assertEqual(inspected['items'][0]['reference'],ref)
+        self.assertEqual(inspected['items'][0]['text'],'memory stable knowledge')
+        self.assertEqual(self.pins.inspect(self.admin,self.scope)['references'],[])
+        self.assertEqual(self.store.db.total_changes,before)
+        self.store.accept(self.admin,self.scope,ref['assertion_id'],assertion_revision=1,expected_assertion_revision=1,expected_acceptance_revision=1,status='disputed',reason='Synthetic dispute',operation_id='inspect-dispute')
+        inspected=self.pins.inspect(self.agent,self.scope)
+        self.assertEqual(inspected['items'],[]);self.assertEqual(len(inspected['omitted']),1)
+        self.assertNotIn('memory stable knowledge',str(inspected))
+
     def test_pin_metadata_does_not_invalidate_shared_knowledge_cursors(self):
         ref,_=self.accepted();self.add('memory another candidate')
         first=self.retrieval.search(self.agent,self.scope,query='memory',limit=1)
