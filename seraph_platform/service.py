@@ -138,6 +138,7 @@ class ToolService:
         self.gateway_recovery=GatewayRecovery(store,self.gateway_router.executors)
         self.upstream_authorization=None
         self.tools = {
+            'memory_capabilities':(self._memory_capabilities,'Read-only scoped Agent onboarding: curated L1/L2/L3/context/verification tool contracts and presently authorized read/write/work/accept flags under live grants and credential ceiling. Not a complete catalog, object-level approval, model availability, running worker or host delivery proof. No writes or network.'),
             'gateway_oauth_recovery_check':(self._oauth_recovery_check,'Original owner checks exact existing private guard, metadata-only grant identity and complete shared Core bindings. Nonblocking local observation; no tokens read, network, refresh, activation or service-resume authorization. Missing or busy original guards are refused, never recreated.'),
             'gateway_oauth_suspension_preview':(self._oauth_suspension_preview,'Original owner reviews complete shared references before local suspension. No upstream revocation or network. Existing issued calls are not declared cancelled.'),
             'gateway_oauth_suspension_apply':(self._oauth_suspension_apply,'Original owner atomically suspends reviewed existing references and invalidates old routing revisions. No token deletion, remote revocation, new permissions or static fallback. In-flight calls retain native outcome/unknown receipts; resumption requires ready grant review and fresh tool policies.'),
@@ -449,6 +450,34 @@ class ToolService:
         page={'tools':selected}
         if offset+len(selected)<len(tools):page['nextCursor']=str(offset+len(selected))+':'+fingerprint
         return page
+
+    def _memory_capabilities(self,session,scope_id):
+        with self.store.transaction():
+            self.store._authorize(session,scope_id,'read')
+            permissions={}
+            for permission in ('read','write','work','accept'):
+                try:self.store._authorize(session,scope_id,permission)
+                except PlatformError:permissions[permission]=False
+                else:permissions[permission]=True
+            groups={
+                'context':['memory_context_build','profile_context','profile_selection_get'],
+                'L1':['memory_cache_list','memory_cache_get','memory_cache_write','cache_workbench_process','cache_manual_summary','cache_processing_get'],
+                'L2':['memory_search','knowledge_detail','knowledge_feedback','knowledge_assess','extraction_list','extraction_review_preview','extraction_review_resolve'],
+                'L3':['knowledge_graph','knowledge_edit','knowledge_promote','graph_entity_edit'],
+                'verification':['verification_list','verification_claim','verification_context','verification_report']}
+            contracts={item['name']:item for item in self.descriptors()}
+            return {'schema':'seraph.memory-capabilities/1','scope_id':scope_id,
+                'core_schema_version':self.store.SCHEMA_VERSION,'read_only':True,
+                'permissions_authorized_now':permissions,'permissions_rechecked_per_call':True,
+                'observed_at':self.store.clock(),'policies':{'verification':self.automation.get(session,scope_id),'promotion':self.promotion.policy_get(session,scope_id)},
+                'catalog_complete':False,'groups':{group:[contracts[name] for name in names if name in contracts] for group,names in groups.items()},
+                'semantics':{'L1':'Working cache, not independent verified evidence.',
+                    'L2':'Candidate knowledge; unknown confidence remains unknown. Feedback is not verification.',
+                    'L3':'Accepted assertion revisions sharing L2 identities; current drafts do not replace accepted versions.',
+                    'context':'Read-only character-budget composition, not a generated summary or token budget. Refresh before reuse.'},
+                'limits':{'context_cache_ids':20,'context_budget_chars_min':64,'context_budget_chars_max':100000,'context_knowledge_limit_max':50},
+                'worker_observed':False,'model_availability_checked':False,'agent_load_confirmed':False,
+                'tool_visibility_grants_permission':False}
 
     def descriptors(self):
         result = []

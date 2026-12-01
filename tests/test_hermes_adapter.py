@@ -42,6 +42,47 @@ class HermesAdapterTests(unittest.TestCase):
         self.assertEqual(json.loads(self.provider.handle_tool_call('seraph_memory_search',
             {'query':'Synthetic','scope_id':self.fixture.private})), {'error':'CLIENT_ARGUMENTS'})
 
+    def test_context_tools_and_guidance_use_existing_authenticated_transport(self):
+        from seraph_platform.cache import MemoryCache
+        f=self.fixture
+        cache=MemoryCache(f.store).create(f.owner,f.scope,name='memory/AGENT.md',content='Synthetic working cache',auto_compress=False,operation_id='agent-context-cache')['cache_id']
+        self.provider.initialize('context-session')
+        prompt=self.provider.system_prompt_block()
+        self.assertIn('seraph_memory_capabilities',prompt)
+        self.assertIn('seraph_memory_context_build',prompt)
+        self.assertIn('not tokens',prompt);self.assertIn('L2 candidates opt-in',prompt)
+        self.assertIn('Refresh before reuse',prompt)
+        schemas=self.provider.get_tool_schemas()
+        context_schema=next(s for s in schemas if s['name']=='seraph_memory_context_build')
+        self.assertNotIn('scope_id',context_schema['parameters']['properties'])
+        source=self.call('source_record',system='fixture',external_id='context',content='Synthetic candidate context',operation_id='agent-context-source')
+        self.call('assertion_create',body={'text':'Synthetic candidate context'},source_id=source['source_id'],source_revision=1,operation_id='agent-context-fact')
+        before=f.store.db.total_changes
+        capabilities=self.call('memory_capabilities')
+        self.assertFalse(capabilities['permissions_authorized_now']['accept'])
+        args=dict(task='Synthetic',cache_ids=[cache],include_profile=False,budget_chars=128)
+        result=self.call('memory_context_build',**args)
+        self.assertEqual([item['section'] for item in result['items']],['L1'])
+        expanded=self.call('memory_context_build',**args,include_l2=True)
+        self.assertEqual([item['section'] for item in expanded['items']],['L1','L2'])
+        self.assertTrue(expanded['items'][1]['needs_verification'])
+        self.assertFalse(expanded['agent_load_confirmed'])
+        self.assertEqual(self.provider.prefetch('Synthetic'),'')
+        self.assertEqual(f.store.db.total_changes,before)
+        denied=json.loads(self.provider.handle_tool_call('seraph_memory_context_build',{**args,'scope_id':f.private}))
+        self.assertEqual(denied,{'error':'CLIENT_ARGUMENTS'})
+
+    def test_context_guidance_is_not_advertised_for_older_tool_catalog(self):
+        real=self.client
+        class OlderClient:
+            def tools(self):
+                result=real.tools()
+                return {**result,'tools':[t for t in result['tools'] if t['name'] not in ('memory_capabilities','memory_context_build')]}
+        provider=NativeHermesProvider(OlderClient());provider.initialize('older-context-catalog')
+        self.assertNotIn('seraph_memory_capabilities',provider.system_prompt_block())
+        self.assertNotIn('seraph_memory_context_build',provider.system_prompt_block())
+        self.assertIn('L2 is candidate',provider.system_prompt_block())
+
     def test_verification_guidance_requires_complete_tool_descriptors(self):
         real=self.client
         class OlderClient:

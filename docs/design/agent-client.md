@@ -105,3 +105,16 @@ add_provider、initialize_all、handle_tool_call 完成原生来源/事实写入
 abd9b353ee27c60e22027abd18d7d0ef22d13f107632e2847d0c6a68251e4cfe。
 MemoryProvider SHA256：
 46f7073c312fcfdbc9538bdc280b7b180410755a7b0de896d7c2f83410850f05。
+
+
+## 三层上下文与能力索引（本地源码）
+
+新增只读 memory_capabilities，供任意已认证 Agent 查询当前 scope 的 L1/L2/L3、上下文和查实工具索引。每项复用实际 ToolService 描述和输入契约；这是精选工作流目录而非全部工具列表。返回当前 read/write/work/accept 检查结果，检查同时服从现有主体授权、凭据权限上限及空间冻结状态；接口可见不授予权限，也不证明具体对象满足写入前提。每次后续调用仍重新检查权限与对象版本。
+
+同一读事务返回查实、晋升策略及准确版本，默认策略 revision=0 不隐式落库。observed_at 只是本次观察时间。worker_observed/model_availability_checked/agent_load_confirmed 始终为 false：没有检查宿主进程、提供方可用性或 Agent 上下文应用。索引不返回凭据、来源正文或其他空间数据，不创建任务、配置或外部对象。
+
+Hermes 继续经原 PlatformClient 和动态工具目录接入，不新建连接或替换 provider identity。其系统指引仅在对应描述存在时介绍 seraph_memory_capabilities 和 seraph_memory_context_build，说明 L2 显式启用、完整条目预算、未装入项、复用前刷新及画像与知识分区。旧服务未公布接口时不引导调用不存在的工具。工具参数不允许 scope_id/principal_id 覆盖宿主身份。
+
+这次没有改变 prefetch：现有隐式预取仍只读 L3，不把 L1、画像或 L2 自动塞入提示词，也不上传当前会话、写摘要或调用模型。明确组成上下文时，Agent 可先读取能力索引，再用 memory_cache_list 选择现有 cache ID，调用 memory_context_build。组合结果不是宿主文件交付或 Agent 真实加载证明。
+
+47 项客户端/认证 HTTP/MCP/Hermes 适配专项通过，日志 artifacts/packaging/agent-context-capabilities-tests.txt。覆盖实际动态描述、原客户端传输、L1 默认与 L2 显式候选、只读效果、凭据委派上限、授权撤销、旧目录降级及 MCP 能力索引。未运行真实 Hermes 宿主、真实模型或线上连接；未安装、重启服务或更改 Hermes 权限，77 封存包不变。

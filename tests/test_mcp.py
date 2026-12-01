@@ -23,6 +23,13 @@ class MCPTests(ServiceTests):
         self.assertEqual(result['schema'],'seraph.memory-context/1')
         self.assertTrue(result['read_only']);self.assertFalse(result['model_called'])
         self.assertEqual(result['budget']['limit'],128)
+        status,value=self.rpc({'jsonrpc':'2.0','id':'capabilities','method':'tools/call','params':{
+            'name':'memory_capabilities','arguments':{'scope_id':self.scope}}})
+        self.assertEqual(status,200);self.assertFalse(value['result']['isError'])
+        capabilities=json.loads(value['result']['content'][0]['text'])
+        self.assertEqual(capabilities['schema'],'seraph.memory-capabilities/1')
+        self.assertFalse(capabilities['permissions_authorized_now']['accept'])
+        self.assertIn('memory_context_build',[t['name'] for t in capabilities['groups']['context']])
         self.assertEqual(self.store.db.total_changes,before)
 
     def test_initialize_notification_tools_and_search(self):

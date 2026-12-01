@@ -14,6 +14,28 @@ ROOT=Path(__file__).resolve().parents[1]
 
 
 class ServiceTests(unittest.TestCase):
+    def test_memory_capabilities_reports_live_permissions_without_granting_tools(self):
+        before=self.store.db.total_changes
+        status,data=self.call('memory_capabilities')
+        self.assertEqual(status,200);result=data['result']
+        self.assertEqual(result['schema'],'seraph.memory-capabilities/1')
+        self.assertEqual(result['permissions_authorized_now'],{'read':True,'write':True,'work':False,'accept':False})
+        self.assertFalse(result['tool_visibility_grants_permission']);self.assertFalse(result['worker_observed'])
+        self.assertFalse(result['model_availability_checked']);self.assertFalse(result['catalog_complete'])
+        self.assertEqual(result['policies']['verification']['revision'],0)
+        self.assertEqual(result['policies']['promotion']['revision'],0)
+        self.assertIsInstance(result['observed_at'],(int,float))
+        contracts=[tool for group in result['groups'].values() for tool in group]
+        self.assertIn('memory_context_build',[tool['name'] for tool in contracts])
+        self.assertTrue(all('inputSchema' in tool and tool['description'] for tool in contracts))
+        self.assertEqual(self.call('memory_capabilities',scope_id=self.private)[0],404)
+        self.assertEqual(self.store.db.total_changes,before)
+        delegated=Credential('0'*64,self.owner.principal_id,frozenset({self.scope}),self.now+100,frozenset({'read'}))
+        limited=self.service.call(delegated,'memory_capabilities',{'scope_id':self.scope})
+        self.assertEqual(limited['permissions_authorized_now'],{'read':True,'write':False,'work':False,'accept':False})
+        self.store.set_grants(self.owner,self.agent.principal_id,self.scope,[])
+        self.assertEqual(self.call('memory_capabilities')[0],404)
+
     def test_memory_context_build_over_http_is_read_only_and_scope_bound(self):
         before=self.store.db.total_changes
         status,data=self.call('memory_context_build',task='Synthetic task',cache_ids=[],include_l2=True,budget_chars=64)

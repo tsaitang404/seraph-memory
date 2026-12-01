@@ -30,3 +30,5 @@ L1 记忆缓存顶部增加“预览 Agent 上下文”，在当前空间的对�
 新增 8 项组件测试，整套前端 256 项通过；2 项真实认证 Web 专项验证静态资源、Cookie/CSRF、准确缓存版本及只读效果。日志 context-ui-frontend-tests.txt 与 context-ui-web-tests.txt。实际浏览器在临时环回服务使用虚构资料和模拟浏览器会话，走通真实生产页面入口与 Core 组合：8000 字符显示四类共 4 项，改为 64 字符后整条候选未装入、正文不截断。该浏览器会话不构成真实登录验收，认证边界由上述 Web 专项独立验证。
 
 截图 artifacts/packaging/memory-context-preview.jpg 展示虚构缓存、长期知识和待查实候选；临时服务已关闭、合成数据库已随临时目录清理。没有真实模型、系统安装、线上服务或 Hermes 访问变更；77 封存产物保持不变。
+
+Agent 接入已补充 memory_capabilities 三层工具索引和 Hermes 条件指引，详见 agent-client.md。这里只增强显式工具使用，未改变原隐式 L3 prefetch。
