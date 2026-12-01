@@ -4,7 +4,7 @@ No private grant write and no network request occur during activation. Any
 later grant/guard/config mismatch refuses execution; there is no token fallback.
 """
 import json,time
-from contextlib import contextmanager
+from contextlib import contextmanager,nullcontext,ExitStack
 from .core import digest,encode,fail,text,_authority
 from .gateway import Gateway
 from .privacy import credential_like
@@ -61,7 +61,7 @@ class GatewayActivation:
         with self.vault._lease(reference,time.monotonic()+1) as lease:
             grant=self._grant(reference,lease)
             with self.store.transaction():return self._plan(session,scope,key,grant,allowed_scopes)
-    def apply(self,session,scope,key,*,plan_digest,reason,operation_id,allowed_scopes=None):
+    def apply(self,session,scope,key,*,plan_digest,reason,operation_id,allowed_scopes=None,authorization_guard=nullcontext):
         ceiling=_authority.get()
         if ceiling is not None:allowed_scopes=sorted(ceiling[0] if allowed_scopes is None else ceiling[0]&set(allowed_scopes))
         reason=text(reason,'reason',1500)
@@ -82,7 +82,13 @@ class GatewayActivation:
                     self.store.db.execute('INSERT INTO gateway_authorization_bindings VALUES (?,?,?,?,?,?,?,?,?,?,?)',(item['scope_id'],item['upstream_id'],revision,grant['reference'],grant['resource'],grant['grant_id'],grant['client_binding_digest'],grant['guard_digest'],grant['owner_principal_id'],operation_id,self.store.clock()))
                     affected.append({'scope_id':item['scope_id'],'upstream_id':item['upstream_id'],'upstream_revision':revision})
                 return {'grant_id':grant['grant_id'],'reference':reference,'affected':affected,'requires_fresh_discovery_and_policy_review':True,'network_request_made':False,'receipt_only':True}
-            return self.store._command(session,scope,'write',operation_id,'gateway.oauth_activate',{'upstream_id':key,'plan_digest':plan_digest,'reason':reason,'allowed_scopes':allowed_scopes},action)
+            # Acquire Core SQL before the optional account SQL guard; retain
+            # the latter until Core commit/rollback has actually completed.
+            with ExitStack() as authorization:
+                with self.store.transaction():
+                    authorization.enter_context(authorization_guard())
+                    result=self.store._command(session,scope,'write',operation_id,'gateway.oauth_activate',{'upstream_id':key,'plan_digest':plan_digest,'reason':reason,'allowed_scopes':allowed_scopes},action)
+                return result
 
 class ActivatedResolver:
     """Trusted host dispatcher. No automatic OAuth choice or static fallback for bound refs."""

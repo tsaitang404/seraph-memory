@@ -239,6 +239,13 @@ class UpstreamVault:
                     with self.transaction():self.db.execute("UPDATE upstream_authorizations SET state='denied',verifier='',state_value='',finished_at=? WHERE id=? AND state='pending'",(self.clock(),pending_id));self._event(reference,'authorization_denied')
                 raise
         return self.status(session,reference)
+    def summary(self,session,reference):
+        """Owner metadata only: no token columns or unbounded audit history."""
+        self._owner(session)
+        with self.transaction():
+            row=self.db.execute('SELECT c.state,c.revision,h.generation AS grant_id FROM upstream_credentials c LEFT JOIN upstream_grant_heads h USING(reference) WHERE c.reference=?',(reference,)).fetchone()
+            if row is None:fail('GATEWAY_OAUTH_REAUTH_REQUIRED','No authorization exists for this reference')
+            return dict(row)
     def status(self,session,reference):
         self._owner(session)
         with self.transaction():
