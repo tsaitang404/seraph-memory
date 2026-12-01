@@ -52,6 +52,26 @@ class PromotionConflictTests(unittest.TestCase):
         self.assertEqual(Verification(f.store).get(f.admin,f.scope,proposal['result']['adjudication_job_id'])['state'],'superseded')
         self.assertEqual(Verification(f.store).get(f.admin,f.scope,rows[0]['id'])['state'],'succeeded')
 
+    def test_verification_budget_is_reported_without_partial_task(self):
+        f=self.f;f.ready();self.counterpart(f,polarity='negative')
+        for i in range(98):
+            source=f.store.record_source(f.admin,f.scope,system='synthetic-budget',external_id=str(i),content='Fictional evidence '+str(i),operation_id='budget-source-'+str(i))
+            f.store.create_assertion(f.admin,f.scope,body=f.body,source_id=source['source_id'],source_revision=1,operation_id='budget-evidence-'+str(i))
+        result=f.promotion.apply(f.admin,f.scope,f.id)
+        self.assertEqual(result['verification']['reason'],'INPUT_VERSION_BUDGET')
+        self.assertEqual(result['verification']['state'],'not_requested')
+        self.assertGreater(result['verification']['observed_at_least'],result['verification']['limit'])
+        self.assertEqual(f.store.db.execute("SELECT count(*) FROM jobs WHERE dedupe_key LIKE 'structural-verify:%'").fetchone()[0],0)
+        self.assertEqual(f.search('Service',layer='L3')['total'],0)
+
+    def test_task_diagnostic_returns_same_id_and_queue_state(self):
+        f=self.f;f.ready();self.counterpart(f,polarity='negative')
+        first=f.promotion.apply(f.admin,f.scope,f.id)['verification']
+        self.assertEqual(first['state'],'task')
+        self.assertEqual(first['job_state'],'queued')
+        second=f.promotion.apply(f.admin,f.scope,f.id)['verification']
+        self.assertEqual(second,first)
+
     def test_new_counterpart_review_invalidates_absent_head_snapshot(self):
         from seraph_platform.verification import Verification
         f=self.f;f.ready();other=self.counterpart(f,polarity='negative')
@@ -60,8 +80,10 @@ class PromotionConflictTests(unittest.TestCase):
         self.assertTrue(Verification(f.store).context(f.admin,f.scope,key)['task_versions_current'])
         self.assess(f,other)
         self.assertFalse(Verification(f.store).context(f.admin,f.scope,key)['task_versions_current'])
-        next_job=Verification(f.store).claim(f.admin,f.scope)
-        if next_job:self.assertNotEqual(next_job['id'],key)
+        for _ in range(10):
+            next_job=Verification(f.store).claim(f.admin,f.scope)
+            if next_job is None:break
+            self.assertNotEqual(next_job['id'],key)
         self.assertEqual(Verification(f.store).get(f.admin,f.scope,key)['state'],'superseded')
 
     def test_structural_job_and_dispute_roll_back_together(self):

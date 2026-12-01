@@ -114,25 +114,25 @@ class Promotion:
             report=self.check(session,scope_id,assertion_id)
             old=self.store.db.execute('SELECT * FROM acceptances WHERE scope_id=? AND assertion_id=?',(scope_id,assertion_id)).fetchone()
             managed=None if not old else self.store.db.execute('SELECT action FROM promotion_records WHERE scope_id=? AND assertion_id=? AND acceptance_revision=?',(scope_id,assertion_id,old['revision'])).fetchone()
-            if not report['enabled']:return {'action':'disabled','report':report}
+            if not report['enabled']:return {'action':'disabled','report':report,'verification':{'state':'not_requested','reason':'PROMOTION_DISABLED'}}
             if old and (old['status']=='retracted' or (old['status']=='disputed' and not managed)):
-                return {'action':'manual_hold','report':report}
+                return {'action':'manual_hold','report':report,'verification':{'state':'not_requested','reason':'MANUAL_HOLD'}}
             from .verification import Verification
-            Verification(self.store)._enqueue_structural(session,scope_id,report)
+            verification=Verification(self.store)._enqueue_structural(session,scope_id,report)
             target=report['assertion_revision'];action=None
             if report['ready']:
-                if old and old['status']=='accepted' and old['accepted_revision']==target:return {'action':'unchanged','report':report}
+                if old and old['status']=='accepted' and old['accepted_revision']==target:return {'action':'unchanged','report':report,'verification':verification}
                 action='accepted'
             elif old and old['status']=='accepted' and managed:
                 accepted=self.check(session,scope_id,assertion_id,assertion_revision=old['accepted_revision'])
                 if not accepted['ready']:report=accepted;target=old['accepted_revision'];action='disputed'
-            if action is None:return {'action':'blocked','report':report}
+            if action is None:return {'action':'blocked','report':report,'verification':verification}
             operation='auto-promotion:'+digest([report,action,old['revision'] if old else 0])
             result=self.store.accept(session,scope_id,assertion_id,assertion_revision=target,expected_assertion_revision=report['current_revision'],
                 expected_acceptance_revision=old['revision'] if old else 0,status=action,reason='Versioned automatic promotion policy: '+(','.join(report['reasons']) or 'reviewed independent evidence'),operation_id=operation)
             self.store.db.execute('INSERT INTO promotion_records VALUES (?,?,?,?,?,?,?,?,?)',
                 (identifier(),scope_id,assertion_id,target,result['acceptance_revision'],action,report['policy_revision'],encode(report),self.store.clock()))
-            return {'action':action,'acceptance':result,'report':report}
+            return {'action':action,'acceptance':result,'report':report,'verification':verification}
 
     def dispatch(self,session,scope_id,*,limit=100):
         if type(limit) is not int or not 1<=limit<=100:fail('INPUT_INVALID','Dispatch at most 100 knowledge events')
@@ -177,5 +177,5 @@ class Promotion:
                 if len(rows)>limit:
                     next_payload={**payload,'after':rows[limit-1]['id']}
                     self.queue._enqueue(scope_id,kind=job['kind'],dedupe_key='promotion-next:'+digest([job['kind'],next_payload,job['input_versions']]),payload=next_payload,input_versions=job['input_versions'])
-                return {'processed':len(rows[:limit]),'actions':[r['action'] for r in results],'has_more':len(rows)>limit}
+                return {'processed':len(rows[:limit]),'actions':[r['action'] for r in results],'verification':[{'assertion_id':r['report']['assertion_id'],**r['verification']} for r in results],'has_more':len(rows)>limit}
             return self.queue.complete(session,scope_id,job['id'],job['fencing_token'],result=payload,effect=effect)

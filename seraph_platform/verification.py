@@ -48,8 +48,10 @@ class Verification:
         from .predicate_policy import PredicatePolicy
         policy=AutomationPolicy(self.store)._read(scope)
         conflict=report['structural_conflicts']
-        if (not policy['values']['auto_verify'] or not conflict['complete']
-                or conflict['truncated'] or not conflict['conflicts']):return None
+        if not policy['values']['auto_verify']:return {'state':'not_requested','reason':'AUTO_VERIFY_DISABLED'}
+        if not conflict['complete']:return {'state':'not_requested','reason':'CONFLICT_CHECK_INCOMPLETE'}
+        if conflict['truncated']:return {'state':'not_requested','reason':'CONFLICT_SNAPSHOT_TRUNCATED'}
+        if not conflict['conflicts']:return {'state':'not_requested','reason':'NO_STRUCTURAL_CONFLICT'}
         key=report['assertion_id']
         state=self.review.get(session,scope,key)
         refs={('assertion',key):state['assertion_revision']}
@@ -73,7 +75,7 @@ class Verification:
                 for source in record['evidence']:
                     head=self.store.db.execute('SELECT current_revision FROM sources WHERE scope_id=? AND id=?',(scope,source['source_id'])).fetchone()
                     if head:refs[('source',source['source_id'])]=head[0]
-                    if len(refs)>98:return None
+                    if len(refs)>98:return {'state':'not_requested','reason':'INPUT_VERSION_BUDGET','limit':98,'observed_at_least':len(refs)}
         heads=[]
         for identity in sorted({identity for kind,identity in refs if kind=='assertion'}):
             for kind,table in (('review','review_heads'),('acceptance','acceptances')):
@@ -85,7 +87,8 @@ class Verification:
                  'structural_policy_revision':PredicatePolicy(self.store)._read(scope)['revision'],
                  'automation_policy_revision':policy['revision'],'structural_conflicts':conflict}
         versions=[{'type':kind,'id':identity,'revision':version} for (kind,identity),version in sorted(refs.items())]
-        return self.queue._enqueue(scope,kind='knowledge.verify',dedupe_key='structural-verify:'+digest([payload,versions]),payload=payload,input_versions=versions)
+        job=self.queue._enqueue(scope,kind='knowledge.verify',dedupe_key='structural-verify:'+digest([payload,versions]),payload=payload,input_versions=versions)
+        return {'state':'task','job_id':job['id'],'job_state':job['state'],'reason':'STRUCTURAL_CONFLICT'}
 
     def claim(self, session, scope_id, *, stage='verify', lease_seconds=60):
         if stage not in ('verify','adjudicate'):
