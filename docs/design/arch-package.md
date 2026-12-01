@@ -175,3 +175,16 @@ Schema 26 隔离库，由包内代码升级副本到 27。所有 74 张既有表
 upgrade/quarantine-upgrade/service-lifecycle 报告及私有 verified-package-0.3.0-6。
 旧包和旧报告不覆盖。没有系统安装、线上调用、服务/认证变更；仍是未提交
 工作区的逐文件摘要构建，目标环境安装、影子流量和最终切换尚未验收。
+
+## 修订 73 本地候选（Core 48）
+
+0.3.0-73 已完成本地 makepkg 构建与解包验收，未安装或部署。封存源码基线为 `094deac8470be8028c6e43fe9d46ac3bfb10ac99`，生成时工作树干净；随后更新的配方摘要和本验收记录不冒充封存源码内容。旧 72 安装包及 71/72 源码均保持原样，73 源码和包也不覆盖重建。
+
+- 包：artifacts/packaging/packages/seraph-memory-0.3.0-73-any.pkg.tar.zst；SHA-256 `2c308da83b5f2fc05dd82451092cf2e6f59ed08c25046bbb3760fbe208fabe1f`。
+- 源码：artifacts/packaging/sources/seraph-memory-0.3.0-73.tar.gz；SHA-256 `0cad433974d27539a0c13d8c79d80db78a02fd8e265d6372bc518717b9641d0e`。
+- 构建：Python 1402 项中 1390 项通过、12 项既有宿主条件跳过；Trilium 18 项、前端 221 项全部通过。
+- 通用解包：清单/源码/字节码/依赖/入口/Core 48 校验及合成导入、幂等、对账、回滚通过。
+- 解包专项：使用封存源码测试树、实际包内运行时执行 153 项，无跳过，90 个平台模块来源核实；涵盖规则、冲突、查实、Hermes/HTTP、Web、受保护恢复及实体身份。
+- 实际旧 72 包（Core 46）创建合成库后升级至包内 Core 48，原 inode、知识与来源身份保留，恢复读取闸门及剩余来源阻止有效，外键和完整性检查通过；旧 46 包拒绝新打开且数据库摘要不变。该专项不是全量真实数据迁移或保留新写入的降级演练。
+
+汇总：artifacts/packaging/package73-acceptance.json；分项证据见其中摘要引用。未连接 soul、真实模型或 Trilium，未改系统/线上权限及 Hermes 访问。真实 Agent 自主查实质量、容量目标、全部旧活跃读者退出及线上安装/切换均仍需独立验收。安装成功也不能替代这些目标。
