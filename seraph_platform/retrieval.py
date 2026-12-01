@@ -34,8 +34,13 @@ def results_digest(records):
 
 
 class Retrieval:
-    def __init__(self, store):
+    def __init__(self, store, *, candidate_index=None):
         self.store = store
+        if candidate_index is not None and getattr(candidate_index,'store',None) is not store:
+            raise ValueError('Candidate index must use the same store and transaction.')
+        # Explicit prototype injection only; normal service callers stay on the
+        # canonical scan until migration/maintenance lifecycle is integrated.
+        self.candidate_index = candidate_index
 
     def search(self, session, scope_id, *, query, layer='L2', limit=20, cursor=None, min_confidence=None):
         if not isinstance(query, str) or not query.strip() or len(query) > 500:
@@ -133,6 +138,16 @@ class Retrieval:
         sql += ('c.accepted_revision' if layer == 'L3' else 'a.current_revision')
         sql += ' LEFT JOIN review_revisions v ON v.assertion_id=a.id AND v.assertion_revision=r.revision AND v.revision=(SELECT MAX(rv.revision) FROM review_revisions rv WHERE rv.assertion_id=a.id AND rv.assertion_revision=r.revision) WHERE a.scope_id=?'
         params=(scope_id,)
+        if self.candidate_index is not None and terms is not None and not _promotion_conflicts:
+            query=' '.join(terms)
+            # NFKC/casefold may expand a valid 500-character input. Such queries
+            # remain valid canonical searches, without a candidate fast path.
+            candidates=self.candidate_index.candidates(scope_id,query) if len(query)<=500 else None
+            if candidates is not None:
+                # One bound JSON argument preserves all candidates, avoiding
+                # SQLite's variable limit without silently applying a top-k.
+                sql+=' AND (a.id,r.revision) IN (SELECT json_extract(value,\'$[0]\'),json_extract(value,\'$[1]\') FROM json_each(?))'
+                params+=(json.dumps(sorted(candidates),ensure_ascii=False,separators=(',',':'),allow_nan=False),)
         if _assertion_id is not None:
             sql+=' AND a.id=?';params+=( _assertion_id,)
         if _promotion_conflicts:
