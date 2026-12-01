@@ -3,6 +3,7 @@ import importlib.util
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 
 spec=importlib.util.spec_from_file_location('retrieval_benchmark',Path(__file__).resolve().parents[1]/'scripts/benchmark_lexical_retrieval.py')
@@ -32,3 +33,16 @@ class BenchmarkProtocolTests(unittest.TestCase):
     def test_silent_peer_has_bounded_wait(self):
         with self.assertRaises(TimeoutError):
             benchmark.read_phase([self.child("input()")],timeout=.05)
+
+    def test_invalid_corpus_and_case_options_fail_before_creating_output(self):
+        root=Path(__file__).resolve().parents[1]
+        scratch=root/'artifacts/retrieval-capacity';scratch.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as folder:
+            output=Path(folder)/'result.json'
+            for options in (['--entities','10001'],['--cases','unknown'],
+                    ['--cases','L2_selective,L2_selective'],['--cases','L2_entity']):
+                with self.subTest(options=options):
+                    result=subprocess.run([sys.executable,'-I','-B',str(root/'scripts/benchmark_lexical_retrieval.py'),
+                        '--baseline','HEAD','--output',str(output),*options],capture_output=True,text=True)
+                    self.assertEqual(result.returncode,2)
+                    self.assertFalse(output.exists())

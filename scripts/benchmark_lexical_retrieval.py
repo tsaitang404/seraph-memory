@@ -25,7 +25,11 @@ def gate(label):
 try:
  gate('initialized')
  api=Retrieval(s)
- for label,query,layer in [('L2_selective','needle-unique','L2'),('L2_broad','synthetic','L2'),('L3_selective','needle-unique','L3'),('L3_broad','synthetic','L3')]:
+ cases={'L2_selective':('needle-unique','L2'),'L2_broad':('synthetic','L2'),
+        'L3_selective':('needle-unique','L3'),'L3_broad':('synthetic','L3'),
+        'L2_entity':('benchmark-host-000000','L2')}
+ for label in json.loads(sys.argv[6]):
+  query,layer=cases[label]
   def read():return api.search(principal,scope,query=query,layer=layer,limit=10)
   before=s.db.total_changes
   try:read()
@@ -69,7 +73,11 @@ def read_phase(processes, timeout=120):
 
 def main():
  benchmark_sha=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
- parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--baseline',required=True);parser.add_argument('--rows',type=int,default=1000);parser.add_argument('--repeats',type=int,default=5);parser.add_argument('--output',type=Path,required=True);parser.add_argument('--facts-per-source',type=int,default=1);parser.add_argument('--readers',type=int,default=1);args=parser.parse_args()
+ parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--baseline',required=True);parser.add_argument('--rows',type=int,default=1000);parser.add_argument('--repeats',type=int,default=5);parser.add_argument('--output',type=Path,required=True);parser.add_argument('--facts-per-source',type=int,default=1);parser.add_argument('--readers',type=int,default=1);parser.add_argument('--entities',type=int,default=0);parser.add_argument('--cases',default='L2_selective,L2_broad,L3_selective,L3_broad');args=parser.parse_args()
+ cases=args.cases.split(',')
+ if not cases or len(set(cases))!=len(cases) or set(cases)-{'L2_selective','L2_broad','L3_selective','L3_broad','L2_entity'}:parser.error('Use unique known case names.')
+ if not 0<=args.entities<=10000:parser.error('Use 0..10000 entities.')
+ if 'L2_entity' in cases and not args.entities:parser.error('Entity-name case requires entities.')
  if not 1<=args.readers<=10:parser.error('Use 1..10 reader processes.')
  if not 1<=args.facts_per_source<=1000:parser.error('Use 1..1000 facts per source.')
  if not 10<=args.rows<=100000 or not 1<=args.repeats<=30:parser.error('Use 10..100000 rows and 1..30 repeats.')
@@ -85,18 +93,29 @@ def main():
   db=work/'synthetic.db';s=PlatformStore(db,clock=lambda:1800000000)
   try:
    owner=Session(s.bootstrap('Synthetic retrieval benchmark','Owner')['principal_id']);scope=s.create_scope(owner,'Synthetic only')
+   entities=[]
+   for batch in range(0,args.entities,1000):
+    with s.transaction():
+     for number in range(batch,min(args.entities,batch+1000)):
+      entity=s.create_entity(owner,scope,namespace='benchmark.synthetic',external_key=str(number),
+          type_key='host',name=f'benchmark-host-{number:06d}',operation_id='entity-'+str(number))
+      entities.append(entity['entity_id'])
    for batch in range(0,args.rows,1000):
     with s.transaction():
      for number in range(batch,min(args.rows,batch+1000)):
       content=f'synthetic memory item {number} '+('needle-unique' if number==args.rows//2 else 'ordinary')
       if number % args.facts_per_source == 0:
        source=s.record_source(owner,scope,system='benchmark.synthetic',external_id=str(number),content='Synthetic source group '+str(number),operation_id='source-'+str(number))
-      claim=s.create_assertion(owner,scope,body={'text':content},source_id=source['source_id'],source_revision=1,operation_id='fact-'+str(number))
+      body={'text':content}
+      if entities:body.update(subject_id=entities[number%len(entities)],predicate='benchmark_value',object_value={'type':'number','value':number})
+      claim=s.create_assertion(owner,scope,body=body,source_id=source['source_id'],source_revision=1,operation_id='fact-'+str(number))
       s.accept(owner,scope,claim['assertion_id'],assertion_revision=1,expected_assertion_revision=1,expected_acceptance_revision=0,reason='Synthetic benchmark acceptance',operation_id='accept-'+str(number))
+   assert s.db.execute('SELECT count(*) FROM assertions').fetchone()[0]==args.rows
+   assert s.db.execute('SELECT count(*) FROM entities').fetchone()[0]==args.entities
    schema=s.SCHEMA_VERSION
   finally:s.close()
   def run(site):
-   command=[sys.executable,'-I','-B','-c',RUNNER,str(site),str(db),owner.principal_id,scope,str(args.repeats)]
+   command=[sys.executable,'-I','-B','-c',RUNNER,str(site),str(db),owner.principal_id,scope,str(args.repeats),json.dumps(cases)]
    env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1','TMPDIR':str(work),'SERAPH_BENCH_GATE':'1'}
    processes=[]
    try:
@@ -115,12 +134,15 @@ def main():
      process.communicate(timeout=60);assert process.returncode==0,'Reader failed'
     for reader in readers:assert reader['schema']==schema
     parsed=readers[0]
+    expected={'L2_selective':1,'L3_selective':1,'L2_broad':args.rows,'L3_broad':args.rows,
+              'L2_entity':math.ceil(args.rows/args.entities) if args.entities else 0}
     for label,case in parsed['cases'].items():
      for reader in readers:
       other=reader['cases'][label]
       assert other.get('error_code')==case.get('error_code')
       assert other.get('result_digest')==case.get('result_digest')
      if 'error_code' not in case:
+      assert case['result_total']==expected[label],'Unexpected synthetic recall count'
       samples=[sample for reader in readers for sample in reader['cases'][label]['samples_ms']]
       case['concurrent_samples']={'count':len(samples),'median_ms':statistics.median(samples),
           'sample_p95_ms':sorted(samples)[math.ceil(.95*len(samples))-1],'max_ms':max(samples)}
@@ -140,7 +162,7 @@ def main():
     else:recovered.append(name)
    else:
     assert case['result_digest']==current['result_digest'];comparable.append(name)
-  report={'benchmark_script_sha256':benchmark_sha,'runner_sha256':hashlib.sha256(RUNNER.encode()).hexdigest(),'synthetic_only':True,'rows':args.rows,'facts_per_source':args.facts_per_source,'repeats':args.repeats,'reader_processes':args.readers,'schema':schema,'baseline_commit':baseline,'current_base_commit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),'working_tree_modified':bool(subprocess.check_output(['git','status','--porcelain'],cwd=ROOT,text=True).strip()),'comparable_result_digests_equal':True,'compared_cases':comparable,'recovered_baseline_errors':recovered,'before':before,'after':after,'real_model_called':False,'production_changed':False,'limitations':['warm local samples only','sample p95 only; not production p95', 'separate process connections; no HTTP or model workload','not a full target capacity acceptance']}
+  report={'benchmark_script_sha256':benchmark_sha,'runner_sha256':hashlib.sha256(RUNNER.encode()).hexdigest(),'synthetic_only':True,'rows':args.rows,'entities':args.entities,'structured_assertions':bool(args.entities),'requested_cases':cases,'facts_per_source':args.facts_per_source,'repeats':args.repeats,'reader_processes':args.readers,'schema':schema,'baseline_commit':baseline,'current_base_commit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),'working_tree_modified':bool(subprocess.check_output(['git','status','--porcelain'],cwd=ROOT,text=True).strip()),'all_cases_succeeded':all('error_code' not in case for result in (before,after) for case in result['cases'].values()),'comparable_result_digests_equal':True,'compared_cases':comparable,'recovered_baseline_errors':recovered,'before':before,'after':after,'real_model_called':False,'production_changed':False,'limitations':['warm local samples only','sample p95 only; not production p95', 'separate process connections; no HTTP or model workload','not a full target capacity acceptance']}
  output.parent.mkdir(parents=True,exist_ok=True)
  with output.open('x') as f:f.write(json.dumps(report,indent=2)+'\n')
  print(json.dumps({'output':str(output),'compared_cases':comparable,'recovered_baseline_errors':recovered,'before':before['cases'],'after':after['cases']},indent=2))
