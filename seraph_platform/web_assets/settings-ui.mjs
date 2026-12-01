@@ -1,3 +1,4 @@
+import {renderLexicalMaintenance} from './lexical-maintenance-ui.mjs';
 import {renderPredicateSettings} from './predicate-settings.mjs';
 import {renderVerificationSummary} from './verification-ui.mjs';
 import {createUpstreamAuthorizationUI} from './upstream-authorization.mjs';
@@ -15,7 +16,7 @@ export function modelValues(sections){
  }
  return value;
 }
-export function createSettingsUI({view,call,element:e,button,message,request}){
+export function createSettingsUI({view,call,element:e,button,message,request,scopeId}){
  let generation=0;const dialogs=new Set();
  const upstream=request?createUpstreamAuthorizationUI({view,request,element:e,button,message}):null;
  const oauth=request?createOAuthManagementUI({view,request,element:e,button,message}):null;
@@ -39,6 +40,7 @@ export function createSettingsUI({view,call,element:e,button,message,request}){
  }
  async function render(){const g=++generation;if(oauth){await oauth.render().catch(()=>{if(g===generation){oauth.deactivate();view.append(panel('客户端授权','授权列表暂不可用，请刷新后核实；其他设置仍可使用。'));}});if(g!==generation)return;}if(upstream){await upstream.render();if(g!==generation)return;}const [models,automation,promotion,git]=await Promise.all([call('model_configuration_get'),call('automation_policy_get'),call('promotion_policy_get'),call('git_repository_get').catch(()=>null)]);if(g!==generation)return;
   view.append(panel('设置','使用现有空间和权限。查看不会改变配置；保存需要管理员权限、修改原因和版本核对。'));
+  if(scopeId){await renderLexicalMaintenance({body:view,call,element:e,button,scopeId,active:()=>g===generation});if(g!==generation)return;}
   const modelPanel=panel('语言模型与 Embedding',`配置版本 ${models.revision} · 向量空间代数 ${models.embedding_generation}。只填写既有凭据引用，不接受 API Key。保存不会直接调用模型；后台处理将使用新配置，更换嵌入空间会重新建索引。`);view.append(modelPanel);
   const sections={};for(const [purpose,label] of [['language','语言模型'],['embedding','Embedding 模型']]){const old=models.values?.[purpose]||{endpoint:'',model:'',auth:'bearer',credential_ref:'',timeout:60,protocol:'chat-completions',temperature:null,max_output:4096,dimensions:1536,batch_size:16};const box=e('fieldset');box.append(e('legend',label));modelPanel.append(box);const fields={};
    fields.endpoint=field(box,label+'服务地址',old.endpoint,'url');fields.model=field(box,label+'名称',old.model);

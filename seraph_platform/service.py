@@ -88,6 +88,8 @@ class ToolService:
         from .resident_summary import ResidentSummary
         from .resident_policy import ResidentPolicy
         self.resident_policy=ResidentPolicy(store)
+        from .lexical_tools import LexicalMaintenanceTools
+        self.lexical_maintenance=LexicalMaintenanceTools(store)
         self.resident_summary=ResidentSummary(store,transport=model_transport)
         self.trust = EvidenceTrust(store)
         from .entity_identity import EntityIdentity
@@ -218,6 +220,13 @@ class ToolService:
             'resident_summary_enqueue':(self.resident_summary.enqueue,'Queue one caller-private, exact-version fixed-L3 resident-summary request with model/Skill pins and stable operation ID. No provider call on enqueue. Opaque shared job metadata; no profile or working-cache upload. Never creates knowledge or grants confidence.'),
             'resident_summary_get':(self.resident_summary.get,'Read the caller latest completed resident model draft only while exact fixed knowledge and supporting evidence remain eligible. Stale body and quotes are hidden; independent_evidence=false. Pending work, generation, model and Skill provenance are explicit. No model call or host delivery.'),
             'resident_policy_get':(self.resident_policy.get,'Read current or exact historical caller-private resident refresh preferences. Defaults disabled without creating rows. No worker/model readiness or host delivery claim.'),
+            'lexical_policy_get':(self.lexical_maintenance.policy_get,'Owner-only current or historical global index scheduling policy at the existing private queue anchor. Default disabled without writing. Full live maintenance authority and credential scope ceiling apply; no worker observation or index enablement.'),
+            'lexical_policy_configure':(self.lexical_maintenance.policy_configure,'Owner-only CAS scheduling switch and minimum enqueue interval 0..86400 seconds at the existing bound private anchor. Stable operation ID and reason required. Persists history; starts no worker, enables no retrieval index, grants no permissions. Disabling stops new policy scheduling, not approved queued tasks.'),
+            'lexical_maintenance_inspect':(self.lexical_maintenance.inspect,'Owner-only read-only checkpoint metadata and at most 25 latest existing maintenance jobs. No global knowledge bodies/counts, FTS certification, worker probe or schema creation. A current checkpoint is not a fresh corruption audit. Verify provenance before acting; list may be incomplete.'),
+            'lexical_maintenance_enqueue':(self.lexical_maintenance.enqueue,'Owner explicitly queues refresh or full rebuild at an existing owner-private scope; first request binds the fixed queue anchor without creating a scope. Same generation/mode deduplicates, including completed history. No model/network calls or execution on enqueue. Full rebuild may explicitly recover damaged derived postings; canonical knowledge remains authoritative.'),
+            'lexical_maintenance_run_one':(self.lexical_maintenance.run_one,'Owner explicitly executes one already approved maintenance job under live global scope, provenance, generation and fenced lease checks. May scan the full database and take time. No model or network. Not idempotent: inspect after an ambiguous result before another call. Does not schedule new work, recover completed history or enable indexed retrieval.'),
+            'lexical_maintenance_restart_failed':(self.lexical_maintenance.restart_failed,'Owner explicitly retries the same failed maintenance job using its exact fencing token and unchanged canonical generation. Stable operation ID/reason; preserves previous failure receipt, rechecks current permissions and fences old workers. Queued for worker execution, not immediate completion.'),
+            'lexical_maintenance_recover_completed':(self.lexical_maintenance.recover_completed,'Owner explicitly requeues the original succeeded rebuild only after index readiness was lost, with exact fence and unchanged canonical generation. Preserves success receipt and task ID. Does not repurpose refresh tasks, recover live/cancelled tasks or auto-run the job. No permissions or canonical edits.'),
             'resident_policy_configure':(self.resident_policy.configure,'CAS-configure caller-private automatic summary scheduling switch and minimum interval 0..86400 seconds. Stable operation receipt; read/write required, not work or accept. Disabling prevents new automatic scheduling, not already queued work. No model calls, knowledge edits or permission grants.'),
             'resident_summary_refresh':(self.resident_summary.refresh,'Explicit read/write/work same-caller scheduling: reuse the last requested target, mode and exact published Skill revision; enqueue only if current fixed input snapshot or model configuration changed. No initial recipe, principal delegation, automatic terminal-failure replay, provider call, knowledge writes or host delivery. Existing same-input requests remain unchanged regardless of state.'),
             'resident_summary_run_one':(self.resident_summary.run_one,'Explicit read/write/work worker step for one caller-owned resident request only. Provider network disabled by default. Quotes must bind exact selected knowledge versions; commit rechecks inputs, permissions and fenced lease. No knowledge writes or host files.'),
@@ -483,6 +492,7 @@ class ToolService:
                 'L1':['memory_cache_list','memory_cache_get','memory_cache_write','cache_workbench_process','cache_manual_summary','cache_processing_get'],
                 'L2':['memory_hybrid_search','memory_semantic_search','extraction_link_correction_preview','extraction_link_correction','memory_search','knowledge_detail','knowledge_feedback','knowledge_assess','extraction_list','extraction_review_preview','extraction_review_resolve'],
                 'L3':['memory_hybrid_search','memory_semantic_search','knowledge_graph','knowledge_edit','knowledge_promote','graph_entity_edit'],
+                'maintenance':['lexical_policy_get','lexical_policy_configure','lexical_maintenance_inspect','lexical_maintenance_enqueue','lexical_maintenance_run_one','lexical_maintenance_restart_failed','lexical_maintenance_recover_completed'],
                 'verification':['verification_list','verification_claim','verification_context','verification_report']}
             contracts={item['name']:item for item in self.descriptors()}
             return {'schema':'seraph.memory-capabilities/1','scope_id':scope_id,
@@ -528,13 +538,15 @@ class ToolService:
                     properties[key]={'type':'integer','minimum':1}
                 elif name=='resident_summary_enqueue' and key=='target_chars':
                     properties[key]={'type':'integer','minimum':64,'maximum':100000}
+                elif name=='lexical_maintenance_enqueue' and key=='mode':
+                    properties[key]={'type':'string','enum':['refresh','rebuild']}
                 elif name=='resident_summary_enqueue' and key=='mode':
                     properties[key]={'type':'string','enum':['extractive','abstractive']}
                 elif name=='context_pins_set' and key=='references':
                     properties[key]={'type':'array','maxItems':20,'items':{'type':'object','properties':{'assertion_id':{'type':'string'},'assertion_revision':{'type':'integer','minimum':1},'acceptance_revision':{'type':'integer','minimum':1}},'required':['assertion_id','assertion_revision','acceptance_revision'],'additionalProperties':False}}
-                elif name=='resident_policy_get' and key=='policy_revision':
+                elif name in ('resident_policy_get','lexical_policy_get') and key=='policy_revision':
                     properties[key]={'type':['integer','null'],'minimum':1}
-                elif name=='resident_policy_configure' and key=='values':
+                elif name in ('resident_policy_configure','lexical_policy_configure') and key=='values':
                     properties[key]={'type':'object','additionalProperties':False,'properties':{'enabled':{'type':'boolean'},'min_interval_seconds':{'type':'integer','minimum':0,'maximum':86400}},'required':['enabled','min_interval_seconds']}
                 elif name=='context_pins_get' and key=='selection_revision':
                     properties[key]={'type':['integer','null'],'minimum':1}
@@ -622,7 +634,7 @@ class ToolService:
                 else:
                     properties[key] = {'type':['string','null'] if param.default is None else 'string'}
                 if key == 'target_revision' and name == 'skill_restore_draft': properties[key]['minimum'] = 0
-                if key == 'expected_revision' and name in ('resident_policy_configure','context_pins_set','predicate_policy_configure','automation_policy_configure','model_configuration_configure','skill_save_draft','skill_restore_draft','skill_git_import','git_repository_configure','gateway_upstream_configure','gateway_route_apply','gateway_call_reconciliation_apply','plugin_configure','plugin_review_apply','promotion_policy_configure','trilium_connection_configure','graph_tags_set','graph_view_set','scope_maintenance_configure'): properties[key]['minimum'] = 0
+                if key == 'expected_revision' and name in ('lexical_policy_configure','resident_policy_configure','context_pins_set','predicate_policy_configure','automation_policy_configure','model_configuration_configure','skill_save_draft','skill_restore_draft','skill_git_import','git_repository_configure','gateway_upstream_configure','gateway_route_apply','gateway_call_reconciliation_apply','plugin_configure','plugin_review_apply','promotion_policy_configure','trilium_connection_configure','graph_tags_set','graph_view_set','scope_maintenance_configure'): properties[key]['minimum'] = 0
                 if key=='expected_approval_revision': properties[key]['minimum']=0
                 if key in ('skill_revision','expected_processing_revision','expected_model_revision') or key=='expected_revision' and name=='cache_processing_set': properties[key]['minimum'] = 0
                 if key == 'expected_revision' and name=='profile_selection_set': properties[key]['minimum']=0
@@ -661,7 +673,7 @@ class ToolService:
         except TypeError: fail('INPUT_INVALID', 'Tool arguments do not match its schema.')
         from .core import request_authority
         permissions=credential.permissions
-        if permissions is None and name in ('gateway_oauth_recovery_check','gateway_oauth_activation_preview','gateway_oauth_activation_apply','gateway_oauth_suspension_preview','gateway_oauth_suspension_apply'):permissions=frozenset({'read','write','accept','work','maintenance','admin'})
+        if permissions is None and (name.startswith('lexical_') or name in ('gateway_oauth_recovery_check','gateway_oauth_activation_preview','gateway_oauth_activation_apply','gateway_oauth_suspension_preview','gateway_oauth_suspension_apply')):permissions=frozenset({'read','write','accept','work','maintenance','admin'})
         with request_authority(credential.scope_ids,permissions):return method(Session(credential.principal_id), **arguments)
 
 
