@@ -188,4 +188,33 @@ class VerificationModelTests(unittest.TestCase):
             with self.assertRaises(ClientError):client.call('verification_report',{'job_id':job['id'],'fencing_token':job['fencing_token'],**changed})
             self.assertEqual(self.f.f.fixture.store.db.total_changes,before)
 
+    def test_counterclaims_reach_model_but_their_sources_are_not_report_citable(self):
+        client=self.f.f.client;context,evidence=self.context()
+        source=client.call('source_record',{'system':'counter-context','external_id':'other','content':'Fictional opposing evidence','operation_id':'opposing-source'})
+        opposing=client.call('source_get',{'source_id':source['source_id'],'source_revision':1})
+        context['counterparts']=[{'reason':'opposite_polarity_same_structured_claim','record':{'assertion_id':'opposing-claim','revision':1,'body':{'text':'Opposing fictional claim'},'evidence':[{'source_id':source['source_id'],'source_revision':1}]}}]
+        context['counterpart_snapshot_complete']=True
+        self.adapter()(context,[*evidence,opposing],lambda:None)
+        self.assertIn('Opposing fictional claim',self.request['counterclaims'][0]['claim'])
+        self.assertFalse(next(s for s in self.request['sources'] if s['source_id']==source['source_id'])['report_citable'])
+        self.output['citations']=[{'source_id':source['source_id'],'source_revision':1,'quote':'Fictional opposing evidence'}]
+        with self.assertRaises(ClientError):self.adapter()(context,[*evidence,opposing],lambda:None)
+
+    def test_incomplete_counterpart_snapshot_cannot_propose_verified(self):
+        context,evidence=self.context();context['counterpart_snapshot_complete']=False
+        self.output['outcome']='verified'
+        with self.assertRaises(ClientError) as error:self.adapter()(context,evidence,lambda:None)
+        self.assertEqual(error.exception.code,'MODEL_INCOMPLETE_CONTEXT')
+
+    def test_legacy_recipe_prompt_provenance_still_commits(self):
+        import hashlib
+        from seraph_platform.verification_model import instructions_for_skill
+        client=self.f.f.client;context,evidence=self.context();proposal=self.adapter()(context,evidence,lambda:None)
+        skill=client.call('skill_get',{'skill_id':'memory.verify','skill_revision':0})
+        proposal['model_provenance']['recipe']='archived-quotes/v1'
+        proposal['model_provenance']['instructions_sha256']=hashlib.sha256(instructions_for_skill(skill['manifest'],'archived-quotes/v1').encode()).hexdigest()
+        job=client.call('verification_get',{'job_id':context['job_id']})
+        result=client.call('verification_report',{'job_id':job['id'],'fencing_token':job['fencing_token'],**proposal})
+        self.assertEqual(result['state'],'succeeded');self.assertFalse(result['result']['applied'])
+
 def load_tests(loader,tests,pattern):return loader.loadTestsFromTestCase(VerificationModelTests)

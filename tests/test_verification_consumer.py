@@ -250,6 +250,23 @@ finally:journal.close()
         with self.assertRaises(ClientError):consumer.abandon_report(expected_job_id=pending['job_id'],expected_fencing_token=pending['fencing_token'],reason='Must reconcile',confirm_abandon=True)
         self.assertEqual(consumer.reconcile_report()['state'],'reported')
 
+    def test_consumer_fetches_bounded_counterpart_evidence_but_reports_only_own_refs(self):
+        real=self.f.client
+        other=real.call('source_record',{'system':'counter-source','external_id':'other','content':'Fictional counterevidence','operation_id':'counter-source'})
+        class ContextClient:
+            def call(self,name,args):
+                result=real.call(name,args)
+                if name=='verification_context':
+                    result['counterparts']=[{'record':{'evidence':[{'source_id':other['source_id'],'source_revision':1}]}}]
+                return result
+        def evaluate(context,evidence,heartbeat):
+            self.assertEqual({s['source_id'] for s in evidence},{self.ref['source_id'],other['source_id']})
+            return {'outcome':'uncertain','confidence':.2,'evidence':[self.ref],'reason':'Counterevidence requires independent review'}
+        result=VerificationConsumer(ContextClient(),evaluate).run_once()
+        report=real.call('verification_get',{'job_id':result['job_id']})
+        self.assertEqual(report['result']['submission']['evidence'],[self.ref])
+        self.assertFalse(report['result']['applied'])
+
 
 def load_tests(loader,tests,pattern):
     return loader.loadTestsFromTestCase(ConsumerTests)

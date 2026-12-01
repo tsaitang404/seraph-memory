@@ -125,6 +125,10 @@ class PromotionConflictTests(unittest.TestCase):
         context=Verification(f.store).context(f.agent,f.scope,pending['verification_job_id'])
         self.assertTrue(context['task_versions_current'])
         self.assertEqual(context['structural_conflicts']['conflicts'][0]['assertion_id'],other)
+        self.assertTrue(context['counterpart_snapshot_complete'])
+        self.assertEqual(context['counterparts'][0]['record']['assertion_id'],other)
+        self.assertEqual(context['counterparts'][0]['record']['body']['polarity'],'negative')
+        self.assertEqual(len(context['counterparts'][0]['record']['evidence']),2)
         self.assertFalse(context['structural_conflicts']['verified_contradiction'])
         self.assertEqual(f.store.db.total_changes,before)
 

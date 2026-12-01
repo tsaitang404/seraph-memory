@@ -7,7 +7,7 @@ def valid_model_provenance(value):
     if not (isinstance(value,dict) and set(value) in (fields,fields|{'skill'})
             and value['schema']=='seraph.verification-model/1'
             and type(value['model_revision']) is int and value['model_revision']>0
-            and value['recipe']=='archived-quotes/v1'
+            and value['recipe'] in ('archived-quotes/v1','archived-counterevidence/v2')
             and isinstance(value['instructions_sha256'],str)
             and re.fullmatch('[0-9a-f]{64}',value['instructions_sha256']) is not None):return False
     if 'skill' not in value:return True

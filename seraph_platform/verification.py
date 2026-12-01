@@ -62,9 +62,16 @@ class Verification:
             matches=(record['current_revision']==payload['assertion_revision']
                      and review['review_revision']==payload['review_revision']
                      and self.queue._input_current(scope_id,job['kind'],payload,job['input_versions']))
+            structural=PromotionConflicts(self.store).check(session,scope_id,record)
+            counterparts=[];used=0;complete=structural['complete'] and not structural['truncated']
+            for item in structural['conflicts']:
+                counterpart={'reason':item['reason'],'record':self.store.get_assertion(session,scope_id,item['assertion_id'],item['assertion_revision'])}
+                used+=len(encode(counterpart).encode())
+                if used>524288:complete=False;break
+                counterparts.append(counterpart)
             return {'job_id':job_id,'state':job['state'],
                     'task_versions_current':matches,'assertion':record,'review':review,
-                    'structural_conflicts':PromotionConflicts(self.store).check(session,scope_id,record),
+                    'structural_conflicts':structural,'counterparts':counterparts,'counterpart_snapshot_complete':complete,
                     'verified_contradiction':False,
                     'guidance':'Inspect archived evidence and current counterparts; this snapshot does not claim truth, grant a lease, approve an assessment or resolve conflicts. Report only under the current task lease; stale tasks cannot apply an assessment.'}
 
@@ -167,7 +174,7 @@ class Verification:
                         import hashlib
                         pin=model_provenance['skill'];skill=SkillRegistry(self.store).get(session,scope_id,pin['skill_id'],skill_revision=pin['revision'])
                         if (skill['manifest']['purpose']!='verify' or skill['content_digest']!=pin['content_digest']
-                                or hashlib.sha256(instructions_for_skill(skill['manifest']).encode()).hexdigest()!=model_provenance['instructions_sha256']):
+                                or hashlib.sha256(instructions_for_skill(skill['manifest'],model_provenance['recipe']).encode()).hexdigest()!=model_provenance['instructions_sha256']):
                             fail('SKILL_INTEGRITY','Verification Skill provenance differs from the published release.')
                 payload=job['payload']
                 record=self.store.get_assertion(session,scope_id,payload['assertion_id'])

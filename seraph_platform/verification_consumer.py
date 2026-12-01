@@ -121,8 +121,13 @@ class VerificationConsumer:
             if not context['task_versions_current']:return retry('TASK_INPUT_CHANGED')
             refs=context['assertion']['evidence']
             if not refs or len(refs)>98:return retry('EVIDENCE_BUDGET')
-            evidence=[];size=0
-            for ref in refs:
+            combined={(ref['source_id'],ref['source_revision']):ref for ref in refs}
+            for counterpart in context.get('counterparts',[]):
+                for ref in counterpart['record']['evidence']:combined[(ref['source_id'],ref['source_revision'])]=ref
+            if len(combined)>98:return retry('EVIDENCE_BUDGET')
+            evidence=[];size=len(json.dumps(context,ensure_ascii=False).encode())
+            if size>self.evidence_bytes:return retry('EVIDENCE_BUDGET')
+            for ref in combined.values():
                 source=self.client.call('source_get',{'source_id':ref['source_id'],'source_revision':ref['source_revision']})
                 if (not isinstance(source,dict) or source.get('source_id')!=ref['source_id']
                         or source.get('revision')!=ref['source_revision'] or not isinstance(source.get('content'),str)):
