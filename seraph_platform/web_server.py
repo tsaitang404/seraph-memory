@@ -17,13 +17,16 @@ COOKIE='__Host-seraph_session'
 ASSETS=Path(__file__).with_name('web_assets')
 
 
-def website(service,accounts,*,origin,port=0,oauth=None):
+def website(service,accounts,*,origin,port=0,oauth=None,upstream_authorization=None):
     parsed=urlsplit(origin)
     if parsed.scheme!='https' or not parsed.hostname or parsed.path or parsed.query or parsed.fragment or parsed.username or parsed.password:
         raise ValueError('An exact HTTPS public origin is required')
     authority=parsed.netloc
     from .oauth_http import OAuthHTTP
     oauth_http=None if oauth is None else OAuthHTTP(oauth,service,origin)
+    from .upstream_web import UpstreamWebHTTP
+    upstream_http=None if upstream_authorization is None else UpstreamWebHTTP(upstream_authorization)
+    if upstream_authorization is not None and (upstream_authorization.service is not service or upstream_authorization.accounts is not accounts or upstream_authorization.origin!=origin):raise ValueError('Use the same authenticated host and origin')
     class Handler(BaseHTTPRequestHandler):
         server_version='Seraph';sys_version=''
         def log_message(self,*args):pass
@@ -68,6 +71,11 @@ def website(service,accounts,*,origin,port=0,oauth=None):
             if not isinstance(value,dict):raise ValueError('Object required')
             return value
         def do_GET(self):
+            if upstream_http is not None:
+                try:
+                    if upstream_http.handle(self,'GET'):return
+                except (TimeoutError,ConnectionError):self.close_connection=True;return
+                except Exception:self.reply(500,{'error':'INTERNAL_ERROR'});return
             if oauth_http is not None:
                 try:
                     if oauth_http.handle(self,'GET'):return
@@ -78,12 +86,13 @@ def website(service,accounts,*,origin,port=0,oauth=None):
             try:
                 self.check_host();path=urlsplit(self.path).path
                 assets={'/':'index.html','/login':'index.html','/app.js':'app.js','/style.css':'style.css'}
-                assets.update({ '/'+name:name for name in ('gateway-ui.mjs','git-publications-ui.mjs','plugins-ui.mjs','profiles-ui.mjs','settings-ui.mjs','processing-ui.mjs','knowledge-ui.mjs','graph-view.mjs','graph-scope.mjs','tag-regions.mjs','layout-storage.mjs','oauth-management.mjs')})
+                assets.update({ '/'+name:name for name in ('gateway-ui.mjs','git-publications-ui.mjs','plugins-ui.mjs','profiles-ui.mjs','settings-ui.mjs','processing-ui.mjs','knowledge-ui.mjs','graph-view.mjs','graph-scope.mjs','tag-regions.mjs','layout-storage.mjs','oauth-management.mjs','upstream-authorization.mjs')})
                 if path in assets:
                     asset=assets[path]
                     kind='text/javascript; charset=utf-8' if asset.endswith(('.js','.mjs')) else 'text/css; charset=utf-8' if asset.endswith('.css') else 'text/html; charset=utf-8'
                     return self.reply(200,(ASSETS/asset).read_bytes(),kind)
                 identity=self.identity()
+                if path=='/api/upstream-oauth/status':return self.reply(200,{'enabled':False})
                 if path=='/api/oauth/status':return self.reply(200,{'enabled':False})
                 if path=='/api/session':return self.reply(200,{k:identity[k] for k in ('username','scope_ids','expires_at','csrf')})
                 if path=='/api/tools':return self.reply(200,{'tools':service.descriptors()})
@@ -111,6 +120,11 @@ def website(service,accounts,*,origin,port=0,oauth=None):
             except (TimeoutError,ConnectionError):self.close_connection=True
             except Exception:self.reply(500,{'error':'INTERNAL_ERROR'})
         def do_POST(self):
+            if upstream_http is not None:
+                try:
+                    if upstream_http.handle(self,'POST'):return
+                except (TimeoutError,ConnectionError):self.close_connection=True;return
+                except Exception:self.reply(500,{'error':'INTERNAL_ERROR'});return
             if oauth_http is not None:
                 try:
                     if oauth_http.handle(self,'POST'):return
@@ -152,7 +166,7 @@ def website(service,accounts,*,origin,port=0,oauth=None):
                 self.check_host();self.reply(405,{'error':'METHOD_NOT_ALLOWED'})
             except LoginError:self.reply(401,{'error':'INVALID_HOST'})
     from .service import GatewayHTTPServer
-    return (GatewayHTTPServer if oauth is not None else HTTPServer)(('127.0.0.1',port),Handler)
+    return (GatewayHTTPServer if oauth is not None or upstream_authorization is not None else HTTPServer)(('127.0.0.1',port),Handler)
 
 
 def main(argv=None):

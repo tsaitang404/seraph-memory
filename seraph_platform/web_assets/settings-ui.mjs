@@ -1,3 +1,4 @@
+import {createUpstreamAuthorizationUI} from './upstream-authorization.mjs';
 import {createOAuthManagementUI} from './oauth-management.mjs';
 /* Existing scoped settings only. Never accepts credential values or invokes providers. */
 export function modelValues(sections){
@@ -14,8 +15,9 @@ export function modelValues(sections){
 }
 export function createSettingsUI({view,call,element:e,button,message,request}){
  let generation=0;const dialogs=new Set();
+ const upstream=request?createUpstreamAuthorizationUI({view,request,element:e,button,message}):null;
  const oauth=request?createOAuthManagementUI({view,request,element:e,button,message}):null;
- function deactivate(){oauth?.deactivate();generation++;for(const d of dialogs){d.close();d.remove();}dialogs.clear();}
+ function deactivate(){upstream?.deactivate();oauth?.deactivate();generation++;for(const d of dialogs){d.close();d.remove();}dialogs.clear();}
  function panel(title,description){const c=e('section',undefined,'card');c.append(e('h2',title));if(description)c.append(e('p',description));return c;}
  function field(parent,label,value,kind='text',options={}){const l=e('label',label),n=e('input');n.type=kind;n.value=value??'';n.setAttribute('aria-label',label);Object.assign(n,options);l.append(n);parent.append(l);return n;}
  function select(parent,label,value,values){const l=e('label',label),n=e('select');for(const [key,text] of values){const o=e('option',text);o.value=key;n.append(o);}n.value=value;n.setAttribute('aria-label',label);l.append(n);parent.append(l);return n;}
@@ -28,7 +30,7 @@ export function createSettingsUI({view,call,element:e,button,message,request}){
   const args={...extra,values,expected_revision:revision,reason,operation_id:crypto.randomUUID()};let completed=false;
   d.append(guarded('确认保存',g,async()=>{if(completed)return;await call(tool,args);completed=true;if(g!==generation)return;d.close();d.remove();dialogs.delete(d);message('已保存。后台任务按新策略继续处理。');await done();}),button('取消',()=>{d.close();d.remove();dialogs.delete(d);}));view.append(d);d.showModal();
  }
- async function render(){const g=++generation;if(oauth){await oauth.render().catch(()=>{if(g===generation){oauth.deactivate();view.append(panel('客户端授权','授权列表暂不可用，请刷新后核实；其他设置仍可使用。'));}});if(g!==generation)return;}const [models,automation,promotion,git]=await Promise.all([call('model_configuration_get'),call('automation_policy_get'),call('promotion_policy_get'),call('git_repository_get').catch(()=>null)]);if(g!==generation)return;
+ async function render(){const g=++generation;if(oauth){await oauth.render().catch(()=>{if(g===generation){oauth.deactivate();view.append(panel('客户端授权','授权列表暂不可用，请刷新后核实；其他设置仍可使用。'));}});if(g!==generation)return;}if(upstream){await upstream.render();if(g!==generation)return;}const [models,automation,promotion,git]=await Promise.all([call('model_configuration_get'),call('automation_policy_get'),call('promotion_policy_get'),call('git_repository_get').catch(()=>null)]);if(g!==generation)return;
   view.append(panel('设置','使用现有空间和权限。查看不会改变配置；保存需要管理员权限、修改原因和版本核对。'));
   const modelPanel=panel('语言模型与 Embedding',`配置版本 ${models.revision} · 向量空间代数 ${models.embedding_generation}。只填写既有凭据引用，不接受 API Key。保存不会直接调用模型；后台处理将使用新配置，更换嵌入空间会重新建索引。`);view.append(modelPanel);
   const sections={};for(const [purpose,label] of [['language','语言模型'],['embedding','Embedding 模型']]){const old=models.values?.[purpose]||{endpoint:'',model:'',auth:'bearer',credential_ref:'',timeout:60,protocol:'chat-completions',temperature:null,max_output:4096,dimensions:1536,batch_size:16};const box=e('fieldset');box.append(e('legend',label));modelPanel.append(box);const fields={};

@@ -93,7 +93,7 @@ class UpstreamOAuthClient:
         self.resource=endpoint(resource);self.issuer=endpoint(issuer)
         if urlsplit(issuer).path.endswith('/'):fail('GATEWAY_OAUTH_METADATA','Use a canonical issuer without a trailing slash.')
         if not opaque(client_id) or len(client_id)>2048 or client_auth not in ('none','client_secret_basic','client_secret_post') or client_auth!='none' and not callable(resolve_client_secret):fail('GATEWAY_OAUTH_CLIENT','Use explicit existing client information.')
-        self.client_id=client_id;self.auth=client_auth;self._secret=resolve_client_secret;self._origins={origin(issuer),*(origin(v) for v in approved_origins)};self.ca_file=str(ca_file) if ca_file is not None else None;self.clock=clock;self.guard=before_request;self.metadata=None
+        self.client_id=client_id;self.auth=client_auth;self._secret=resolve_client_secret;self._origins={origin(issuer),*(origin(v) for v in approved_origins)};self.ca_file=str(ca_file) if ca_file is not None else None;self.clock=clock;self.guard=before_request;self.metadata=None;self._metadata_source=None
     def _request(self,url,*,deadline,form=None,before_send=lambda:None,execution_fd=None,probe=False):
         endpoint(url)
         if origin(url) not in self._origins:fail('GATEWAY_OAUTH_DESTINATION','Review this OAuth origin before sending anything.')
@@ -114,7 +114,7 @@ class UpstreamOAuthClient:
     def binding(self):
         return (self.resource,self.issuer,self.client_id,self.auth,None if self.metadata is None else self.metadata['token_endpoint'])
     def discover(self,*,deadline):
-        self.metadata=None
+        self.metadata=None;self._metadata_source=None
         u=urlsplit(self.issuer);root=urlunsplit((u.scheme,u.netloc,'','',''));path=u.path.rstrip('/')
         candidates=[root+'/.well-known/oauth-authorization-server'+path,root+'/.well-known/openid-configuration'+path]
         if path:candidates.append(self.issuer+'/.well-known/openid-configuration')
@@ -124,6 +124,10 @@ class UpstreamOAuthClient:
             except PlatformError as error:
                 if error.code!='GATEWAY_OAUTH_METADATA_MISSING':raise
         if body is None:fail('GATEWAY_OAUTH_METADATA_MISSING','No supported authorization metadata found.')
+        return self.use_metadata(body)
+    def use_metadata(self,body):
+        self.metadata=None;self._metadata_source=None
+        if not isinstance(body,dict):fail('GATEWAY_OAUTH_METADATA','Use a reviewed metadata object')
         if any(not isinstance(body.get(k,default),list) or any(not isinstance(v,str) for v in body.get(k,default)) for k,default in [('code_challenge_methods_supported',[]),('response_types_supported',[]),('token_endpoint_auth_methods_supported',['client_secret_basic'])]):fail('GATEWAY_OAUTH_METADATA','Invalid authorization metadata types.')
         if body.get('issuer')!=self.issuer or 'S256' not in body.get('code_challenge_methods_supported',[]) or 'code' not in body.get('response_types_supported',[]) or self.auth not in body.get('token_endpoint_auth_methods_supported',['client_secret_basic']):fail('GATEWAY_OAUTH_METADATA','Issuer, code flow, PKCE or client authentication does not match.')
         for key in ('authorization_endpoint','token_endpoint'):
@@ -131,7 +135,12 @@ class UpstreamOAuthClient:
             if origin(body[key]) not in self._origins:fail('GATEWAY_OAUTH_DESTINATION','Review advertised OAuth destinations first.')
         if type(body.get('authorization_response_iss_parameter_supported',False)) is not bool:fail('GATEWAY_OAUTH_METADATA','Invalid issuer response metadata.')
         self.metadata={k:body[k] for k in ('issuer','authorization_endpoint','token_endpoint')};self.metadata['require_iss']=body.get('authorization_response_iss_parameter_supported',False)
+        self._metadata_source={k:(list(body[k]) if isinstance(body[k],list) else body[k]) for k in ('issuer','authorization_endpoint','token_endpoint','code_challenge_methods_supported','response_types_supported')};self._metadata_source['token_endpoint_auth_methods_supported']=list(body.get('token_endpoint_auth_methods_supported',['client_secret_basic']));self._metadata_source['authorization_response_iss_parameter_supported']=self.metadata['require_iss']
         return dict(self.metadata)
+    def prepared_clone(self,*,before_request):
+        if self._metadata_source is None:fail('GATEWAY_OAUTH_METADATA','Prepare existing issuer metadata first')
+        client=UpstreamOAuthClient(self.resource,self.issuer,client_id=self.client_id,client_auth=self.auth,resolve_client_secret=self._secret,approved_origins=tuple(self._origins),ca_file=self.ca_file,clock=self.clock,before_request=before_request)
+        client.use_metadata(self._metadata_source);return client
     def begin(self,callback,requested_scopes):
         if self.metadata is None:fail('GATEWAY_OAUTH_METADATA','Discover and review the existing issuer first.')
         try:redirect_uri(callback)
