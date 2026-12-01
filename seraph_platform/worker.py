@@ -16,7 +16,9 @@ EXTRACTABLE_SYSTEMS=(L1_SYSTEM,'trilium.manual/1')
 
 
 class PipelineWorker:
-    def __init__(self, store, *, transport=None, verification_consumer=None):
+    def __init__(self, store, *, transport=None, verification_consumer=None, refresh_resident_summary=False):
+        if type(refresh_resident_summary) is not bool:fail('INPUT_INVALID','Resident refresh switch must be boolean.')
+        self.refresh_resident_summary=refresh_resident_summary
         self.store=store;self.transport=ModelTransport() if transport is None else transport
         self.queue=JobQueue(store);self.models=ModelConfiguration(store)
         self.extraction=Extraction(store,transport=self.transport);self.vectors=VectorIndex(store,transport=self.transport)
@@ -184,10 +186,11 @@ class PipelineWorker:
         after_extraction=self.dispatch(session,scope_id,limit=limit)
         embedding=self.vectors.run_one(session,scope_id)
         compression=self.cache.run_one(session,scope_id)
+        resident_refresh=self.resident_summary.refresh(session,scope_id) if self.refresh_resident_summary else {'state':'disabled'}
         resident_summary=self.resident_summary.run_one(session,scope_id)
         promotion=self.promotion.run_one(session,scope_id,limit=min(limit,100)) if self._can_accept(session,scope_id) else {'state':'deferred','reason':'ACCEPT_PERMISSION_REQUIRED'}
         return {'state':'stepped','dispatch':dispatched,'after_extraction':after_extraction,
-                'rebuild':rebuild,'extraction':extraction,'embedding':embedding,'compression':compression,'resident_summary':resident_summary,'promotion':promotion}
+                'rebuild':rebuild,'extraction':extraction,'embedding':embedding,'compression':compression,'resident_refresh':resident_refresh,'resident_summary':resident_summary,'promotion':promotion}
 
 
 def load_secret_map(path):
@@ -223,6 +226,7 @@ def main(argv=None):
     parser.add_argument('--principal',required=True)
     parser.add_argument('--scope',required=True)
     parser.add_argument('--enable-model-network',action='store_true')
+    parser.add_argument('--refresh-resident-summary',action='store_true',help='Opt in to same-principal refresh using the last exact summary recipe; never creates an initial selection.')
     parser.add_argument('--model-secrets',type=Path)
     parser.add_argument('--verification-config',type=Path,help='Explicit same-scope verification host configuration; requires model network opt-in.')
     parser.add_argument('--once',action='store_true')
@@ -241,7 +245,7 @@ def main(argv=None):
         secrets={} if args.model_secrets is None else load_secret_map(args.model_secrets)
         transport=ModelTransport(enabled=args.enable_model_network,resolve_secret=lambda ref:secrets.get(ref))
         store=PlatformStore(args.database)
-        worker=PipelineWorker(store,transport=transport,verification_consumer=consumer);session=Session(args.principal)
+        worker=PipelineWorker(store,transport=transport,verification_consumer=consumer,refresh_resident_summary=args.refresh_resident_summary);session=Session(args.principal)
         for sig in (signal.SIGINT,signal.SIGTERM):
             handlers[sig]=signal.signal(sig,lambda *_:stop.set())
         while not stop.is_set():
@@ -250,7 +254,7 @@ def main(argv=None):
             if args.once:
                 summary={'state':outcome['state']}
                 if 'reason' in outcome: summary['reason']=outcome['reason']
-                for kind in ('extraction','embedding','rebuild','compression','resident_summary','promotion'):
+                for kind in ('extraction','embedding','rebuild','compression','resident_refresh','resident_summary','promotion'):
                     if kind in outcome: summary[kind]=outcome[kind]['state']
                 if 'verification' in outcome:summary['verification']=outcome['verification']
                 if 'pipeline_effects_committed' in outcome:summary['pipeline_effects_committed']=outcome['pipeline_effects_committed']

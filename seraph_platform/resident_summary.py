@@ -58,6 +58,32 @@ class ResidentSummary:
             self.store._authorize(session,scope_id,'read')
             return self.store._command(session,scope_id,'write',operation_id,'resident_summary.enqueue',args,action)
 
+    def refresh(self,session,scope_id):
+        """Explicit same-owner scheduler, reusing the exact last requested recipe.
+
+        A terminal failed request is not authorization for an endless fresh-job loop.
+        Existing attempts for the same input are retained regardless of state.
+        """
+        with self.store.transaction():
+            for permission in ('read','write','work'):self.store._authorize(session,scope_id,permission)
+            latest=self.store.db.execute('SELECT * FROM resident_summary_requests WHERE scope_id=? AND principal_id=? ORDER BY generation DESC LIMIT 1',(scope_id,session.principal_id)).fetchone()
+            if latest is None:return {'state':'idle','reason':'NO_PREVIOUS_RECIPE','model_called':False}
+            config=self.models.get(session,scope_id)
+            if config['values'] is None:return {'state':'blocked','reason':'MODEL_UNCONFIGURED','model_called':False}
+            try:snapshot=self._inputs(session,scope_id)[0]
+            except PlatformError as error:
+                if error.code not in STALE:raise
+                return {'state':'blocked','reason':error.code,'model_called':False}
+            current=digest(snapshot)
+            if current==latest['snapshot_digest'] and config['revision']==latest['model_revision']:
+                return {'state':'unchanged','job_id':latest['job_id'],'generation':latest['generation'],'model_called':False}
+            skill=json.loads(latest['skill_json'])
+            args={'expected_pin_revision':snapshot['pin_revision'],'expected_model_revision':config['revision'],
+                  'target_chars':latest['target_chars'],'mode':latest['mode'],'skill_id':skill['skill_id'],'skill_revision':skill['revision']}
+            operation='resident-refresh:'+digest([scope_id,session.principal_id,current,latest['job_id'],args])
+            receipt=self.enqueue(session,scope_id,operation_id=operation,**args)
+            return {'state':'scheduled','request':receipt,'model_called':False,'host_files_changed':False}
+
     def _request(self,session,scope,job):
         row=self.store.db.execute('SELECT * FROM resident_summary_requests WHERE job_id=? AND scope_id=? AND principal_id=?',(job,scope,session.principal_id)).fetchone()
         if row is None:fail('NOT_FOUND','Resident summary request is unavailable.')

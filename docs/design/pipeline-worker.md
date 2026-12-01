@@ -37,3 +37,7 @@ Skill/提示词发布版本已接入提取和逻辑 L1 缓存压缩；尚待真�
 后续已接入 [来源/身份核实及自动晋升](guarded-promotion.md)。工作循环只在当前主体已有 accept 权限时处理晋升任务，否则报告 deferred；没有新增或扩大线上权限。
 
 新增同主体 resident_summary 阶段，仅消费已有显式请求，模型网络关闭时不消费。--once 安全状态与失败/退避退出码已包含该阶段；它不默认请求生成、不代理其他主体，也不把摘要作为独立知识。详见 resident-summary.md。
+
+## 可选常驻摘要刷新
+
+80 封存后源码新增 --refresh-resident-summary（构造参数 refresh_resident_summary=True）。只沿用当前 principal 最后一次摘要请求的准确 Skill/目标/模式，在有效固定输入或模型配置变化后入队下一代；没有原请求则不创建。默认关闭，模型网络关闭时不会调度。输出 resident_refresh 是调度状态，resident_summary 是实际生成状态；原失败/取消任务同输入不会每轮另建。具体私有性、并发去重和边界见 resident-summary.md。未创建宿主服务或设置页策略，安装包 80 不含此后续增量。
