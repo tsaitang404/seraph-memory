@@ -331,7 +331,7 @@ class ToolService:
             'memory_search': (self.retrieval.search, 'Search authorized current L2 or accepted L3 knowledge with source revisions. Lexical baseline; disputed, retracted, expired and stale-source records are excluded.'),
             'source_record': (self._record_source, 'Archive source evidence. operation_id is required for retry safety; expected_revision protects edits.'),
             'source_get': (store.get_source, 'Read an explicitly identified source revision in an authorized scope.'),
-            'entity_create': (store.create_entity, 'Register an entity with a verified namespace and external key. A name alone is not identity evidence.'),
+            'entity_create': (store.create_entity, 'Register an entity with a verified namespace and external key. Namespace domain uses core IDNA2008/nontransitional UTS46 normalization, trailing-root-dot removal and a complete bounded legacy-key collision check; ambiguous existing identities are refused, never merged. Other namespaces require adapter-normalized exact keys. A name alone is not identity evidence; this does not verify DNS ownership or registration.'),
             'entity_get': (store.get_entity, 'Read an entity and its revision without changing identity.'),
             'entity_revise': (store.revise_entity, 'Revise entity content with expected_revision and a reason; identity is preserved.'),
             'entity_retype': (store.retype_entity, 'Change an existing entity type using expected_revision and a reason. Preserves identity, keys, links and historical types; accepted knowledge requires accept permission. No automatic merge or promotion.'),

@@ -414,18 +414,21 @@ class PlatformStore:
         return row
 
     def create_entity(self, session, scope_id, *, namespace, external_key, type_key, name, operation_id):
-        # External keys must already be normalized by a trusted namespace adapter.
-        payload = {k: text(v, k) for k, v in dict(namespace=namespace, external_key=external_key, type_key=type_key, name=name).items()}
+        # Keep the original command fingerprint: exact retries of old receipts
+        # remain valid even when namespace rules are strengthened later.
+        namespace=text(namespace,'namespace')
+        payload = {k: text(v,k,254 if k=='external_key' and namespace=='domain' else 200)
+                   for k,v in dict(namespace=namespace,external_key=external_key,type_key=type_key,name=name).items()}
         def action():
-            old = self.db.execute('SELECT e.* FROM entity_keys k JOIN entities e ON e.id=k.entity_id WHERE k.scope_id=? AND k.namespace=? AND k.external_key=?',
-                                  (scope_id, payload['namespace'], payload['external_key'])).fetchone()
+            from .entity_identity import registration_key
+            canonical_key,old=registration_key(self,scope_id,payload['namespace'],payload['external_key'])
             if old:
                 if old['type_key'] != payload['type_key']:
                     fail('IDENTITY_AMBIGUOUS', 'External key already belongs to an incompatible entity type.')
                 return {'entity_id': old['id'], 'revision': old['current_revision']}
             key = identifier()
             self.db.execute('INSERT INTO entities VALUES (?,?,?,1)', (key, scope_id, payload['type_key']))
-            self.db.execute('INSERT INTO entity_keys VALUES (?,?,?,?)', (scope_id, payload['namespace'], payload['external_key'], key))
+            self.db.execute('INSERT INTO entity_keys VALUES (?,?,?,?)', (scope_id, payload['namespace'], canonical_key, key))
             self.db.execute('INSERT INTO entity_revisions VALUES (?,?,1,?,?,?,?,?)', (key, scope_id, payload['name'], '', 'external identity registration', operation_id, self.clock()))
             self.db.execute('INSERT INTO entity_type_revisions VALUES (?,?,1,?)', (key, scope_id, payload['type_key']))
             self._event(scope_id, 'entity', key, 1, 'entity.created', operation_id)
