@@ -1,7 +1,7 @@
 /* Read saved extraction proposals only. Never enqueue, approve or create identities. */
 export async function renderExtractionReviews({body,call,element:e,button,active,openKnowledge}){
  const reasons={ENTITY_ID_UNRESOLVED:'实体未解析：模型引用了未提供的实体 ID',NEAR_DUPLICATE:'与已有文本知识近似，等待确认',IDENTITY_AMBIGUOUS:'身份或有效时间与当前知识不一致'};
- body.append(e('p','这里只展示原任务保留的未入库提案。任务完成不等于全部入库；后续是否已人工处理尚未跟踪，原报告不会被改写。'));
+ body.append(e('p','这里只展示原任务保留的未入库提案。任务完成不等于全部入库；本页尚未加载后续处理记录，原报告不会被改写。'));
  const notice=e('p'),rows=e('div'),more=button('加载更多保留提案',()=>load(false));let after,busy=false;
  body.append(button('刷新保留提案列表',()=>load(true)),notice,rows,more);more.hidden=true;
  const versions=new WeakMap();

@@ -13,7 +13,7 @@ class ExtractionReviewPreviewTests(unittest.TestCase):
     def test_dismiss_preview_is_stable_and_changes_no_report_or_knowledge(self):
         f=self.f;before=f.store.db.total_changes;report=f.extraction.get(f.agent,f.scope,self.job['id'])
         first=self.preview(action='dismiss');self.assertEqual(first,self.preview(action='dismiss'))
-        self.assertTrue(first['read_only']);self.assertFalse(first['resolution_applied']);self.assertFalse(first['resolution_write_available'])
+        self.assertTrue(first['read_only']);self.assertFalse(first['resolution_applied']);self.assertTrue(first['resolution_write_available'])
         self.assertFalse(first['assessment_applied']);self.assertFalse(first['promoted'])
         self.assertEqual(report,f.extraction.get(f.agent,f.scope,self.job['id']))
         self.assertEqual(f.store.db.total_changes,before)

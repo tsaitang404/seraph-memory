@@ -87,3 +87,15 @@ link_existing 重新核对归档可读性及谱系失效状态，以原核心断
 当前显式返回 resolution_applied=false、resolution_write_available=false、identity_changes=false、assessment_applied=false、promoted=false。尚未实现正式处理写入器：原 operations 只有操作回执，不能将其或迁移审核表冒充逐条提案的处理账本。后续需要独立的追加式处理记录、权限/版本检查及同事务写入，再接界面；在那之前即使预览无阻碍也不表示处理已完成。
 
 20 项预览/列表/提取测试通过，日志 artifacts/packaging/extraction-review-preview-tests.txt。新增覆盖 dismiss 重读稳定且零数据库变化/原报告不变、未知实体不能关联、目标版本变化改变摘要，以及错误 ordinal/action/目标拒绝。没有模型调用、处理写入、打包或部署；75 封存产物与 Hermes 访问不变。
+
+## Core 49：显式提案处理记录
+
+新增独立 extraction_review_resolutions 追加表，不复用迁移审核或篡改原任务报告。唯一键为 scope/job/ordinal，保存决定、预览摘要、操作者、理由、精确来源及可选目标修订、结果和操作 ID；SQL 拒绝更新/删除，插入触发器要求真实同范围已完成提取任务中存在对应保留 ordinal。迁移只新增空表及元数据，不改变知识、历史、权限或旧报告。旧 48 代码不能新打开 49 库，升级前仍须停完已打开的旧宿主，版本号不能撤销旧进程连接。
+
+extraction_review_resolve 要求 read/write/accept，提供确切预览摘要、理由与幂等 operation_id，同一事务重新生成预览并拒绝版本变化或阻碍。dismiss 只记录明确不采用；link_existing 仅允许核心身份及 kind/有效时间完全一致的当前既有目标，附加该原始归档证据，不新建断言/实体、不修改目标正文、审核分数或 L3。来源和目标证据链的迁移隔离继续阻止关联；未知实体、近似但身份不同或时间不符不能用指定目标强行通过。
+
+决定、证据关联、outbox 和操作回执同事务；注入失败全部回滚，原操作原样重放返回同一结果。每条提案只允许一个最终决定，其他新操作不能覆盖或重复处理。读取使用 extraction_review_resolutions，原 extraction_get 报告仍逐字保留。预览现在标记 resolution_write_available=true，但仍 resolution_applied=false；已经处理会增加 PROPOSAL_ALREADY_RESOLVED 阻碍。当前不支持撤销/重开决定，不能称为完整纠错历史。正式页面按钮及待处理筛选尚未接入；现有只读页改为明确“尚未加载后续处理记录”。
+
+110 项核心/提取/网关/插件/发布与历史迁移相关回归通过，后续最终 6 项处理专项通过（部分重叠），233 项前端测试通过。日志 extraction-resolution-migration-tests.txt、extraction-resolution-final-tests.txt、extraction-resolution-frontend-tests.txt。覆盖权限、精确幂等、不可变、摘要过期/阻碍拒绝、实际证据关联不建对象、不采信，以及审计失败撤销证据/处理/回执；Core 49 迁移语句中断后仍保留 48 元数据且无半建表，再正常打开完成升级。
+
+实际已封存 75 包生成的 Core 48 合成库由当前源码升级到 49：同 inode、138 张原非元数据业务表的全部行摘要一致，来源/知识/人工采信可读，新增处理表为空，完整性与外键检查通过。platform_meta 的版本和迁移摘要按设计更新，不包含在“不变”业务表结论中。证据 artifacts/packaging/source49-compatibility.json；这是旧包到当前源码的兼容验证，尚不是新包解包验收。75 归档/安装包未覆盖，没有系统安装、线上操作或 Hermes 访问变更。

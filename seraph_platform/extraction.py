@@ -116,11 +116,16 @@ class Extraction:
             matches=[p for p in (job['result'] or {}).get('review',[]) if p['ordinal']==ordinal]
             if len(matches)!=1:fail('NOT_FOUND','Preserved proposal is unavailable.')
             item=matches[0];payload=job['payload'];blockers=[];target=None
+            if self.store.db.execute('SELECT 1 FROM extraction_review_resolutions WHERE scope_id=? AND job_id=? AND ordinal=?',(scope_id,job_id,ordinal)).fetchone():blockers.append('PROPOSAL_ALREADY_RESOLVED')
             source=self.store.get_source(session,scope_id,payload['source_id'],payload['source_revision'])
             lineage=EvidenceTrust(self.store).lineage(scope_id,payload['source_id'],payload['source_revision'])
             if action=='link_existing':
                 if lineage['invalid_ancestor']:blockers.append('SOURCE_REVIEW_REQUIRED')
                 target=self.store.get_assertion(session,scope_id,assertion_id)
+                from .migration_quarantine import source_held
+                visited=set(lineage['visited'])
+                for ref in target['evidence']:visited.update(EvidenceTrust(self.store).lineage(scope_id,ref['source_id'],ref['source_revision'])['visited'])
+                if any(source_held(self.store,scope_id,sid) for sid in visited):blockers.append('MIGRATION_REVIEW_REQUIRED')
                 try:
                     body,key=self.store._body(scope_id,item['proposal']['body'])
                     current,current_key=self.store._body(scope_id,target['body'])
@@ -134,7 +139,40 @@ class Extraction:
                 'target':None if target is None else {'assertion_id':target['assertion_id'],'revision':target['revision'],'body':target['body']},
                 'blockers':blockers,'lineage_digest':digest({k:sorted(v) if isinstance(v,set) else v for k,v in lineage.items()})}
             return {**snapshot,'preview_digest':digest(snapshot),'read_only':True,'resolution_applied':False,
-                'resolution_write_available':False,'identity_changes':False,'assessment_applied':False,'promoted':False}
+                'resolution_write_available':True,'identity_changes':False,'assessment_applied':False,'promoted':False}
+
+    def review_resolutions(self,session,scope_id,*,job_id):
+        with self.store.transaction():
+            self.get(session,scope_id,job_id)
+            rows=self.store.db.execute('SELECT * FROM extraction_review_resolutions WHERE scope_id=? AND job_id=? ORDER BY ordinal',(scope_id,job_id)).fetchall()
+            return {'items':[{**{k:r[k] for k in r.keys() if k!='result_json'},'result':json.loads(r['result_json'])} for r in rows]}
+
+    def review_resolve(self,session,scope_id,*,job_id,ordinal,action,preview_digest,reason,operation_id,assertion_id=None):
+        """Privileged final review, separate from original task and confidence."""
+        from .privacy import credential_like
+        import re
+        reason=text(reason,'reason',2000)
+        if credential_like(reason):fail('CREDENTIAL_CONTENT','Do not store credentials in review reasons.')
+        if not isinstance(preview_digest,str) or not re.fullmatch('[0-9a-f]{64}',preview_digest):fail('INPUT_INVALID','Use the exact preview digest.')
+        payload=dict(job_id=job_id,ordinal=ordinal,action=action,preview_digest=preview_digest,reason=reason,assertion_id=assertion_id)
+        with self.store.transaction():
+            for permission in ('read','write','accept'):self.store._authorize(session,scope_id,permission)
+            def effect():
+                plan=self.review_preview(session,scope_id,job_id=job_id,ordinal=ordinal,action=action,assertion_id=assertion_id)
+                if plan['preview_digest']!=preview_digest:fail('REVISION_CONFLICT','Review inputs changed; inspect a fresh preview.')
+                if plan['blockers']:fail('REVIEW_REQUIRED','Resolve the explicit preview blockers first.')
+                source=plan['source'];target=plan['target'];linked=None
+                if action=='link_existing':
+                    linked=self.store.create_assertion(session,scope_id,body=target['body'],source_id=source['source_id'],source_revision=source['source_revision'],operation_id=f'extraction-review:{job_id}:{ordinal}')
+                    if linked!={'assertion_id':target['assertion_id'],'revision':target['revision']}:fail('REVISION_CONFLICT','Existing target identity changed.')
+                result={'job_id':job_id,'ordinal':ordinal,'action':action,'resolution_applied':True,'linked_assertion':linked,
+                    'created_entities':0,'created_assertions':0,'assessment_applied':False,'promoted':False}
+                self.store.db.execute('INSERT INTO extraction_review_resolutions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+                    (scope_id,job_id,ordinal,action,preview_digest,session.principal_id,reason,source['source_id'],source['source_revision'],
+                     None if target is None else target['assertion_id'],None if target is None else target['revision'],encode(result),operation_id,self.store.clock()))
+                self.store._event(scope_id,'extraction_review',f'{job_id}:{ordinal}',1,'extraction.review_resolved',operation_id)
+                return result
+            return self.store._command(session,scope_id,'accept',operation_id,'extraction.review_resolve',payload,effect)
 
     def _validate(self, output, content, *, segments=None):
         try: data=strict_json(output)
