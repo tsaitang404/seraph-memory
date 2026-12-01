@@ -214,14 +214,25 @@ class PlatformStore:
             raise
 
     @contextmanager
-    def transaction(self):
-        """Nested application commands use SAVEPOINTs; the outermost unit owns commit."""
+    def transaction(self, *, read_only=False):
+        """Nested units inherit the outer transaction; explicit reads use WAL snapshots.
+
+        Only outer read_only units change query_only. Their nested helpers may
+        use savepoints but SQLite rejects all writes until the unit completes.
+        """
         with self._lock:
             level = self._depth
             if level:
                 self.db.execute(f'SAVEPOINT nested_{level}')
             else:
-                self.db.execute('BEGIN IMMEDIATE')
+                if read_only:
+                    previous_query_only = self.db.execute('PRAGMA query_only').fetchone()[0]
+                    self.db.execute('PRAGMA query_only=ON')
+                try:
+                    self.db.execute('BEGIN' if read_only else 'BEGIN IMMEDIATE')
+                except BaseException:
+                    if read_only:self.db.execute(f'PRAGMA query_only={previous_query_only}')
+                    raise
             self._depth += 1
             try:
                 yield
@@ -238,6 +249,8 @@ class PlatformStore:
                 raise
             finally:
                 self._depth -= 1
+                if not level and read_only:
+                    self.db.execute(f'PRAGMA query_only={previous_query_only}')
 
     def close(self):
         with self._lock:

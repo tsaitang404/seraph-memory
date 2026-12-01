@@ -44,7 +44,7 @@ class Retrieval:
             fail('INPUT_INVALID', 'Confidence threshold must be between zero and one.')
         terms = list(dict.fromkeys(normalized(query).split()))
         query_digest = digest({'scope': scope_id, 'query': normalized(query), 'layer': layer, 'limit': limit, 'min_confidence': min_confidence})
-        with self.store.transaction():
+        with self.store.transaction(read_only=True):
             self.store._authorize(session, scope_id, 'read')
             watermark = self.store.db.execute("SELECT COALESCE(MAX(sequence),0) FROM outbox WHERE scope_id=? AND aggregate_type NOT IN ('profile_preset','profile_file','profile_selection','profile_delivery','skill_git','forgetting_request','context_pins','resident_summary','resident_policy')", (scope_id,)).fetchone()[0]
             offset = 0

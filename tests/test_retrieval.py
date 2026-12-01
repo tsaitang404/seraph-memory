@@ -97,6 +97,62 @@ class RetrievalTests(unittest.TestCase):
             origin_family='test',origin_ref='synthetic-source',reason='Stop recall',operation_id='shared-stop')
         self.assertEqual(self.search()['total'], 0)
 
+    def test_read_snapshot_allows_other_connection_commit_and_rechecks_next_search(self):
+        from unittest.mock import patch
+        fact, source = self.add('memory original')
+        writer = PlatformStore(self.store.path, clock=lambda:1800000000)
+        self.addCleanup(writer.close)
+        writer.db.execute('PRAGMA busy_timeout=100')
+        original = self.retrieval._eligible
+        def during(*args, **kwargs):
+            rows = original(*args, **kwargs)  # Establish the reader snapshot.
+            writer.record_source(self.admin,self.scope,system='test',external_id='1',
+                content='changed concurrently',expected_revision=1,operation_id='parallel-source')
+            self.assertEqual(self.store.db.execute('PRAGMA query_only').fetchone()[0], 1)
+            return rows
+        with patch.object(self.retrieval, '_eligible', side_effect=during):
+            self.assertEqual(self.search()['items'][0]['assertion_id'], fact['assertion_id'])
+        self.assertEqual(self.store.db.execute('PRAGMA query_only').fetchone()[0], 0)
+        self.assertEqual(self.search()['total'], 0)
+
+    def test_read_transaction_rejects_writes_and_restores_connection_after_failure(self):
+        import sqlite3
+        with self.assertRaises(sqlite3.OperationalError) as caught:
+            with self.store.transaction(read_only=True):
+                with self.store.transaction():
+                    self.store.db.execute("UPDATE scopes SET name='forbidden' WHERE id=?",(self.scope,))
+        self.assertEqual(caught.exception.sqlite_errorcode, sqlite3.SQLITE_READONLY)
+        self.assertEqual(self.store._depth, 0)
+        self.assertFalse(self.store.db.in_transaction)
+        self.assertEqual(self.store.db.execute('PRAGMA query_only').fetchone()[0], 0)
+        self.add('memory after failed read')
+        self.assertEqual(self.search()['total'], 1)
+
+    def test_ten_readers_hold_snapshots_together_without_writer_lock_serialization(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from unittest.mock import patch
+        self.add('memory parallel readers')
+        stores = [PlatformStore(self.store.path, clock=lambda:1800000000) for _ in range(10)]
+        for store in stores:self.addCleanup(store.close)
+        gate = Barrier(10, timeout=5)
+        def read(store):
+            api = Retrieval(store);original = api._eligible
+            def synchronized(*args, **kwargs):
+                gate.wait()  # Every reader has already authorized/read its watermark.
+                return original(*args, **kwargs)
+            before = store.db.total_changes
+            with patch.object(api,'_eligible',side_effect=synchronized):
+                result = api.search(self.agent,self.scope,query='memory')
+            self.assertEqual(store.db.total_changes,before)
+            self.assertFalse(store.db.in_transaction)
+            self.assertEqual(store.db.execute('PRAGMA query_only').fetchone()[0],0)
+            return result
+        with ThreadPoolExecutor(max_workers=10) as pool:
+            results = list(pool.map(read,stores))
+        self.assertEqual(results, [results[0]]*10)
+        self.assertEqual(results[0]['total'],1)
+
     def test_current_revision_only_and_read_has_no_business_writes(self):
         fact, source = self.add('memory old')
         self.store.revise_assertion(self.admin, self.scope, fact['assertion_id'], body={'text':'memory corrected'}, source_id=source['source_id'], source_revision=1, expected_revision=1, reason='Correction', operation_id='revise')
