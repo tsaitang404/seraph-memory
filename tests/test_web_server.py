@@ -132,6 +132,10 @@ class WebsiteTests(unittest.TestCase):
         status,body,_=self.request('/api/scopes',token=token);self.assertEqual(status,200)
         self.assertTrue(json.loads(body)['items'][0]['recovery_required'])
         status,body=call('scope_maintenance_get',{});self.assertEqual(status,200);self.assertTrue(body['result']['frozen'])
+        before=self.store.db.total_changes
+        status,body=call('forgetting_recovery_status',{});self.assertEqual(status,200)
+        self.assertEqual(body['result']['state'],'armed');self.assertTrue(body['result']['current_check']['ready_for_local_unfreeze'])
+        self.assertEqual(self.store.db.total_changes,before);self.assertNotIn('Fictional recovery content',json.dumps(body))
         status,body=call('scope_maintenance_configure',{'frozen':False,'expected_revision':1,'reason':'Pinned empty catalog verified','operation_id':'unfreeze'});self.assertEqual(status,200);self.assertFalse(body['result']['frozen'])
         self.assertEqual(call('source_get',{'source_id':source['source_id'],'source_revision':1})[0],200)
     def test_anonymous_assets_do_not_include_knowledge(self):
@@ -139,7 +143,7 @@ class WebsiteTests(unittest.TestCase):
         self.assertEqual(headers['Cache-Control'],'no-store');self.assertIn("frame-ancestors 'none'",headers['Content-Security-Policy'])
         for path in ('/api/session','/api/scopes','/api/tools','/api/overview','/api/entities?scope='+self.scope):self.assertEqual(self.request(path)[0],401)
     def test_l1_processing_assets_and_authenticated_full_workbench(self):
-        for path in ('/knowledge-withdrawal.mjs','/knowledge-ui.mjs','/plugins-ui.mjs','/profiles-ui.mjs','/settings-ui.mjs','/processing-ui.mjs','/app.js'):
+        for path in ('/recovery-ui.mjs','/knowledge-withdrawal.mjs','/knowledge-ui.mjs','/plugins-ui.mjs','/profiles-ui.mjs','/settings-ui.mjs','/processing-ui.mjs','/app.js'):
             status,body,_=self.request(path);self.assertEqual(status,200);self.assertNotIn(b'fictional-cache-content',body)
         from seraph_platform.cache import MemoryCache
         created=MemoryCache(self.store).create(self.owner,self.scope,name='memory/FICTIONAL.md',content='fictional-cache-content',auto_compress=False,operation_id='web-fixture')
@@ -224,6 +228,26 @@ class WebsiteTests(unittest.TestCase):
         self.assertEqual(self.accounts.db.execute('PRAGMA user_version').fetchone()[0],1)
         self.assertEqual(self.accounts.db.execute("SELECT count(*) FROM sqlite_master WHERE name='oauth_clients'").fetchone()[0],0)
         status,_,headers=self.request('/oauth-management.mjs');self.assertEqual(status,200);self.assertTrue(headers['Content-Type'].startswith('text/javascript'))
+
+
+    def test_nonmaintenance_recovery_details_are_denied_without_losing_web_login(self):
+        from seraph_platform.maintenance import ScopeMaintenance
+        from seraph_platform.forgetting_catalog import ForgettingCatalog
+        reader=self.store.provision_principal(self.owner,'Fictional reader')
+        self.store.set_grants(self.owner,reader,self.scope,['read'])
+        self.accounts.create('reader',self.password,principal_id=reader,scope_ids=[self.scope])
+        token=self.accounts.login('reader',self.password);csrf=self.accounts.session(token)['csrf']
+        ScopeMaintenance(self.store).configure(self.owner,self.scope,frozen=True,expected_revision=0,reason='Fictional recovery',operation_id='freeze')
+        api=ForgettingCatalog(self.store);exported=api.export(self.owner,self.scope)
+        api.arm(self.owner,self.scope,catalog=exported['catalog'],expected_catalog_digest=exported['catalog_digest'],reason='Private fictional recovery reason',operation_id='arm',confirm_read_barrier=True)
+        before=self.store.db.total_changes
+        status,body,_=self.request('/api/call',{'name':'forgetting_recovery_status','arguments':{'scope_id':self.scope}},token=token,csrf=csrf)
+        self.assertIn(status,(400,403));self.assertIn(json.loads(body)['error'],('FORBIDDEN','NOT_FOUND'))
+        self.assertNotIn(exported['catalog_digest'].encode(),body);self.assertNotIn(b'Private fictional',body)
+        self.assertEqual(self.store.db.total_changes,before)
+        self.assertEqual(self.request('/api/session',token=token)[0],200)
+        status,body,_=self.request('/api/scopes',token=token);self.assertEqual(status,200)
+        self.assertTrue(json.loads(body)['items'][0]['recovery_required'])
 
 
 if __name__=='__main__':unittest.main()

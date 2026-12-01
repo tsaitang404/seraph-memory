@@ -1,3 +1,4 @@
+import {renderRecoveryStatus} from './recovery-ui.mjs';
 import {createScopeSession,savedScope,saveScope} from './scope-session.mjs';
 import {createKnowledgeUI} from './knowledge-ui.mjs';
 import {createProcessingUI} from './processing-ui.mjs';
@@ -58,7 +59,7 @@ async function session(){
 }
 $('#scope-selector').addEventListener('change',e=>{selectScope(e.currentTarget.value).catch(renderError);});
 async function render(){if(!identity||!scopes.current)return;const context=scopes.current,call=context.call,request=context.request;const ticket=++renderTicket,activeView=()=>context.active()&&ticket===renderTicket;knowledgeUI.deactivate();processingUI.deactivate();settingsUI.deactivate();profilesUI.deactivate();pluginsUI.deactivate();gitPublicationsUI.deactivate();gatewayUI.deactivate();view.replaceChildren();message('');document.querySelectorAll('[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===page));const titles={overview:'工作台',caches:'L1 记忆缓存',entities:'实体列表',memories:'L2 记忆数据库',graph:'L3 知识图谱',documents:'技能与画像同步',plugins:'插件管理',gateway:'MCP 网关','git-publications':'Git Skill 发布',skills:'处理 Skill',settings:'设置',profiles:'用户画像'};$('#title').textContent=titles[page];
- if(availableScopes.find(item=>item.id===scope)?.recovery_required){const paused=card('恢复核对中','此空间的知识读取已暂停，不代表资料已删除。请先补齐停止记录并完成校验。');paused.append(button('刷新恢复状态',session,activeView));message('恢复校验通过并解冻后，才会恢复普通读取。',true);return;}
+ if(availableScopes.find(item=>item.id===scope)?.recovery_required){const paused=card('恢复核对中','此空间的知识读取已暂停，不代表资料已删除。请先补齐停止记录并完成校验。');paused.append(button('刷新恢复状态',session,activeView));message('恢复校验通过并解冻后，才会恢复普通读取。',true);await renderRecoveryStatus({host:paused,call,element,active:activeView});return;}
  if(page==='profiles')return profilesUI.render();
  if(page==='settings')return settingsUI.render();
  if(page==='caches')return processingUI.renderCaches();
