@@ -48,9 +48,13 @@ class Credential:
 
 class ToolService:
     def __init__(self, store, credentials, *, model_transport=None,legacy_http_bindings=None,
-                 trilium_resolver=None,trilium_read_enabled=False,trilium_write_enabled=False,gateway_routing_enabled=False,gateway_resolver=None,gateway_client_factory=None,gateway_timeout=60,gateway_cleanup_timeout=2,credential_lookup=None,lexical_index_enabled=False):
+                 trilium_resolver=None,trilium_read_enabled=False,trilium_write_enabled=False,gateway_routing_enabled=False,gateway_resolver=None,gateway_client_factory=None,gateway_timeout=60,gateway_cleanup_timeout=2,credential_lookup=None,lexical_index_enabled=False,read_connections=0):
         if type(lexical_index_enabled) is not bool:raise ValueError('Explicit boolean lexical index switch required')
+        if type(read_connections) is not int or not 0<=read_connections<=10:raise ValueError('Use 0..10 read connections')
         self.store = store
+        self.read_connections=read_connections
+        from .read_pool import ReadServicePool
+        self.read_pool=ReadServicePool(self,read_connections) if read_connections else None
         self.lexical_index_enabled=lexical_index_enabled
         from .lexical_canonical import CanonicalLexicalIndex
         self.lexical_index=CanonicalLexicalIndex(store) if lexical_index_enabled else None
@@ -502,6 +506,7 @@ class ToolService:
             return {'schema':'seraph.memory-capabilities/1','scope_id':scope_id,
                 'core_schema_version':self.store.SCHEMA_VERSION,'context_output_contracts':['seraph.memory-context/1','seraph.memory-context/2'],'read_only':True,
                 'retrieval_runtime':{'lexical_candidates_enabled':self.lexical_index_enabled,'fallback':'canonical_scan','does_not_grant_authority':True},
+                'read_runtime':{'connection_limit':self.read_connections,'explicit_opt_in':self.read_connections>0,'network_tools_pooled':False},
                 'permissions_authorized_now':permissions,'permissions_rechecked_per_call':True,
                 'observed_at':self.store.clock(),'policies':{'verification':self.automation.get(session,scope_id),'promotion':self.promotion.policy_get(session,scope_id)},
                 'catalog_complete':False,'groups':{group:[contracts[name] for name in names if name in contracts] for group,names in groups.items()},
@@ -679,7 +684,10 @@ class ToolService:
         from .core import request_authority
         permissions=credential.permissions
         if permissions is None and (name.startswith('lexical_') or name in ('gateway_oauth_recovery_check','gateway_oauth_activation_preview','gateway_oauth_activation_apply','gateway_oauth_suspension_preview','gateway_oauth_suspension_apply')):permissions=frozenset({'read','write','accept','work','maintenance','admin'})
-        with request_authority(credential.scope_ids,permissions):return method(Session(credential.principal_id), **arguments)
+        with request_authority(credential.scope_ids,permissions):
+            from .read_pool import eligible
+            if self.read_pool is not None and eligible(name,arguments):return self.read_pool.call(credential,name,arguments)
+            return method(Session(credential.principal_id), **arguments)
 
 
 def unique_object(pairs):
@@ -775,7 +783,7 @@ def local_server(service, *, port=0):
                     result = service.call(credential, data['name'], data['arguments'])
                 self.reply(200, {'result':result})
             except PlatformError as exc:
-                status = 401 if exc.code == 'UNAUTHENTICATED' else 403 if exc.code == 'FORBIDDEN' else 404 if exc.code == 'NOT_FOUND' else 400
+                status = 503 if exc.code=='SERVER_BUSY' else 401 if exc.code == 'UNAUTHENTICATED' else 403 if exc.code == 'FORBIDDEN' else 404 if exc.code == 'NOT_FOUND' else 400
                 self.reply(status, {'error':exc.code})
             except (TimeoutError, ConnectionError):
                 self.close_connection = True
@@ -798,10 +806,11 @@ def local_server(service, *, port=0):
 
         do_DELETE = do_GET
 
-    # Bound concurrency only in explicitly enabled routing mode. Core-only mode
-    # retains its existing serial shutdown/admission contract.
-    server_class=GatewayHTTPServer if service.gateway_router.enabled else HTTPServer
-    return server_class(('127.0.0.1', port), Handler)
+    # Bound concurrency for explicit routing/read-pool modes. Default core-only
+    # hosts retain their serial admission contract.
+    server_class=GatewayHTTPServer if service.gateway_router.enabled or service.read_pool is not None else HTTPServer
+    server=server_class(('127.0.0.1', port), Handler);server.read_pool=service.read_pool
+    return server
 
 
 
@@ -811,6 +820,11 @@ class GatewayHTTPServer(ThreadingHTTPServer):
     daemon_threads=False
     block_on_close=True
     request_queue_size=16
+    def server_close(self):
+        try:super().server_close()
+        finally:
+            pool=getattr(self,'read_pool',None)
+            if pool is not None:pool.close()
     def __init__(self,*args,**kwargs):
         self._slots=threading.BoundedSemaphore(16);super().__init__(*args,**kwargs)
     def process_request(self,request,address):
@@ -910,6 +924,7 @@ def main(argv=None):
     parser.add_argument('--port', type=int, default=8766)
     parser.add_argument('--enable-model-network',action='store_true')
     parser.add_argument('--enable-lexical-index',action='store_true',help='Opt in to certified lexical candidates for search/context; unready or unsuitable queries fall back to canonical scans. Does not start maintenance.')
+    parser.add_argument('--read-connections',type=int,default=0,help='Explicit 1..10 read-only connections for pure keyword/context reads; 0 keeps the existing serial mode.')
     parser.add_argument('--model-secrets',type=Path)
     parser.add_argument('--enable-trilium-read',action='store_true',help='Allow administrator observation through configured existing Trilium instances; never enables remote writes')
     parser.add_argument('--enable-trilium-write',action='store_true',help='Explicitly permit trusted queued CAS delivery; also requires --enable-trilium-read and a writable connection')
@@ -934,7 +949,7 @@ def main(argv=None):
         transport = ModelTransport(enabled=args.enable_model_network,resolve_secret=lambda ref:secrets.get(ref))
         bindings=None if args.legacy_http_bindings is None else load_legacy_http_bindings(args.legacy_http_bindings)
         trilium_secrets = None if args.trilium_secrets is None else load_secret_map(args.trilium_secrets)
-        service = ToolService(store, credentials, model_transport=transport,legacy_http_bindings=bindings,lexical_index_enabled=args.enable_lexical_index,
+        service = ToolService(store, credentials, model_transport=transport,legacy_http_bindings=bindings,lexical_index_enabled=args.enable_lexical_index,read_connections=args.read_connections,
             trilium_resolver=None if trilium_secrets is None else lambda ref:trilium_secrets.get(ref),
             trilium_read_enabled=args.enable_trilium_read,trilium_write_enabled=args.enable_trilium_write,gateway_routing_enabled=args.enable_gateway_routing,gateway_resolver=(lambda ref:load_secret_map(args.gateway_secrets).get(ref)) if args.gateway_secrets else None,gateway_timeout=args.gateway_timeout,gateway_cleanup_timeout=args.gateway_cleanup_timeout)
         vault,providers=open_host_vault(service,args,resolve_secret=service.gateway_router._resolver)

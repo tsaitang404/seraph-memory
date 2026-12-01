@@ -145,12 +145,13 @@ class LexicalWebEntryTests(unittest.TestCase):
                 session,_=request('/api/session',cookie=cookie)
                 body,_=request('/api/call',{'name':'memory_capabilities','arguments':{'scope_id':h.scope}},cookie,session['csrf'])
                 self.assertTrue(body['result']['retrieval_runtime']['lexical_candidates_enabled'])
+                self.assertEqual(body['result']['read_runtime']['connection_limit'],2)
                 result,_=request('/api/call',{'name':'memory_search','arguments':{'scope_id':h.scope,'query':'synthetic'}},cookie,session['csrf'])
                 self.assertEqual(result['result']['items'],[])
             finally:server.shutdown();thread.join(timeout=5)
         with patch.object(web_server,'_serve_until_signal',side_effect=serve):
             result=web_server.main(['serve','--database',str(h.root/'knowledge.db'),'--accounts',str(h.root/'accounts.db'),
-                '--origin','https://seraph.example','--port','0','--enable-lexical-index'])
+                '--origin','https://seraph.example','--port','0','--enable-lexical-index','--read-connections','2'])
         self.assertEqual(result,0)
         self.assertEqual(tuple(h.store.db.execute('SELECT state,normalization FROM lexical_index_meta').fetchone()),('building',''))
         self.assertEqual(h.store.db.execute('SELECT count(*) FROM jobs').fetchone()[0],0)

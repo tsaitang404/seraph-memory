@@ -101,6 +101,7 @@ class PlatformStore:
         self.clock = clock
         self._lock = threading.RLock()
         self._depth = 0
+        self._reader = False
         self.db = sqlite3.connect(str(self.path), timeout=5, isolation_level=None, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         try:
@@ -113,9 +114,43 @@ class PlatformStore:
             # FTS, and a rejected derived index cannot disable canonical reads.
             from .lexical_canonical import CanonicalLexicalIndex
             self.lexical_startup_status=CanonicalLexicalIndex(self).verify_startup()
+            stat=self.path.stat();self._file_identity=(stat.st_dev,stat.st_ino)
+            self._schema_identity=self._schema_rows()
         except BaseException:
             self.db.close()
             raise
+
+    def _schema_rows(self):
+        return tuple(tuple(row) for row in self.db.execute('SELECT key,value FROM platform_meta ORDER BY key'))
+
+    def verify_reader_identity(self):
+        """Within the borrowed snapshot, reject replacement or schema drift."""
+        try:
+            stat=self.path.stat()
+            intact=not self.path.is_symlink() and (stat.st_dev,stat.st_ino)==self._file_identity
+        except OSError:intact=False
+        if not intact or self._schema_rows()!=self._schema_identity:
+            fail('READER_DATABASE_CHANGED','Reader database identity changed; restart the host.')
+
+    def open_reader(self):
+        """Borrow the already validated database in SQLite mode=ro, never migrate.
+
+        This is an internal connection factory, not an authentication bypass or
+        a fresh index certification. Callers must still authorize every read.
+        """
+        with self._lock:
+            if self._reader:fail('READER_CONTEXT','Create readers only from the validated primary store.')
+            reader=object.__new__(PlatformStore)
+            reader.path=self.path;reader.clock=lambda:self.clock();reader._lock=threading.RLock();reader._depth=0;reader._reader=True
+            reader._file_identity=self._file_identity;reader._schema_identity=self._schema_identity
+            reader.lexical_startup_status={'state':'not_checked','code':None}
+            reader.db=sqlite3.connect(self.path.as_uri()+'?mode=ro',uri=True,timeout=5,isolation_level=None,check_same_thread=False)
+            reader.db.row_factory=sqlite3.Row
+            try:
+                reader.db.execute('PRAGMA foreign_keys=ON');reader.db.execute('PRAGMA busy_timeout=5000');reader.db.execute('PRAGMA query_only=ON')
+                with reader.transaction(read_only=True):reader.verify_reader_identity()
+                return reader
+            except BaseException:reader.db.close();raise
 
     @staticmethod
     def _enable_wal(connection):
@@ -228,6 +263,7 @@ class PlatformStore:
         Only outer read_only units change query_only. Their nested helpers may
         use savepoints but SQLite rejects all writes until the unit completes.
         """
+        read_only=read_only or self._reader
         with self._lock:
             level = self._depth
             if level:

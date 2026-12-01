@@ -447,3 +447,19 @@ memory_capabilities增加仅表示当前宿主选择的retrieval_runtime（lexic
 332项完整前端回归通过（host-index-opt-in-frontend.txt）。真实浏览器仅访问独立本地合成夹具，显示维护偏好关闭而宿主允许加速，并明确未就绪/短词/超范围仍完整扫描、worker未观察；截图 artifacts/retrieval-capacity/host-index-opt-in-preview.jpg。临时标签和夹具监听已关闭，没有连接真实账号或服务。
 
 最终全量重跑1853项，1840通过、13项既有可选环境跳过（host-index-opt-in-final-full-python.txt）；补强“实际返回精确候选集合”断言后11项专项再次全通过（host-index-opt-in-final-tests.txt），332项前端全通过。日志无ResourceWarning或未关闭资源异常。首次全量进程曾以143终止，原因未证实，原记录 host-index-opt-in-full-python.txt 保留且不计通过；确认该进程终止、关闭临时预览后才单独重跑，没有把观察超时当作终止。集合重叠，不累加。83包与验收收据摘要仍为已封存值；本源码增量未重新打包、推送或部署，Hermes未改动。
+
+## 显式有界只读连接（尚未封包，容量未通过）
+
+先以两个实际HTTP请求和受控读取区段验证默认串行入口：均返回200且无写入，peak_read_sections=1，第二请求未在放行前进入读取。证据 http-serial-read-probe.json。这是准入/同步探针，不是延迟基准。
+
+新增 read_connections=0..10 的宿主选项，默认0保留原串行入口；服务和网页serve入口均支持 --read-connections。仅 memory_search、memory_context_build 和 use_semantic严格为false的memory_hybrid_search可借连接。写入、提供方/语义请求、维护/认证/其他工具仍走原入口；不复制数据或创建身份。显式开启时复用既有16槽GatewayHTTPServer的有界准入和退出排空机制，池用满原生工具HTTP返回503/SERVER_BUSY，MCP保留工具错误形式，不无限建连接。
+
+PlatformStore.open_reader从已经启动验证的主Store借用同一SQLite文件的 mode=ro 连接，不执行_migrate、初始化、WAL切换或FTS认证；query_only=ON且transaction强制只读，关掉query_only后SQLite文件模式仍禁止持久写入。每个借用事务比较主Store启动时固定的文件设备/inode和完整platform_meta身份，拒绝文件或格式漂移，不把其当作新的完整性认证。每次调用继续使用原Credential/ContextVar权限上限、实时principal和范围检查。连接没有调用者身份缓存，私有画像每次按原Session读取。准入后的WAL快照可以保留旧证据，后续请求重新判断，不能称撤权或证据更新能追溯撤销已准入快照。
+
+池延迟创建、最多配置数量的连接，归还时检查事务/深度/query_only；初始化失败关闭连接并释放槽，异常事务不留下可写句柄。停服先排空已准入线程，再关闭空闲连接；正在借用的连接只在归还后关闭，不从其他线程抢关。默认连接、写入路径和权限配置不变。新read_runtime只表示当前配置上限，不宣称并发或延迟达标。
+
+24项相关专项通过（read-pool-boundary-tests.txt），包含13项池专项与11项既有显式索引宿主专项。实际HTTP验证两个不同只读连接的读取区段重叠；写入在旧读取快照期间提交、首次读取保留旧值/下一次排除旧源；连接复用后即时撤权；同一连接A/B/A私有画像隔离；超限503后恢复；写入/语义不委派；格式漂移拒绝；子服务失败关闭句柄；停服等待读取后关闭全部连接。实际服务进程和网页Cookie/CSRF入口验证新参数，均无真实提供方或线上调用。全量1866项运行，1853通过、13既有可选跳过（read-pool-full-python-tests.txt）；前端332项通过（read-pool-frontend-tests.txt）。集合重叠不累加，日志无ResourceWarning。
+
+容量样本未通过：在同一合成库100000断言、10000实体、每来源100事实、全部手工采信，10个独立read账号/客户端、每类预热后各10次，使用实际HTTP和相同结果摘要。仅测试单条选择性L2/L3关键词。串行入口样本p95约1192/1312ms；复用有界线程入口但共享主连接约767/994ms；10只读连接约2581/2998ms。所有模式返回相同完整响应摘要，主连接total_changes无变化、各只读连接零写入；数据量和实体量均已断言。该次运行与全量回归并行，机器负载和执行顺序未隔离，不能将差异全归因于某一代码路径；也不能证明生产p95、真实Agent、广泛关键词或语义容量。
+
+证据 artifacts/retrieval-capacity/http-index-readers-100000.json，支架 artifacts/plugin-migration/private/benchmark-http-read-pool.py，绑定当时生产源码和支架摘要，working_tree_modified=true明确记录未提交增量。第三种模式暂时更慢，仍远高于300ms目标，所以维持默认关闭、不部署或发布新包。源码可见检索仍在候选过滤前全量加载当前空间实体名，这是下一步应验证和减少的开销；本样本不是其为唯一根因的证明。83包、其验收收据和Hermes未改动。

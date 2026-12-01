@@ -168,7 +168,7 @@ def website(service,accounts,*,origin,port=0,oauth=None,upstream_authorization=N
                     return self.reply(200,{'result':service.call(credential,body['name'],body['arguments'])})
                 self.reply(404,{'error':'NOT_FOUND'})
             except LoginError:self.reply(401,{'error':'INVALID_LOGIN'})
-            except PlatformError as e:self.reply(403 if e.code=='FORBIDDEN' else 400,{'error':e.code})
+            except PlatformError as e:self.reply(503 if e.code=='SERVER_BUSY' else 403 if e.code=='FORBIDDEN' else 400,{'error':e.code})
             except (ValueError,TypeError):self.reply(400,{'error':'INVALID_REQUEST'})
             except (TimeoutError,ConnectionError):self.close_connection=True
             except Exception:self.reply(500,{'error':'INTERNAL_ERROR'})
@@ -178,7 +178,9 @@ def website(service,accounts,*,origin,port=0,oauth=None,upstream_authorization=N
                 self.check_host();self.reply(405,{'error':'METHOD_NOT_ALLOWED'})
             except LoginError:self.reply(401,{'error':'INVALID_HOST'})
     from .service import GatewayHTTPServer
-    return (GatewayHTTPServer if oauth is not None or upstream_authorization is not None else HTTPServer)(('127.0.0.1',port),Handler)
+    server=(GatewayHTTPServer if oauth is not None or upstream_authorization is not None or service.read_pool is not None else HTTPServer)(('127.0.0.1',port),Handler)
+    server.read_pool=service.read_pool
+    return server
 
 
 def main(argv=None):
@@ -192,6 +194,7 @@ def main(argv=None):
     parser.add_argument('--session-days',type=int,default=90)
     parser.add_argument('--enable-gateway-routing',action='store_true')
     parser.add_argument('--enable-lexical-index',action='store_true',help='Explicit lexical candidate reads with canonical fallback; never starts maintenance')
+    parser.add_argument('--read-connections',type=int,default=0,help='Explicit 1..10 read-only connections; 0 preserves serial mode')
     parser.add_argument('--gateway-secrets',type=Path,help='Existing outbound credential reference map; never inbound OAuth tokens')
     parser.add_argument('--gateway-timeout',type=float,default=60)
     parser.add_argument('--gateway-cleanup-timeout',type=float,default=2)
@@ -231,7 +234,7 @@ def main(argv=None):
         elif args.oauth_owner or args.oauth_registration:raise ValueError('OAuth is not enabled')
         from .service import load_secret_map
         resolver=(lambda ref:load_secret_map(args.gateway_secrets).get(ref)) if args.gateway_secrets else None
-        service=ToolService(store,[],lexical_index_enabled=args.enable_lexical_index,gateway_routing_enabled=args.enable_gateway_routing,gateway_resolver=resolver,gateway_timeout=args.gateway_timeout,gateway_cleanup_timeout=args.gateway_cleanup_timeout)
+        service=ToolService(store,[],lexical_index_enabled=args.enable_lexical_index,read_connections=args.read_connections,gateway_routing_enabled=args.enable_gateway_routing,gateway_resolver=resolver,gateway_timeout=args.gateway_timeout,gateway_cleanup_timeout=args.gateway_cleanup_timeout)
         upstream_authorization=None
         if args.upstream_oauth_config:
             from .upstream_oauth import endpoint
