@@ -53,6 +53,7 @@ def main():
     files.append(ROOT/'packaging/arch/seraph-memory-web')
     files.append(ROOT/'scripts/validate_caddy_privacy.py')
     files.append(ROOT/'scripts/build_arch_package.py')
+    files.append(ROOT/'scripts/benchmark_lexical_retrieval.py')
     files.append(ROOT/'tests/test_trilium_editor_runtime.py')
     files.append(ROOT/'tests/test_trilium_connector.py')
     files.append(ROOT/'tests/test_trilium_connections.py')
