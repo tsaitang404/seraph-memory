@@ -41,13 +41,13 @@ class SourceLineageTests(unittest.TestCase):
         self.assertEqual({n['source_revision'] for n in self.preview()['nodes']}, {1,2})
         r=self.preview(max_nodes=1);self.assertIn('root_revision_limit',r['truncation_reasons'])
     def test_invalid_budgets_rejected(self):
-        for kw in ({'max_nodes':True},{'max_nodes':501},{'max_edges':0},{'max_depth':41}):
+        for kw in ({'max_nodes':True},{'max_nodes':501},{'max_edges':0},{'max_depth':41},{'max_restore_candidates':True},{'max_restore_candidates':10001}):
             with self.assertRaises(PlatformError):self.preview(**kw)
     def test_permission_and_scope_boundaries(self):
         with self.assertRaises(PlatformError):self.api.descendants(self.f.agent,self.f.scope,source_id=self.root)
         with self.assertRaises(PlatformError):self.api.descendants(self.f.owner,self.f.private,source_id=self.root)
     def test_restore_and_external_coverage_not_overclaimed(self):
-        r=self.preview();self.assertEqual(r['coverage']['cache_restore_links'],'not_traversed')
+        r=self.preview();self.assertEqual(r['coverage']['cache_restore_links'],'bounded_current_metadata_scan')
         self.assertEqual(r['coverage']['external_copies'],'not_inspected');self.assertFalse(r['network_request_made'])
 
 
@@ -63,3 +63,69 @@ class CompressionLineageTests(unittest.TestCase):
         self.assertIn('l1_archive',{e['kind'] for e in result['edges']})
         self.assertFalse(result['cycle_detected']);self.assertFalse(result['truncated'])
         self.assertEqual(f.store.db.total_changes,before);self.assertEqual(f.transport.calls,calls)
+
+
+class RestoreLineageTests(unittest.TestCase):
+    def setUp(self):
+        import test_memory_cache as fixtures
+        self.f=fixtures.CacheTests();self.f.setUp();self.addCleanup(self.f.doCleanups)
+        self.created=self.f.create();self.key=self.created['cache_id']
+        self.source=self.f.store.db.execute('SELECT source_id FROM memory_caches WHERE id=?',(self.key,)).fetchone()[0]
+        self.api=SourceLineage(self.f.store)
+    def preview(self,**kwargs):return self.api.descendants(self.f.admin,self.f.scope,source_id=self.source,**kwargs)
+    def test_original_restore_records_parent_without_becoming_model_derived(self):
+        f=self.f;f.cache.run_one(f.agent,f.scope)
+        restored=f.cache.restore(f.agent,f.scope,self.key,target_revision=1,expected_revision=2,reason='Restore original fixture',operation_id='original-restore')
+        head=f.cache.get(f.agent,f.scope,self.key)
+        self.assertEqual(head['content_origin'],'agent_cache')
+        self.assertFalse(EvidenceTrust(f.store).lineage(f.scope,self.source,head['source_revision'])['derived'])
+        self.assertEqual(head['derived_from']['kind'],'original')
+        before=f.store.db.total_changes;result=self.preview()
+        self.assertIn({'parent_source_id':self.source,'parent_source_revision':1,'child_source_id':self.source,'child_source_revision':head['source_revision'],'kind':'l1_restore'},result['edges'])
+        self.assertFalse(result['cycle_detected']);self.assertEqual(f.store.db.total_changes,before)
+        self.assertEqual(restored,f.cache.restore(f.agent,f.scope,self.key,target_revision=1,expected_revision=2,reason='Restore original fixture',operation_id='original-restore'))
+    def test_summary_restore_remains_derived_and_points_to_exact_old_revision(self):
+        f=self.f;f.cache.run_one(f.agent,f.scope)
+        f.cache.write(f.agent,f.scope,self.key,content='Fictional fresh cache',expected_revision=2,reason='Fresh input',operation_id='write')
+        f.cache.restore(f.agent,f.scope,self.key,target_revision=2,expected_revision=3,reason='Restore summary fixture',operation_id='summary-restore')
+        head=f.cache.get(f.agent,f.scope,self.key)
+        self.assertEqual(head['content_origin'],'restored_summary')
+        self.assertTrue(EvidenceTrust(f.store).lineage(f.scope,self.source,head['source_revision'])['derived'])
+        edges=self.preview()['edges'];self.assertIn({'parent_source_id':self.source,'parent_source_revision':2,'child_source_id':self.source,'child_source_revision':head['source_revision'],'kind':'l1_restore'},edges)
+    def test_scan_truncation_is_explicit_even_when_no_link_found(self):
+        self.f.cache.run_one(self.f.agent,self.f.scope)
+        result=self.preview(max_restore_candidates=1)
+        self.assertTrue(result['truncated']);self.assertIn('restore_scan_limit',result['truncation_reasons'])
+        self.assertEqual(result['restore_inventory']['cache_revisions_scanned'],1)
+    def test_legacy_two_field_metadata_is_still_read(self):
+        from seraph_platform.core import digest,encode
+        f=self.f;f.cache.write(f.agent,f.scope,self.key,content='Fictional previous implementation restore',expected_revision=1,reason='Fixture',operation_id='old-write')
+        f.store.record_source(f.admin,f.scope,system='platform.cache-lineage/1',external_id=digest([self.source,2]),content=encode({'parent_source_id':self.source,'parent_source_revision':1}),operation_id='old-metadata')
+        self.assertIn('l1_restore',{e['kind'] for e in self.preview()['edges']})
+    def test_invalid_or_cross_scope_restore_parent_is_reported_without_exposure(self):
+        from seraph_platform.core import digest,encode
+        f=self.f;other=f.store.create_scope(f.admin,'Other fixture')
+        private=f.store.record_source(f.admin,other,system='test',external_id='private',content='Fictional private content',operation_id='private')
+        f.store.record_source(f.admin,f.scope,system='platform.cache-lineage/1',external_id=digest([self.source,1]),content=encode({'parent_source_id':private['source_id'],'parent_source_revision':1}),operation_id='invalid-parent')
+        result=self.preview();self.assertTrue(result['truncated']);self.assertIn('invalid_restore_metadata',result['truncation_reasons'])
+        self.assertNotIn(private['source_id'],str(result))
+
+    def test_restore_metadata_failure_rolls_back_new_content_and_revision(self):
+        from unittest.mock import patch
+        f=self.f;f.cache.run_one(f.agent,f.scope)
+        before=f.cache.get(f.agent,f.scope,self.key)
+        count=f.store.db.execute('SELECT count(*) FROM source_revisions').fetchone()[0]
+        original=f.store.record_source
+        def record(*args,**kwargs):
+            if kwargs.get('system')=='platform.cache-lineage/1':raise RuntimeError('Synthetic metadata failure')
+            return original(*args,**kwargs)
+        with patch.object(f.store,'record_source',side_effect=record):
+            with self.assertRaises(RuntimeError):f.cache.restore(f.agent,f.scope,self.key,target_revision=1,expected_revision=2,reason='Restore original',operation_id='failed-restore')
+        self.assertEqual(f.cache.get(f.agent,f.scope,self.key),before)
+        self.assertEqual(f.store.db.execute('SELECT count(*) FROM source_revisions').fetchone()[0],count)
+    def test_malformed_metadata_is_reported_and_never_echoed(self):
+        from seraph_platform.core import digest
+        f=self.f
+        f.store.record_source(f.admin,f.scope,system='platform.cache-lineage/1',external_id=digest([self.source,1]),content='{"parent_source_id":"fictional-secret-marker","parent_source_id":"duplicate","parent_source_revision":1}',operation_id='malformed')
+        result=self.preview();self.assertIn('invalid_restore_metadata',result['truncation_reasons'])
+        self.assertNotIn('fictional-secret-marker',str(result));self.assertNotIn('duplicate',str(result))

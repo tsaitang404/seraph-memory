@@ -57,7 +57,7 @@ class MemoryCache:
             derived=self.store.db.execute('SELECT archived_source_id,job_id,report_json FROM cache_compressions WHERE scope_id=? AND cache_id=? AND to_source_revision=? ORDER BY to_revision DESC LIMIT 1',(scope_id,cache_id,row['source_revision'])).fetchone()
             from .cache_lineage import lookup
             restored=lookup(self.store,scope_id,row['source_id'],row['source_revision'])
-            origin=('manual_summary' if json.loads(derived['report_json']).get('executor')=='manual' else 'model_candidate') if derived else 'restored_summary' if restored else 'agent_cache'
+            origin=('manual_summary' if json.loads(derived['report_json']).get('executor')=='manual' else 'model_candidate') if derived else 'restored_summary' if restored and restored.get('kind')!='original' else 'agent_cache'
             return {**row,'auto_compress':bool(row['auto_compress']),'content':source['content'],'characters':len(source['content']),'usage':len(source['content'])/row['capacity_chars'],
                     'needs_compression':len(source['content'])>=row['capacity_chars']*row['compress_at'],
                     'configuration_managed':self._profile_managed(scope_id,cache_id),'content_origin':origin,'derived_from':{k:derived[k] for k in ('archived_source_id','job_id')} if derived else restored}
@@ -131,7 +131,7 @@ class MemoryCache:
         payload=dict(cache_id=cache_id,target_revision=target_revision,expected_revision=expected_revision,reason=reason)
         def action():
             old=self.get(session,scope_id,cache_id,cache_revision=target_revision)
-            parent={'parent_source_id':old['source_id'],'parent_source_revision':old['source_revision']} if old['content_origin']!='agent_cache' else None
+            parent={'parent_source_id':old['source_id'],'parent_source_revision':old['source_revision'],'kind':'original' if old['content_origin']=='agent_cache' else 'summary'}
             return self._replace(session,scope_id,cache_id,old['content'],expected_revision,reason,operation_id,parent=parent)
         return self.store._command(session,scope_id,'write',operation_id,'cache.restore',payload,action)
 

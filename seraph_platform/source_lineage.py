@@ -20,21 +20,26 @@ CHILDREN='''SELECT DISTINCT child,version,kind FROM (
 
 class SourceLineage:
     def __init__(self,store):self.store=store
-    def descendants(self,session,scope_id,*,source_id,max_nodes=100,max_edges=300,max_depth=10):
+    def descendants(self,session,scope_id,*,source_id,max_nodes=100,max_edges=300,max_depth=10,max_restore_candidates=1000):
         source_id=text(source_id,'source_id')
-        for value,ceiling in ((max_nodes,500),(max_edges,2000),(max_depth,40)):
+        for value,ceiling in ((max_nodes,500),(max_edges,2000),(max_depth,40),(max_restore_candidates,10000)):
             if type(value) is not int or not 1<=value<=ceiling:fail('INPUT_INVALID','Use bounded node, edge and depth limits')
         with self.store.transaction():
             self.store._authorize(session,scope_id,'maintenance')
             if not self.store.db.execute('SELECT 1 FROM sources WHERE id=? AND scope_id=?',(source_id,scope_id)).fetchone():fail('NOT_FOUND','Source is unavailable in this space')
             roots=self.store.db.execute('SELECT revision FROM source_revisions WHERE scope_id=? AND source_id=? ORDER BY revision LIMIT ?',(scope_id,source_id,max_nodes+1)).fetchall()
+            from .cache_lineage_inventory import restore_edges
+            restored,restore_scan=restore_edges(self.store,scope_id,max_restore_candidates)
             nodes={};edges=[];reasons=set();queue=deque()
+            if restore_scan['scan_limited']:reasons.add('restore_scan_limit')
+            if restore_scan['invalid_metadata']:reasons.add('invalid_restore_metadata')
             for row in roots[:max_nodes]:
                 key=(source_id,row[0]);nodes[key]=0;queue.append(key)
             if len(roots)>max_nodes:reasons.add('root_revision_limit')
             while queue:
                 key=queue.popleft();depth=nodes[key]
                 rows=self.store.db.execute(CHILDREN,dict(scope=scope_id,source=key[0],revision=key[1],limit=max_edges-len(edges)+1)).fetchall()
+                rows=sorted([*rows,*restored.get(key,[])],key=lambda r:(r['child'],r['version'],r['kind']))
                 for row in rows:
                     child=(row['child'],row['version'])
                     if len(edges)>=max_edges:reasons.add('edge_limit');break
@@ -64,6 +69,6 @@ class SourceLineage:
                 'nodes':[{'source_id':key[0],'source_revision':key[1],'depth':depth} for key,depth in nodes.items()],
                 'edges':edges,'truncated':bool(reasons),'truncation_reasons':sorted(reasons),'cycle_detected':cycle,'cycle_detection_scope':'returned_edges_only',
                 'coverage':{'explicit_attestation_history':True,'l1_archives':True,'l1_compression':True,'legacy_ingress':True,
-                    'cache_restore_links':'not_traversed','free_text_copies':'unknown','external_copies':'not_inspected'},
-                'history_semantics':'any_recorded_parent_link_not_current_validity','snapshot_semantics':'single_core_observation',
+                    'cache_restore_links':'bounded_current_metadata_scan','historical_unrecorded_restores':'unknown','historical_restore_metadata':'not_inspected','free_text_copies':'unknown','external_copies':'not_inspected'},
+                'restore_inventory':restore_scan,'history_semantics':'any_recorded_parent_link_not_current_validity','snapshot_semantics':'single_core_observation',
                 'deletion_plan':False,'deletion_authorized':False,'writes_performed':False,'network_request_made':False}

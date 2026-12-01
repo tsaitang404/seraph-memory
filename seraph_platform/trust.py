@@ -120,7 +120,7 @@ class EvidenceTrust:
             from .cache_lineage import lookup
             restored=lookup(self.store,scope,sid,ver)
             if restored:
-                roots,_,invalid,families=visit((restored['parent_source_id'],restored['parent_source_revision']),depth+1);derived=True
+                roots,parent_derived,invalid,families=visit((restored['parent_source_id'],restored['parent_source_revision']),depth+1);derived=derived or parent_derived or restored.get('kind')!='original'
             if source['system']=='legacy.record/1':
                 batch=self.store.db.execute('SELECT instance_id FROM import_batches WHERE scope_id=?',(scope,)).fetchone()
                 if batch:roots={'legacy-instance:'+batch[0]}
