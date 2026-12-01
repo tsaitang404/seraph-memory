@@ -52,10 +52,26 @@ ToolService 可由宿主显式注入模型 transport；默认 transport 网络�
 
 融合使用固定 RRF k=60：每条候选分数为各路 1/(60+rank) 的和，以 assertion_id+revision 合并，再按分数、ID、修订稳定排序。score_type=reciprocal_rank / score_is_confidence=false，retrieval 明列各路 rank、原 score 和类型（lexical_occurrences / cosine）。confidence、审核和结构冲突警告原样保留，未知仍为 null；min_confidence 对两路应用同一过滤规则。排名融合不是知识唯一性合并，也不把相关度提升为真实性。
 
-每路 candidate_limit 默认 50，1–100 且不得小于 limit；limit 默认 20、最多 100。返回 total_kind=ranked_candidate_union 的 total 只数本次两路截断候选的去重并集，不是空间总知识量。lexical_total 为当前词法匹配数，semantic_total 为有效且当前代有索引的记录数，eligible/unindexed、candidates_truncated、results_truncated 单独报告，complete_recall 永远 false。混合结果没有下一页游标；新调用会重新执行查询向量。当前仍对有效向量做精确扫描，候选上限不等于扫描上限，未证明 10 万断言容量或延迟目标，也没有真实模型质量校准。
+每路 candidate_limit 默认 50，1–100，启用向量时不得小于 limit；limit 默认 20、最多 100。返回 total_kind=ranked_candidate_union 的 total 只数本次两路截断候选的去重并集，不是空间总知识量。lexical_total 为当前词法匹配数，semantic_total 为有效且当前代有索引的记录数，eligible/unindexed、candidates_truncated、results_truncated 单独报告，complete_recall 永远 false。混合结果没有下一页游标；新调用会重新执行查询向量。当前仍对有效向量做精确扫描，候选上限不等于扫描上限，未证明 10 万断言容量或延迟目标，也没有真实模型质量校准。
 
-L2/L3 的 memory_capabilities 索引补入混合及独立语义工具。Hermes 仅在对应描述存在时提示显式调用与成本/置信度边界，不从隐式记忆钩子开启语义调用。当前尚无页面混合检索选项，工具可由 Agent 或已授权客户端明确使用。
+L2/L3 的 memory_capabilities 索引补入混合及独立语义工具。Hermes 仅在对应描述存在时提示显式调用与成本/置信度边界，不从隐式记忆钩子开启语义调用。工具可由 Agent 或已授权客户端明确使用；后续页面入口见下节。
 
 本地 120 项相关回归通过，包含 15 项融合专项：原词法/向量持久化、去重与分数、合成同义查询、未索引词法候选、候选截断、置信度门槛、同 ID 两层准确版本、外层事务拒绝、第二连接在提供方期间写入、来源/模型/权限变化、凭据查询与提供方失败、实际 Bearer 认证 HTTP、动态 Schema 及旧目录指引兼容。真实本地 Hermes 8 项通过，无跳过；使用当前本地源码与既有依赖解释器，未修改宿主配置。日志 hybrid-retrieval-regression.txt / hybrid-retrieval-host-tests.txt。Embedding 全为合成提供方，不是实际语义质量验收。
 
 无新增数据库迁移，保持 Core 53；此源码尚未打包、安装或部署，81 封存产物不变。没有真实提供方、线上服务、Hermes 访问或云端权限变更。
+
+## L2 / L3 知识检索页面
+
+L2 工具区及 L3 图谱工具区均新增“知识检索”，各自预选对应层，也可在对话框切换。默认仅关键词，不读取模型或自动查询；勾选“允许向量检索（发送本次查询）”后，只有明确点击执行才发送有界查询。修改查询、层、置信度或候选范围只清除旧结果，不自动调用提供方。根响应新增 scope_id，页面连同读取层与模式严格匹配；旧服务缺该合同会拒绝展示，不假装成功兼容。
+
+支持条数、混合每路候选上限和置信度阈值；候选输入只在向量模式启用，该模式要求候选上限不少于条数，关键词模式不受未使用的候选数量约束。保留完整纯文本知识、准确版本/来源、L2 候选标记、L3 人工结构冲突提示，以及各路排名和融合分数。置信度独立显示，未知不补成零；明确阈值会排除未知和未核实评估。结果按钮打开准确修订，条件或页面改变后旧按钮不再请求详情。
+
+语义模式展示当前有效知识、当前代有索引/未索引数量、词法匹配和本次候选并集，明确截断、不能证明完整召回及无混合下一页。提供方关闭/未配置/失败时清除旧内容，不自动重试、切换模式或保留旧成功结果。可以由用户取消勾选后重新执行关键词查询。字段非法数值在原始参数上校验，再用于请求指纹，避免 JSON 将 NaN 变成 null 而误当作未设阈值。
+
+完整前端 319 项通过，新增 12 项组件测试覆盖默认零请求、明确语义开关、层/来源/分数校验、候选与覆盖信息、置信度区分、条件变化/关闭后的迟到结果拒绝、错误不回显及准确版本跳转。后端相关专题覆盖默认大条数词法模式、scope_id 回传，以及真实 Cookie/CSRF 门槛和显式合成 Embedding 调用。
+
+实际浏览器使用生产页面、真实 Core、虚构 dog/cat 资料和模拟浏览器身份：从 L2 打开后切换 L3，puppy 的关键词读取无结果且调用提供方 0 次；勾选后显式提交，通过合成向量返回 dog companion，报告 1 条未索引、词法候选为空及准确向量排名。两次查询数据库 total_changes 均为零，语义查询只调用本地 FixtureTransport 一次；未调用真实模型。读回证据 hybrid-search-ui-browser-result.json，界面片段 hybrid-search-ui-preview.jpg。模拟身份不替代独立登录/CSRF 专项，不证明真实模型语义质量。临时监听与合成数据库已按生命周期清理。
+
+本轮保持 Core 53，没有新迁移、安装或线上/Hermes 配置变化；新增前端资源和接口增量尚未打包，81 封存源码及包保留。
+
+本轮最终后端 Web/混合/向量 55 项通过（hybrid-search-ui-current-backend-tests.txt），包括新增 Cookie/CSRF 的显式模型调用边界与关键词大条数回归；319 项前端最终全通过。此前 54 项及最终两项认证选择组成的 28 项专题有重叠，不相加计数。

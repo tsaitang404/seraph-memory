@@ -111,7 +111,7 @@ class WebsiteTests(unittest.TestCase):
         self.scope=self.store.create_scope(self.owner,'Allowed');self.other=self.store.create_scope(self.owner,'Other')
         self.accounts=WebAccounts(self.root/'accounts.db');self.password=secrets.token_urlsafe(24)
         self.accounts.create('admin',self.password,principal_id=self.owner.principal_id,scope_ids=[self.scope])
-        self.server=website(ToolService(self.store,[]),self.accounts,origin='https://seraph.example')
+        self.service=ToolService(self.store,[]);self.server=website(self.service,self.accounts,origin='https://seraph.example')
         self.thread=threading.Thread(target=self.server.serve_forever,kwargs={'poll_interval':.01},daemon=True);self.thread.start()
     def tearDown(self):
         self.server.shutdown();self.thread.join();self.server.server_close();self.accounts.close();self.store.close();self.tmp.cleanup()
@@ -232,6 +232,27 @@ class WebsiteTests(unittest.TestCase):
         status,body,headers=self.request('/');self.assertEqual(status,200);self.assertIn(b'login-form',body)
         self.assertEqual(headers['Cache-Control'],'no-store');self.assertIn("frame-ancestors 'none'",headers['Content-Security-Policy'])
         for path in ('/api/session','/api/scopes','/api/tools','/api/overview','/api/entities?scope='+self.scope):self.assertEqual(self.request(path)[0],401)
+    def test_authenticated_hybrid_search_requires_csrf_and_explicit_semantic_request(self):
+        from seraph_platform.models import ModelConfiguration
+        from seraph_platform.vectors import VectorIndex
+        from test_vector_index import FixtureTransport
+        from test_model_transport import configuration
+        ModelConfiguration(self.store).configure(self.owner,self.scope,values=configuration(),expected_revision=0,reason='Synthetic embedding metadata',operation_id='web-hybrid-model')
+        model=FixtureTransport();self.service.vectors.transport=model;index=VectorIndex(self.store,transport=model)
+        for word in ('dog','cat'):
+            source=self.store.record_source(self.owner,self.scope,system='fixture',external_id=word,content=word+' companion',operation_id='web-hybrid-source-'+word)
+            fact=self.store.create_assertion(self.owner,self.scope,body={'text':word+' companion'},source_id=source['source_id'],source_revision=1,operation_id='web-hybrid-fact-'+word)['assertion_id']
+            self.store.accept(self.owner,self.scope,fact,assertion_revision=1,expected_assertion_revision=1,expected_acceptance_revision=0,reason='Synthetic accepted companion',operation_id='web-hybrid-accept-'+word)
+            if word=='dog':index.build(self.owner,self.scope,fact,expected_assertion_revision=1,expected_model_revision=1,operation_id='web-hybrid-vector')
+        token,csrf=self.login();before=self.store.db.total_changes;calls=model.calls
+        payload={'name':'memory_hybrid_search','arguments':{'scope_id':self.scope,'query':'puppy','layer':'L3','use_semantic':True}}
+        self.assertEqual(self.request('/api/call',payload)[0],401);self.assertEqual(self.request('/api/call',payload,token=token)[0],403);self.assertEqual(model.calls,calls)
+        status,body,_=self.request('/api/call',payload,token=token,csrf=csrf);self.assertEqual(status,200);result=json.loads(body)['result']
+        self.assertEqual(result['scope_id'],self.scope);self.assertTrue(result['model_called']);self.assertEqual(result['unindexed'],1);self.assertEqual(result['lexical_total'],0);self.assertEqual(model.calls,calls+1)
+        payload['arguments']['use_semantic']=False
+        status,body,_=self.request('/api/call',payload,token=token,csrf=csrf);self.assertEqual(status,200);self.assertFalse(json.loads(body)['result']['model_called']);self.assertEqual(model.calls,calls+1)
+        self.assertEqual(self.store.db.total_changes,before)
+
     def test_authenticated_link_correction_holds_exact_knowledge_and_preserves_evidence(self):
         from seraph_platform.extraction import Extraction
         from seraph_platform.models import ModelConfiguration
@@ -337,7 +358,7 @@ class WebsiteTests(unittest.TestCase):
         self.assertEqual(self.request('/api/call',payload)[0],401)
 
     def test_l1_processing_assets_and_authenticated_full_workbench(self):
-        for path in ('/link-correction-ui.mjs','/resident-policy-ui.mjs','/resident-ui.mjs','/pins-ui.mjs','/context-ui.mjs','/extraction-ui.mjs','/verification-ui.mjs','/predicate-settings.mjs','/recovery-ui.mjs','/knowledge-withdrawal.mjs','/knowledge-ui.mjs','/plugins-ui.mjs','/profiles-ui.mjs','/settings-ui.mjs','/processing-ui.mjs','/app.js'):
+        for path in ('/hybrid-search-ui.mjs','/link-correction-ui.mjs','/resident-policy-ui.mjs','/resident-ui.mjs','/pins-ui.mjs','/context-ui.mjs','/extraction-ui.mjs','/verification-ui.mjs','/predicate-settings.mjs','/recovery-ui.mjs','/knowledge-withdrawal.mjs','/knowledge-ui.mjs','/plugins-ui.mjs','/profiles-ui.mjs','/settings-ui.mjs','/processing-ui.mjs','/app.js'):
             status,body,_=self.request(path);self.assertEqual(status,200);self.assertNotIn(b'fictional-cache-content',body)
         from seraph_platform.cache import MemoryCache
         created=MemoryCache(self.store).create(self.owner,self.scope,name='memory/FICTIONAL.md',content='fictional-cache-content',auto_compress=False,operation_id='web-fixture')

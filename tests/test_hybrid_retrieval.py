@@ -18,6 +18,7 @@ class HybridTests(unittest.TestCase):
         result=VectorIndex(f.store).hybrid_search(f.agent,f.scope,query='dog')
         self.assertEqual(result['method'],'lexical');self.assertFalse(result['model_called']);self.assertEqual(result['items'][0]['assertion_id'],f.dog['assertion_id'])
         self.assertEqual(result['pagination_tool'],'memory_search');self.assertEqual(f.transport.calls,calls);self.assertEqual(f.store.db.total_changes,before)
+        self.assertEqual(VectorIndex(f.store).hybrid_search(f.agent,f.scope,query='dog',limit=100)['total'],1)
     def test_fusion_deduplicates_exact_versions_and_preserves_unknown_confidence(self):
         self.build();f=self.f;calls=f.transport.calls;before=f.store.db.total_changes;result=self.search()
         self.assertEqual(result['method'],'reciprocal_rank_fusion');self.assertEqual(f.transport.calls,calls+1)

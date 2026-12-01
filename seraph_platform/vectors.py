@@ -104,11 +104,11 @@ class VectorIndex:
         if not accepted: fail('REVISION_CONFLICT','Historical vector target is no longer the accepted L3 revision.')
 
     def hybrid_search(self,session,scope_id,*,query,layer='L2',limit=20,min_confidence=None,use_semantic=False,candidate_limit=50):
-        if type(use_semantic) is not bool or type(limit) is not int or not 1<=limit<=100 or type(candidate_limit) is not int or not limit<=candidate_limit<=100:
+        if type(use_semantic) is not bool or type(limit) is not int or not 1<=limit<=100 or type(candidate_limit) is not int or not 1<=candidate_limit<=100 or (use_semantic and candidate_limit<limit):
             fail('INPUT_INVALID','Use an explicit semantic switch and bounded candidate limit at least as large as result limit.')
         if not use_semantic:
             lexical=Retrieval(self.store).search(session,scope_id,query=query,layer=layer,limit=limit,min_confidence=min_confidence)
-            return {**lexical,'schema':'seraph.hybrid-search/1','model_called':False,'score_type':'lexical_occurrences','score_is_confidence':False,
+            return {**lexical,'schema':'seraph.hybrid-search/1','scope_id':scope_id,'model_called':False,'score_type':'lexical_occurrences','score_is_confidence':False,
                 'total_kind':'lexical_matches','complete_recall':False,'requires_refresh_before_reuse':True,'read_only':True,'pagination_tool':'memory_search'}
         return self._search(session,scope_id,query=query,layer=layer,limit=limit,min_confidence=min_confidence,fusion_candidates=candidate_limit)
 
@@ -154,7 +154,7 @@ class VectorIndex:
                         candidate=merged[key];candidate['score']+=1./(60+rank)
                         candidate['retrieval'][method]={'rank':rank,'score':record['score'],'score_type':'lexical_occurrences' if method=='lexical' else 'cosine'}
                 ranked=sorted(merged.values(),key=lambda r:(-r['score'],r['assertion_id'],r['revision']))
-                return {'schema':'seraph.hybrid-search/1','items':ranked[:limit],'total':len(ranked),'total_kind':'ranked_candidate_union',
+                return {'schema':'seraph.hybrid-search/1','scope_id':scope_id,'items':ranked[:limit],'total':len(ranked),'total_kind':'ranked_candidate_union',
                     'method':'reciprocal_rank_fusion','rrf_k':60,'score_type':'reciprocal_rank','score_is_confidence':False,
                     'model_called':True,'model_revision':config['revision'],'embedding_generation':config['embedding_generation'],'layer':layer,
                     'eligible':len(eligible),'unindexed':len(eligible)-len(found),'lexical_total':lexical['total'],'semantic_total':len(found),
