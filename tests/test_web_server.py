@@ -143,7 +143,7 @@ class WebsiteTests(unittest.TestCase):
         self.assertEqual(headers['Cache-Control'],'no-store');self.assertIn("frame-ancestors 'none'",headers['Content-Security-Policy'])
         for path in ('/api/session','/api/scopes','/api/tools','/api/overview','/api/entities?scope='+self.scope):self.assertEqual(self.request(path)[0],401)
     def test_l1_processing_assets_and_authenticated_full_workbench(self):
-        for path in ('/recovery-ui.mjs','/knowledge-withdrawal.mjs','/knowledge-ui.mjs','/plugins-ui.mjs','/profiles-ui.mjs','/settings-ui.mjs','/processing-ui.mjs','/app.js'):
+        for path in ('/predicate-settings.mjs','/recovery-ui.mjs','/knowledge-withdrawal.mjs','/knowledge-ui.mjs','/plugins-ui.mjs','/profiles-ui.mjs','/settings-ui.mjs','/processing-ui.mjs','/app.js'):
             status,body,_=self.request(path);self.assertEqual(status,200);self.assertNotIn(b'fictional-cache-content',body)
         from seraph_platform.cache import MemoryCache
         created=MemoryCache(self.store).create(self.owner,self.scope,name='memory/FICTIONAL.md',content='fictional-cache-content',auto_compress=False,operation_id='web-fixture')
@@ -248,6 +248,31 @@ class WebsiteTests(unittest.TestCase):
         self.assertEqual(self.request('/api/session',token=token)[0],200)
         status,body,_=self.request('/api/scopes',token=token);self.assertEqual(status,200)
         self.assertTrue(json.loads(body)['items'][0]['recovery_required'])
+
+
+    def test_predicate_settings_authenticated_cas_history_and_readonly_denial(self):
+        token,csrf=self.login()
+        def call(name,args=None,identity=token,nonce=csrf):
+            status,body,_=self.request('/api/call',{'name':name,'arguments':{'scope_id':self.scope,**(args or {})}},token=identity,csrf=nonce)
+            return status,json.loads(body)
+        status,initial=call('predicate_policy_get');self.assertEqual(status,200);self.assertEqual(initial['result']['revision'],0)
+        values={'predicates':{'runs_on':'single','depends_on':'multiple'}}
+        args=dict(values=values,expected_revision=0,reason='Explicit settings review',operation_id='predicate-settings')
+        status,saved=call('predicate_policy_configure',args);self.assertEqual(status,200);self.assertEqual(saved['result']['revision'],1)
+        before=self.store.db.total_changes
+        self.assertEqual(call('predicate_policy_configure',args),(200,saved));self.assertEqual(self.store.db.total_changes,before)
+        status,stale=call('predicate_policy_configure',{**args,'values':{'predicates':{}},'operation_id':'stale-settings'})
+        self.assertEqual(status,400);self.assertEqual(stale['error'],'REVISION_CONFLICT')
+        self.assertEqual(call('predicate_policy_get')[1]['result']['values'],values)
+        history=call('predicate_policy_history',{'limit':25})[1]['result'];self.assertEqual(len(history['items']),1);self.assertEqual(history['items'][0]['values'],values)
+        reader=self.store.provision_principal(self.owner,'Settings reader');self.store.set_grants(self.owner,reader,self.scope,['read'])
+        self.accounts.create('settings-reader',self.password,principal_id=reader,scope_ids=[self.scope])
+        reader_token=self.accounts.login('settings-reader',self.password);reader_csrf=self.accounts.session(reader_token)['csrf']
+        self.assertEqual(call('predicate_policy_get',identity=reader_token,nonce=reader_csrf)[0],200)
+        before=self.store.db.total_changes
+        status,denied=call('predicate_policy_configure',{**args,'expected_revision':1,'operation_id':'denied-settings'},reader_token,reader_csrf)
+        self.assertEqual(status,403);self.assertEqual(denied['error'],'FORBIDDEN');self.assertEqual(self.store.db.total_changes,before)
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM assertions').fetchone()[0],0)
 
 
 if __name__=='__main__':unittest.main()

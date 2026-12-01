@@ -1,3 +1,4 @@
+import {renderPredicateSettings} from './predicate-settings.mjs';
 import {createUpstreamAuthorizationUI} from './upstream-authorization.mjs';
 import {createOAuthManagementUI} from './oauth-management.mjs';
 /* Existing scoped settings only. Never accepts credential values or invokes providers. */
@@ -23,12 +24,17 @@ export function createSettingsUI({view,call,element:e,button,message,request}){
  function select(parent,label,value,values){const l=e('label',label),n=e('select');for(const [key,text] of values){const o=e('option',text);o.value=key;n.append(o);}n.value=value;n.setAttribute('aria-label',label);l.append(n);parent.append(l);return n;}
  function toggle(parent,label,value){const l=e('label',label),n=e('input');n.type='checkbox';n.checked=value;n.setAttribute('aria-label',label);l.prepend(n);parent.append(l);return n;}
  function guarded(text,g,fn){return button(text,async()=>{if(g===generation)await fn();});}
- function review({title,description,tool,values,revision,reason,g,done,extra={}}){
+ function review({title,description,tool,values,revision,reason,g,done,extra={},previousValues,renderValues}){
   if(!reason.trim())throw Error('请填写修改原因。');
   for(const [key,v] of Object.entries(values)){if(typeof v==='number'&&!Number.isFinite(v))throw Error('请核对数值参数：'+key);}
-  const d=e('dialog',undefined,'knowledge-dialog');dialogs.add(d);d.append(e('h2',title),e('p',description),e('p',`基于第 ${revision} 版；保存时会再次核对版本。`),e('pre',JSON.stringify({...extra,values},null,2)),e('p','原因：'+reason));
-  const args={...extra,values,expected_revision:revision,reason,operation_id:crypto.randomUUID()};let completed=false;
-  d.append(guarded('确认保存',g,async()=>{if(completed)return;await call(tool,args);completed=true;if(g!==generation)return;d.close();d.remove();dialogs.delete(d);message('已保存。后台任务按新策略继续处理。');await done();}),button('取消',()=>{d.close();d.remove();dialogs.delete(d);}));view.append(d);d.showModal();
+  const d=e('dialog',undefined,'knowledge-dialog');dialogs.add(d);d.append(e('h2',title),e('p',description),e('p',`基于第 ${revision} 版；保存时会再次核对版本。`));if(renderValues&&previousValues){d.append(e('h3','原有规则'));renderValues(d,previousValues);d.append(e('h3','拟保存规则'));renderValues(d,values);}else d.append(e('pre',JSON.stringify({...extra,values},null,2)));d.append(e('p','原因：'+reason));
+  const args={...extra,values,expected_revision:revision,reason,operation_id:crypto.randomUUID()};let completed=false,stale=false;
+  const confirm=guarded('确认保存',g,async()=>{if(completed||stale)return;try{await call(tool,args);}catch(error){
+   if(error.message!=='REVISION_CONFLICT')throw error;
+   stale=true;confirm.remove();if(g!==generation)return;
+   d.append(e('p','配置已被其他操作修改，本次没有覆盖。可取消并保留当前表单，或明确放弃未保存内容后重新读取设置。'),guarded('放弃未保存表单并重新读取设置',g,async()=>{d.close();d.remove();dialogs.delete(d);await done();}));message('配置版本已变化，请重新读取并核对；未保存表单仍保留。',true);return;
+  }completed=true;if(g!==generation)return;d.close();d.remove();dialogs.delete(d);message('已保存。后台任务按新策略继续处理。');await done();});
+  d.append(confirm,button('取消',()=>{d.close();d.remove();dialogs.delete(d);}));view.append(d);d.showModal();
  }
  async function render(){const g=++generation;if(oauth){await oauth.render().catch(()=>{if(g===generation){oauth.deactivate();view.append(panel('客户端授权','授权列表暂不可用，请刷新后核实；其他设置仍可使用。'));}});if(g!==generation)return;}if(upstream){await upstream.render();if(g!==generation)return;}const [models,automation,promotion,git]=await Promise.all([call('model_configuration_get'),call('automation_policy_get'),call('promotion_policy_get'),call('git_repository_get').catch(()=>null)]);if(g!==generation)return;
   view.append(panel('设置','使用现有空间和权限。查看不会改变配置；保存需要管理员权限、修改原因和版本核对。'));
@@ -45,6 +51,7 @@ export function createSettingsUI({view,call,element:e,button,message,request}){
   const auto=toggle(verifyPanel,'自动请求 Agent 查实',automation.values.auto_verify),below=field(verifyPanel,'查实阈值（0–1）',automation.values.verify_below,'number',{min:0,max:1,step:.01}),verifyReason=field(verifyPanel,'查实策略修改原因','');verifyPanel.append(guarded('检查查实策略变更',g,async()=>review({title:'保存查实策略',description:'调整已有查实队列的触发规则。知识修订和人工隔离仍保留。',tool:'automation_policy_configure',values:{auto_verify:auto.checked,verify_below:Number(below.value)},revision:automation.revision,reason:verifyReason.value,g,done:refresh})));
   const promotionPanel=panel('L2 → L3 自动晋升',`策略版本 ${promotion.revision}。除阈值外，仍要求来源、实体身份、证据和有效期满足校验；迁移隔离及人工否决不会被绕过。`);view.append(promotionPanel);
   const enabled=toggle(promotionPanel,'启用自动晋升',promotion.values.enabled),confidence=field(promotionPanel,'最低晋升置信度（0–1）',promotion.values.min_confidence,'number',{min:0,max:1,step:.01}),sources=field(promotionPanel,'最低独立来源数',promotion.values.min_independent_sources,'number',{min:1,max:10,step:1}),structured=toggle(promotionPanel,'要求结构化实体关系',promotion.values.require_structured),promotionReason=field(promotionPanel,'晋升策略修改原因','');promotionPanel.append(guarded('检查晋升策略变更',g,async()=>review({title:'保存晋升策略',description:'保存后后台会重新评估空间内知识。降低阈值可能使更多合格候选晋升，请核对以下完整配置。',tool:'promotion_policy_configure',values:{enabled:enabled.checked,min_confidence:Number(confidence.value),min_independent_sources:Number(sources.value),require_structured:structured.checked},revision:promotion.revision,reason:promotionReason.value,g,done:refresh})));
+  await renderPredicateSettings({view,call,element:e,button:(label,fn)=>guarded(label,g,fn),active:()=>g===generation,refresh,review:options=>review({...options,g}),modal:title=>{const target=gitModal(title);return {...target,active:()=>g===generation&&dialogs.has(target.d)};}});if(g!==generation)return;
   if(git)await gitPanel(git,g,refresh);else view.append(panel('Git Skill 仓库','Git 设置暂不可用；其他设置仍可使用，请核实插件状态。'));
   async function refresh(){if(g!==generation)return;deactivate();view.replaceChildren();await render();}
  }
