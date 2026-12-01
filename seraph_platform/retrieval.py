@@ -123,11 +123,31 @@ class Retrieval:
         finally:
             cursor.close()
 
+    def _entity_names(self,scope_id,candidates_json=None):
+        if candidates_json is None:
+            sql='SELECT e.id,r.name FROM entities e JOIN entity_revisions r ON r.entity_id=e.id AND r.revision=e.current_revision WHERE e.scope_id=?'
+            params=(scope_id,)
+        else:
+            # References come from exact canonical revisions, not derived index
+            # fields. Keep requested IDs outermost to avoid a scope-wide scan.
+            sql='''WITH selected AS (
+                SELECT r.body_json FROM json_each(?) q CROSS JOIN assertion_revisions r
+                WHERE r.assertion_id=json_extract(q.value,'$[0]')
+                    AND r.revision=json_extract(q.value,'$[1]') AND r.scope_id=?
+                ), refs AS (
+                SELECT json_extract(body_json,'$.subject_id') AS id FROM selected
+                UNION SELECT json_extract(body_json,'$.object_entity_id') FROM selected
+                )
+                SELECT e.id,r.name FROM refs q CROSS JOIN entities e
+                JOIN entity_revisions r ON r.entity_id=e.id AND r.revision=e.current_revision
+                WHERE e.id=q.id AND e.scope_id=?'''
+            params=(candidates_json,scope_id,scope_id)
+        return {r['id']:r['name'] for r in self.store.db.execute(sql,params)}
+
     def _eligible(self, session, scope_id, layer, min_confidence, terms=None, *, _promotion_conflicts=False, _subject_id=None, _assertion_id=None):
         self.store._authorize(session,scope_id,'read')
         from .trust import EvidenceTrust
         trust=EvidenceTrust(self.store)
-        names = {r['id']: r['name'] for r in self.store.db.execute('SELECT e.id,r.name FROM entities e JOIN entity_revisions r ON r.entity_id=e.id AND r.revision=e.current_revision WHERE e.scope_id=?', (scope_id,))}
         managed_sql = ('''EXISTS(SELECT 1 FROM promotion_records p WHERE p.scope_id=a.scope_id
                            AND p.assertion_id=a.id AND p.acceptance_revision=c.revision)'''
                        if layer=='L3' else '0')
@@ -146,15 +166,18 @@ class Retrieval:
             # NFKC/casefold may expand a valid 500-character input. Such queries
             # remain valid canonical searches, without a candidate fast path.
             candidates=self.candidate_index.candidates(scope_id,query) if len(query)<=500 else None
+        candidates_json=None
         if candidates is not None:
             # One bound JSON argument preserves all candidates, avoiding
             # SQLite's variable limit without silently applying a top-k.
             sql+=' AND (a.id,r.revision) IN (SELECT json_extract(value,\'$[0]\'),json_extract(value,\'$[1]\') FROM json_each(?))'
-            params+=(json.dumps(sorted(candidates),ensure_ascii=False,separators=(',',':'),allow_nan=False),)
+            candidates_json=json.dumps(sorted(candidates),ensure_ascii=False,separators=(',',':'),allow_nan=False)
+            params+=(candidates_json,)
         if _assertion_id is not None:
             sql+=' AND a.id=?';params+=( _assertion_id,)
         if _promotion_conflicts:
             sql+=" AND json_extract(r.body_json,'$.subject_id')=? LIMIT 501";params+=(_subject_id,)
+        names=self._entity_names(scope_id,candidates_json)
         now = datetime.fromtimestamp(self.store.clock(), timezone.utc)
         found = [];examined=0
         # Reuse only within this transaction snapshot, never across searches.

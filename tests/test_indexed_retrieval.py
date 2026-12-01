@@ -173,3 +173,46 @@ class IndexedRetrievalTests(unittest.TestCase):
         class Wrong:
             store=object()
         with self.assertRaises(ValueError):Retrieval(self.store,candidate_index=Wrong())
+
+    def test_candidate_names_include_both_canonical_references_without_unrelated_entities(self):
+        import json
+        def entity(key,name):
+            return self.store.create_entity(self.admin,self.scope,namespace='name-test',external_key=key,
+                type_key='host',name=name,operation_id='entity-'+key)['entity_id']
+        subject=entity('subject','路由host');target=entity('target','目标node')
+        fact,_=self.add('unique-name-proof',subject_id=subject,predicate='connects',object_entity_id=target)
+        selected=json.dumps([[fact['assertion_id'],1]])
+        def measured():
+            steps=[0]
+            def tick():steps[0]+=1;return 0
+            self.store.db.set_progress_handler(tick,1)
+            try:names=self.fast._entity_names(self.scope,selected)
+            finally:self.store.db.set_progress_handler(None,0)
+            return names,steps[0]
+        names,before=measured();self.assertEqual(names,{subject:'路由host',target:'目标node'})
+        for number in range(300):entity('unrelated-'+str(number),'unrelated '+str(number))
+        names,after=measured();self.assertEqual(set(names),{subject,target})
+        self.assertLessEqual(after,before+50)
+        self.assertEqual(len(self.fast._entity_names(self.scope)),302)
+        self.index.rebuild();self.assertEqual(self.compare('路由host 目标node')['total'],1)
+        other=self.store.create_scope(self.admin,'Other namespace')
+        self.assertEqual(self.fast._entity_names(other,selected),{})
+
+    def test_candidate_names_use_exact_assertion_revision_and_current_entity_head(self):
+        import json
+        original=self.store.create_entity(self.admin,self.scope,namespace='name-test',external_key='old',type_key='host',name='old subject',operation_id='old-entity')['entity_id']
+        current=self.store.create_entity(self.admin,self.scope,namespace='name-test',external_key='new',type_key='host',name='new subject',operation_id='new-entity')['entity_id']
+        fact,source=self.add('old-proof',subject_id=original,predicate='online',object_value={'type':'boolean','value':True})
+        self.store.accept(self.admin,self.scope,fact['assertion_id'],assertion_revision=1,expected_assertion_revision=1,
+            expected_acceptance_revision=0,reason='Synthetic old knowledge',operation_id='accept-name-old')
+        self.store.revise_assertion(self.admin,self.scope,fact['assertion_id'],body={'text':'new-proof','subject_id':current,'predicate':'online','object_value':{'type':'boolean','value':True}},
+            source_id=source['source_id'],source_revision=1,expected_revision=1,reason='Synthetic new subject',operation_id='revise-name')
+        self.store.revise_entity(self.admin,self.scope,original,name='renamed subject',description='',expected_revision=1,
+            reason='Synthetic current name',operation_id='rename-name')
+        self.index.rebuild()
+        self.assertEqual(self.fast._entity_names(self.scope,json.dumps([[fact['assertion_id'],1]])),{original:'renamed subject'})
+        self.assertEqual(self.fast._entity_names(self.scope,json.dumps([[fact['assertion_id'],2]])),{current:'new subject'})
+        self.assertEqual(self.compare('renamed',layer='L3')['items'][0]['revision'],1)
+        self.assertEqual(self.compare('new-proof',layer='L2')['items'][0]['revision'],2)
+        self.assertEqual(self.compare('renamed',layer='L2')['total'],0)
+        self.assertEqual(self.fast._entity_names(self.scope,'[]'),{})
