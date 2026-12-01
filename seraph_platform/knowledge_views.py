@@ -130,8 +130,10 @@ class KnowledgeViews:
                 evidence.append(dict(ref,system=head['system'],current_revision=head['current_revision'],preview=mask_credential_lines(source['content'])[:1200]))
             protected=credential_like(encode(record['body']))
             if protected:record=dict(record,body={'kind':record['body']['kind'],'text':'[凭据规则命中，内容已隐藏]'})
+            acceptance_history=[dict(r) for r in self.store.db.execute('SELECT revision,accepted_revision,status,reason,recorded_at FROM acceptance_history WHERE scope_id=? AND assertion_id=? ORDER BY revision DESC LIMIT 30',(scope_id,assertion_id))]
+            for item in acceptance_history:item['reason']=mask_credential_lines(item['reason'])
             for item in history:item['reason']=mask_credential_lines(item['reason'])
-            return {'record':record,'protected_content':protected,'review':self.review.get(session,scope_id,assertion_id),'acceptance':dict(accepted) if accepted else None,'evidence':evidence,'history':history,'held':self._held(scope_id,record)}
+            return {'record':record,'protected_content':protected,'review':self.review.get(session,scope_id,assertion_id),'acceptance':dict(accepted) if accepted else None,'evidence':evidence,'history':history,'acceptance_history':acceptance_history,'held':self._held(scope_id,record)}
 
     def edit(self,session,scope_id,*,assertion_id,body,evidence_text,expected_assertion_revision,expected_acceptance_revision,layer,reason,operation_id):
         if layer not in ('L2','L3'):fail('INPUT_INVALID','Choose L2 or L3 explicitly.')
@@ -169,8 +171,9 @@ class KnowledgeViews:
             rows=self.store.db.execute('SELECT e.id,e.type_key,r.name,r.description,e.current_revision FROM entities e JOIN entity_revisions r ON r.entity_id=e.id AND r.revision=e.current_revision WHERE e.scope_id=? ORDER BY e.id LIMIT 10001',(scope_id,)).fetchall()
             nodes=[dict(id=r['id'],name=mask_credential_lines(r['name']) or '[受保护名称]',type=r['type_key'],description=mask_credential_lines(r['description'])[:500],revision=r['current_revision'],tags=sorted(set(['类型:'+r['type_key']]+self.tags_get(session,scope_id,entity_id=r['id'])['tags']))) for r in rows[:10000]];ids={n['id'] for n in nodes}
             eligible={r['assertion_id']:r for r in Retrieval(self.store)._eligible(session,scope_id,'L3',None)}
-            assertions=self.store.db.execute('SELECT a.id,a.current_revision,r.body_json FROM assertions a JOIN assertion_revisions r ON r.assertion_id=a.id AND r.revision=a.current_revision WHERE a.scope_id=? ORDER BY a.id LIMIT 20001',(scope_id,)).fetchall();edges=[]
+            assertions=self.store.db.execute('SELECT a.id,a.current_revision,r.body_json,c.status acceptance_status FROM assertions a JOIN assertion_revisions r ON r.assertion_id=a.id AND r.revision=a.current_revision LEFT JOIN acceptances c ON c.assertion_id=a.id AND c.scope_id=a.scope_id WHERE a.scope_id=? ORDER BY a.id LIMIT 20001',(scope_id,)).fetchall();edges=[]
             for row in assertions[:20000]:
+                if row['acceptance_status']=='retracted':continue
                 revisions=[]
                 if row['id'] in eligible:revisions.append((eligible[row['id']]['revision'],True))
                 if include_candidates and (not revisions or revisions[0][0]!=row['current_revision']):revisions.append((row['current_revision'],False))

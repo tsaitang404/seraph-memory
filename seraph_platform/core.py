@@ -626,6 +626,9 @@ class PlatformStore:
             rev = expected_acceptance_revision + 1
             self.db.execute('INSERT INTO acceptance_history VALUES (?,?,?,?,?,?,?,?,?)', (assertion_id, scope_id, rev, assertion_revision, status, payload['reason'], session.principal_id, operation_id, self.clock()))
             self.db.execute('INSERT INTO acceptances VALUES (?,?,?,?,?) ON CONFLICT(assertion_id) DO UPDATE SET accepted_revision=excluded.accepted_revision,revision=excluded.revision,status=excluded.status', (assertion_id, scope_id, assertion_revision, rev, status))
+            if status=='retracted':
+                from .knowledge_lifecycle import supersede_jobs
+                supersede_jobs(self,scope_id,assertion_id)
             # L3 acceptance is an independent aggregate. A newer L2 candidate
             # must not supersede a still-current L3 synchronization job.
             self._event(scope_id, 'acceptance', assertion_id, rev, 'acceptance.changed', operation_id)

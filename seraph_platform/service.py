@@ -92,6 +92,8 @@ class ToolService:
         self.plugins=PluginRegistry(store);self.config_documents=ConfigDocuments(store)
         from .knowledge_views import KnowledgeViews
         self.knowledge_views=KnowledgeViews(store)
+        from .knowledge_lifecycle import KnowledgeLifecycle
+        self.knowledge_lifecycle=KnowledgeLifecycle(store)
         from .processing import CacheProcessing
         self.processing=CacheProcessing(store)
         from .profiles import Profiles
@@ -194,6 +196,8 @@ class ToolService:
             'cache_processing_get':(self.processing.bindings_get,'Read exact per-file compression and extraction Skill releases. Missing bindings are effective defaults, not persisted changes.'),
             'cache_processing_set':(self.processing.bindings_set,'CAS-bind both compress and extract purposes to exact published Skill revisions. Drafts cannot run. Existing queued jobs retain their pinned releases.'),
             'skill_history':(self.processing.skill_history,'Page immutable processing Skill draft and publication history; built-in templates remain revision zero.'),
+            'knowledge_withdraw_preview':(self.knowledge_lifecycle.preview,'Privileged read-only withdrawal impact for one existing assertion ID and all its versions. Requires accept permission. Reports current Core references only; preserves sources/history and does not imply forgetting, Agent cache removal or external deletion.'),
+            'knowledge_withdraw_apply':(self.knowledge_lifecycle.apply,'Apply the exact reviewed per-assertion withdrawal once with both revision CAS tokens and a non-secret reason. Stops reliable L2/L3 recall, fences direct embedding/verification jobs and preserves history, sources and entities. Already issued model requests are not declared cancelled; does not erase files, notes or backups. Returns receipt separately from current state.'),
             'knowledge_list':(self.knowledge_views.list,'Inspect paginated current L2 assertions, revision-scoped review/confidence, evidence and L3 acceptance. Includes held and disputed records for authorized audit; listing is not recall approval. Unknown confidence stays null.'),
             'knowledge_detail':(self.knowledge_views.detail,'Inspect exact knowledge revision, original evidence previews, immutable history, review and separate L3 acceptance. No writes or provider calls.'),
             'knowledge_edit':(self.knowledge_views.edit,'Atomic human correction with explicit new evidence text, stable operation ID and revision checks. L2 creates only a new candidate revision; L3 requires existing current accepted knowledge and accept permission, then updates that same identity. Held migration evidence is blocked. No name-based entity creation or silent promotion.'),

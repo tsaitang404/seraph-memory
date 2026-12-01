@@ -35,6 +35,8 @@ class PipelineWorker:
              OR EXISTS(SELECT 1 FROM trilium_sync_maps m WHERE m.scope_id=r.scope_id AND m.instance_id=r.instance_id AND m.note_id=r.note_id)) LIMIT 1""",(scope,source_id)).fetchone())
 
     def _embed(self, scope, assertion, model_revision, target=None):
+        from .knowledge_lifecycle import withdrawn
+        if withdrawn(self.store,scope,assertion):return None
         row=self.store.db.execute('SELECT current_revision FROM assertions WHERE id=? AND scope_id=?',(assertion,scope)).fetchone()
         if not row: return None
         if target==row[0]: target=None

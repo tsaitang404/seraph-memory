@@ -35,6 +35,8 @@ class VectorIndex:
         # Recall filtering after indexing is too late: check before every egress
         # and recheck before committing the result. Shared valid evidence remains
         # usable when one of several independent sources was withdrawn.
+        from .knowledge_lifecycle import withdrawn
+        if withdrawn(self.store,scope,record['assertion_id']):fail('KNOWLEDGE_RETRACTED','Withdrawn knowledge cannot be sent for embedding')
         if credential_like(encode(record['body'])):
             fail('CREDENTIAL_CONTENT','Credential-marked knowledge cannot be sent for embedding.')
         from .trust import EvidenceTrust

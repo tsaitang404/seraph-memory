@@ -41,6 +41,12 @@ class JobQueue:
                 current = False
         return current
 
+    def _input_current(self,scope,kind,payload,versions):
+        current=self._versions(scope,versions)
+        from .knowledge_lifecycle import JOB_KINDS,withdrawn
+        if kind in JOB_KINDS and isinstance(payload,dict) and isinstance(payload.get('assertion_id'),str) and withdrawn(self.store,scope,payload['assertion_id']):return False
+        return current
+
     def _enqueue(self, scope_id, *, kind, dedupe_key, payload, input_versions, max_attempts=3, run_after=None):
         # Called only in an authorized transaction.
         kind, dedupe_key = text(kind, 'kind'), text(dedupe_key, 'dedupe_key', 500)
@@ -59,7 +65,7 @@ class JobQueue:
             if old['input_digest'] != fingerprint:
                 fail('JOB_KEY_REUSED', 'Task dedupe key has different input; do not create a replacement blindly.')
             return self._decode(old)
-        current = self._versions(scope_id, input_versions)
+        current = self._input_current(scope_id,kind,payload,input_versions)
         key = identifier()
         self.store.db.execute('''INSERT INTO jobs
             (id,scope_id,kind,dedupe_key,input_digest,payload_json,input_versions_json,state,max_attempts,run_after,created_at,updated_at)
@@ -115,7 +121,7 @@ class JobQueue:
                 params += kinds
             query += ' ORDER BY run_after,created_at,id'
             for row in self.store.db.execute(query, params).fetchall():
-                if not self._versions(scope_id, json.loads(row['input_versions_json'])):
+                if not self._input_current(scope_id,row['kind'],json.loads(row['payload_json']),json.loads(row['input_versions_json'])):
                     self.store.db.execute("UPDATE jobs SET state='superseded',lease_until=NULL,updated_at=? WHERE id=?", (now, row['id']))
                     continue
                 self.store.db.execute("UPDATE jobs SET state='running',attempts=attempts+1,fencing_token=fencing_token+1,lease_owner=?,lease_until=?,retry_digest=NULL,updated_at=? WHERE id=?", (session.principal_id, now+lease_seconds, now, row['id']))
@@ -162,7 +168,7 @@ class JobQueue:
                 return self._decode(row)
             self._running(row)
             now = self.store.clock()
-            if not self._versions(scope_id, json.loads(row['input_versions_json'])):
+            if not self._input_current(scope_id,row['kind'],json.loads(row['payload_json']),json.loads(row['input_versions_json'])):
                 self.store.db.execute("UPDATE jobs SET state='superseded',lease_until=NULL,updated_at=? WHERE id=?", (now, job_id))
                 return self._read(scope_id, job_id)
             outcome = effect() if effect is not None else result
