@@ -133,13 +133,16 @@ class VerificationConsumer:
             heartbeat()
             try:proposal=self.evaluator(copy.deepcopy(context),copy.deepcopy(evidence),heartbeat)
             except Exception:return retry('EVALUATOR_FAILED')
-            if (not isinstance(proposal,dict) or set(proposal)!={'outcome','confidence','evidence','reason'}
+            if (not isinstance(proposal,dict) or set(proposal) not in ({'outcome','confidence','evidence','reason'},{'outcome','confidence','evidence','reason','model_provenance'})
                     or proposal['outcome'] not in ('verified','rejected','uncertain')
                     or type(proposal['confidence']) not in (int,float) or not math.isfinite(proposal['confidence'])
                     or not 0<=proposal['confidence']<=1 or not isinstance(proposal['reason'],str)
                     or not proposal['reason'].strip() or len(proposal['reason'])>2000
                     or not isinstance(proposal['evidence'],list) or not proposal['evidence'] or len(proposal['evidence'])>98):
                 return retry('EVALUATOR_OUTPUT_INVALID')
+            if 'model_provenance' in proposal:
+                from .verification_provenance import valid_model_provenance
+                if not valid_model_provenance(proposal['model_provenance']):return retry('EVALUATOR_OUTPUT_INVALID')
             if credential_like(proposal['reason']):return retry('EVALUATOR_OUTPUT_INVALID')
             allowed={(r['source_id'],r['source_revision']) for r in refs};seen=set()
             for ref in proposal['evidence']:

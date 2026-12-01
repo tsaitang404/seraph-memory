@@ -114,6 +114,16 @@ VerificationModelEvaluator 作为可选 evaluator 复用平台 ModelTransport �
 
 固定配方 archived-quotes/v1 使用独立系统说明，将主张和附属归档来源作为不可信数据。调用前应用既有凭据行遮蔽和输入字节预算；遮蔽是保守启发式，不宣称完整敏感数据分类。输出严格 JSON schema seraph.verification-proposal/1，不接受附加字段。每条提案需 1–4 个已给来源的精确原文引用，每引文至多 256 字符，同一来源不重复计数；虚构引用、错版本、越界评分、秘密理由或审核指令均拒绝。
 
-验证后的引用原文及来源 ID/版本追加到提案理由保存，报告仍 apply_assessment=false。引文存在只证明归档文本支持引用，不证明主张正确；当前适配不取得现实世界新证据，也不代表完整的跨知识语义裁决。model_revision/配方/说明摘要仅在 last_run 返回给宿主，尚未纳入平台报告的独立不可变元数据或 Skill 发布版本，不能宣称已完成版本化质量审计。
+验证后的引用原文及来源 ID/版本追加到提案理由保存，报告仍 apply_assessment=false。引文存在只证明归档文本支持引用，不证明主张正确；当前适配不取得现实世界新证据，也不代表完整的跨知识语义裁决。初版阶段 model_revision/配方/说明摘要仅在 last_run 返回；后续报告内持久化见下节。Skill 发布版本及质量审计仍未完成。
 
 47 项模型/执行器/查实/交付相关测试通过，含实际 ModelTransport 通过本地假提供方 HTTP 完成提案链路、无 L3 接受、网络默认关闭、虚构引用拒绝、配置中途变更拒绝及凭据行不出现在模型输入。没有真实模型调用、线上 Hermes 或系统配置变更；新模块未纳入封存 73 包。
+
+## 报告内模型版本元数据
+
+verification_report 新增可选 model_provenance，严格限定 schema=seraph.verification-model/1、正整数 model_revision、固定配方 archived-quotes/v1 及 64 位小写十六进制 instructions_sha256。普通无模型报告仍省略此字段，原完成回执输入保持兼容。消费者和私有日志同样验证并原样保留字段，恢复不丢元数据；MCP 描述明确为可选对象。
+
+首个报告提交在原完成事务内重查当前模型配置修订，不匹配则原子拒绝，不留提案或裁决任务。成功后元数据随 submission 和后续裁决提案保存，model_provenance_origin=reporter_declared/v1 明确它由报告者声明，不证明实际模型调用、提示词执行、可信度或证据独立性。配置之后变化不撤销已保存报告的精确回执，也不自动否定归档证据或人工后续裁决。
+
+本地验证覆盖报告元数据实际回读、生成完成至提交前的配置竞态原子拒绝、完成后配置变化仍可原样重放、私有日志重开恢复，以及畸形元数据后端拒绝且不写库。新源码尚未纳入 73 包，未部署或调用真实模型。
+
+本增量 70 项模型、消费者、查实、会话交付及真实本地服务/MCP 测试通过，资源警告按错误处理；日志 artifacts/packaging/verification-provenance-tests.txt。

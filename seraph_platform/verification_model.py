@@ -72,4 +72,5 @@ class VerificationModelEvaluator:
         if len(reason)>2000 or credential_like(reason):raise ClientError('MODEL_SCHEMA_INVALID')
         self.last_run={'model_revision':self.model_revision,'recipe':RECIPE,'instructions_sha256':hashlib.sha256(INSTRUCTIONS.encode()).hexdigest(),
                        'source_count':len(sources),'citation_count':len(refs),'assessment_applied':False}
-        return {'outcome':proposal['outcome'],'confidence':proposal['confidence'],'evidence':refs,'reason':reason}
+        provenance={'schema':'seraph.verification-model/1','model_revision':self.model_revision,'recipe':RECIPE,'instructions_sha256':self.last_run['instructions_sha256']}
+        return {'outcome':proposal['outcome'],'confidence':proposal['confidence'],'evidence':refs,'reason':reason,'model_provenance':provenance}

@@ -445,7 +445,9 @@ class ToolService:
             properties, required = {}, []
             for key, param in inspect.signature(method).parameters.items():
                 if key == 'session': continue
-                if key == 'entities' and name == 'legacy_fact_read':
+                if key=='model_provenance' and name=='verification_report':
+                    properties[key]={'type':['object','null'],'additionalProperties':False,'properties':{'schema':{'type':'string','enum':['seraph.verification-model/1']},'model_revision':{'type':'integer','minimum':1},'recipe':{'type':'string','enum':['archived-quotes/v1']},'instructions_sha256':{'type':'string','pattern':'^[0-9a-f]{64}$'}},'required':['schema','model_revision','recipe','instructions_sha256'],'description':'Optional reporter-declared model provenance, not execution attestation or approval. Current configuration revision is checked atomically on first report commit.'}
+                elif key == 'entities' and name == 'legacy_fact_read':
                     properties[key] = {'type':['array','null'],'items':{'type':'string','minLength':1,'maxLength':500},'minItems':1,'maxItems':20}
                 elif key=='review' and name in ('source_forgetting_plan_check','forgetting_request_record','forgetting_local_stop_apply','forgetting_stop_replay_apply'):
                     properties[key]={'type':'object','description':'Original complete signed review from forgetting_stop_replay_preview, unchanged. Frozen metadata replay only.' if name=='forgetting_stop_replay_apply' else 'Original complete signed metadata review from source_forgetting_plan_preview, unchanged. Not deletion authorization.'}

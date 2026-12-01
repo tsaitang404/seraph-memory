@@ -18,7 +18,7 @@ class VerificationDelivery(SessionDelivery):
 
     @staticmethod
     def _payload(arguments):
-        if (not isinstance(arguments,dict) or set(arguments)!={'job_id','fencing_token','outcome','confidence','evidence','reason','apply_assessment'}
+        if (not isinstance(arguments,dict) or set(arguments) not in ({'job_id','fencing_token','outcome','confidence','evidence','reason','apply_assessment'},{'job_id','fencing_token','outcome','confidence','evidence','reason','apply_assessment','model_provenance'})
                 or not isinstance(arguments['job_id'],str) or not arguments['job_id'] or len(arguments['job_id'])>200
                 or type(arguments['fencing_token']) is not int or arguments['fencing_token']<1
                 or arguments['apply_assessment'] is not False
@@ -28,6 +28,9 @@ class VerificationDelivery(SessionDelivery):
                 or arguments['reason']!=arguments['reason'].strip() or credential_like(arguments['reason'])
                 or not isinstance(arguments['evidence'],list) or not 1<=len(arguments['evidence'])<=98):
             raise ClientError('DELIVERY_ARGUMENTS_INVALID')
+        if 'model_provenance' in arguments:
+            from .verification_provenance import valid_model_provenance
+            if not valid_model_provenance(arguments['model_provenance']):raise ClientError('DELIVERY_ARGUMENTS_INVALID')
         seen=set()
         for ref in arguments['evidence']:
             if (not isinstance(ref,dict) or set(ref)!={'source_id','source_revision'} or not isinstance(ref['source_id'],str)

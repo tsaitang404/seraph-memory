@@ -137,7 +137,7 @@ class Verification:
             return self.queue.retry(session,scope_id,job_id,fencing_token,error_code=error_code,retryable=retryable)
 
     def report(self, session, scope_id, job_id, fencing_token, *, outcome, confidence,
-               evidence, reason, apply_assessment=False):
+               evidence, reason, apply_assessment=False, model_provenance=None):
         if outcome not in ('verified','rejected','uncertain') or type(apply_assessment) is not bool:
             fail('INPUT_INVALID','Invalid verification outcome or application mode.')
         if type(confidence) not in (int,float) or not math.isfinite(confidence) or not 0<=confidence<=1:
@@ -146,6 +146,10 @@ class Verification:
             fail('EVIDENCE_REQUIRED','Archived evidence references are required.')
         evidence=json.loads(encode(evidence)); reason=text(reason,'reason',2000)
         submission={'outcome':outcome,'confidence':confidence,'evidence':evidence,'reason':reason,'apply_assessment':apply_assessment}
+        if model_provenance is not None:
+            from .verification_provenance import valid_model_provenance
+            if not valid_model_provenance(model_provenance):fail('INPUT_INVALID','Invalid model provenance.')
+            model_provenance=json.loads(encode(model_provenance));submission['model_provenance']=model_provenance
         with self.store.transaction():
             job=self._job(session,scope_id,job_id)
             if apply_assessment or job['kind']=='knowledge.adjudicate':
@@ -153,6 +157,10 @@ class Verification:
             if job['kind']=='knowledge.adjudicate' and not apply_assessment:
                 fail('INPUT_INVALID','Adjudication must explicitly apply its reviewed assessment.')
             def effect():
+                if model_provenance is not None:
+                    from .models import ModelConfiguration
+                    if ModelConfiguration(self.store)._get(scope_id)['revision']!=model_provenance['model_revision']:
+                        fail('REVISION_CONFLICT','Model configuration changed before report commit.')
                 payload=job['payload']
                 record=self.store.get_assertion(session,scope_id,payload['assertion_id'])
                 attached={(r['source_id'],r['source_revision']) for r in record['evidence']}
@@ -168,6 +176,7 @@ class Verification:
                     current=self.store.db.execute('SELECT current_revision FROM sources WHERE id=? AND scope_id=?',(key[0],scope_id)).fetchone()
                     if not current or current[0]!=key[1]: fail('REVISION_CONFLICT','Evidence changed during verification.')
                 result={'submission':submission,'reporter_id':session.principal_id,'applied':False}
+                if model_provenance is not None:result['model_provenance_origin']='reporter_declared/v1'
                 if apply_assessment:
                     result['review']=self.review.assess(session,scope_id,payload['assertion_id'],
                         assertion_revision=payload['assertion_revision'],expected_review_revision=payload['review_revision'],

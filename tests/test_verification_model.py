@@ -31,6 +31,9 @@ class VerificationModelTests(unittest.TestCase):
         self.assertEqual(adapter.last_run['citation_count'],1)
         report=self.f.f.client.call('verification_get',{'job_id':result['job_id']})
         self.assertIn('Fictional evidence',report['result']['submission']['reason'])
+        self.assertEqual(report['result']['model_provenance_origin'],'reporter_declared/v1')
+        self.assertEqual(report['result']['submission']['model_provenance']['model_revision'],1)
+        self.assertEqual(report['result']['submission']['model_provenance']['instructions_sha256'],adapter.last_run['instructions_sha256'])
         self.assertEqual(self.f.f.fixture.store.db.execute('SELECT count(*) FROM acceptances').fetchone()[0],0)
     def test_invented_quotes_and_schema_extensions_are_rejected(self):
         context,evidence=self.context()
@@ -79,5 +82,60 @@ class VerificationModelTests(unittest.TestCase):
         self.assertNotIn('synthetic-private-value',json.dumps(self.request))
         self.output['citations'][0]['quote']='password: synthetic-private-value'
         with self.assertRaises(ClientError):self.adapter()(context,evidence,lambda:None)
+
+    def test_configuration_race_before_report_commit_is_atomic(self):
+        adapter=self.adapter();f=self.f.f.fixture
+        def race(context,evidence,heartbeat):
+            proposal=adapter(context,evidence,heartbeat)
+            self.settings.configure(f.owner,f.scope,values=configuration(),expected_revision=1,reason='Commit race',operation_id='commit-race')
+            return proposal
+        consumer=VerificationConsumer(self.f.f.client,race)
+        with self.assertRaises(ClientError):consumer.run_once()
+        self.assertEqual(consumer.pending_status()['state'],'report_retry_required')
+        self.assertEqual(f.store.db.execute("SELECT count(*) FROM jobs WHERE kind='knowledge.adjudicate'").fetchone()[0],0)
+        self.assertEqual(self.f.f.client.call('knowledge_review_get',{'assertion_id':self.f.claim['assertion_id']})['status'],'needs_review')
+
+    def test_saved_report_replay_survives_later_model_configuration_change(self):
+        result=VerificationConsumer(self.f.f.client,self.adapter()).run_once();f=self.f.f.fixture
+        before=self.f.f.client.call('verification_get',{'job_id':result['job_id']})
+        self.settings.configure(f.owner,f.scope,values=configuration(),expected_revision=1,reason='Later revision',operation_id='later-model')
+        replay=self.f.f.client.call('verification_report',{'job_id':before['id'],'fencing_token':before['fencing_token'],**before['result']['submission']})
+        self.assertEqual(replay,before)
+
+    def test_model_provenance_survives_journal_reopen_and_exact_replay(self):
+        from pathlib import Path
+        from seraph_platform.verification_delivery import VerificationDelivery
+        real=self.f.f.client;path=Path(self.f.f.fixture.temp.name)/'model-report.db'
+        class Lost:
+            binding_id=real.binding_id
+            def call(self,name,args):
+                result=real.call(name,args)
+                if name=='verification_report':raise ClientError('CLIENT_TRANSPORT_ERROR')
+                return result
+        lost=Lost();journal=VerificationDelivery(path,lost)
+        try:
+            consumer=VerificationConsumer(lost,self.adapter(),delivery=journal)
+            with self.assertRaises(ClientError):consumer.run_once()
+            provenance=journal.pending_report()['model_provenance']
+        finally:journal.close()
+        journal=VerificationDelivery(path,real)
+        try:
+            def forbidden(*_):self.fail('Do not regenerate a persisted report')
+            consumer=VerificationConsumer(real,forbidden,delivery=journal)
+            result=consumer.retry_report()
+            report=real.call('verification_get',{'job_id':result['job_id']})
+            self.assertEqual(report['result']['submission']['model_provenance'],provenance)
+            self.assertIsNone(journal.pending_report())
+        finally:journal.close()
+
+    def test_backend_rejects_malformed_model_provenance_without_writes(self):
+        client=self.f.f.client;job=client.call('verification_claim',{})
+        args={'job_id':job['id'],'fencing_token':job['fencing_token'],'outcome':'uncertain','confidence':.2,'evidence':[self.f.ref],'reason':'Synthetic validation','model_provenance':{'schema':'seraph.verification-model/1','model_revision':True,'recipe':'archived-quotes/v1','instructions_sha256':'0'*64}}
+        before=self.f.f.fixture.store.db.total_changes
+        with self.assertRaises(ClientError):client.call('verification_report',args)
+        self.assertEqual(self.f.f.fixture.store.db.total_changes,before)
+        descriptor=next(t for t in client.tools()['tools'] if t['name']=='verification_report')
+        self.assertIn('object',descriptor['inputSchema']['properties']['model_provenance']['type'])
+        self.assertNotIn('model_provenance',descriptor['inputSchema']['required'])
 
 def load_tests(loader,tests,pattern):return loader.loadTestsFromTestCase(VerificationModelTests)
