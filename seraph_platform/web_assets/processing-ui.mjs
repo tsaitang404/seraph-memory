@@ -1,5 +1,6 @@
+import {renderMemoryContext} from './context-ui.mjs';
 /* Authenticated L1 workflows. No document content is persisted in browser storage. */
-export function createProcessingUI({view,call,element:e,button,message,navigate}){
+export function createProcessingUI({view,call,element:e,button,message,navigate,scopeId}){
  let generation=0;const dialogs=new Set();
  function deactivate(){generation++;for(const d of dialogs){d.close();d.remove();}dialogs.clear();}
  function panel(title,description){const c=e('article',undefined,'card');c.append(e('h2',title));if(description)c.append(e('p',description));return c;}
@@ -8,7 +9,7 @@ export function createProcessingUI({view,call,element:e,button,message,navigate}
  function action(text,fn,g){return button(text,async()=>{if(g!==generation)return;await fn();});}
  const operation=()=>crypto.randomUUID();
  async function renderCaches(){const g=++generation;const list=await call('memory_cache_list',{limit:100});if(g!==generation)return;
-  const intro=panel('L1 记忆缓存','给 Agent 使用的工作上下文。原文先归档，再压缩或提取；摘要不会自动成为独立证据。');intro.append(action('处理 Skill 与提示词',()=>navigate('skills'),g));view.append(intro);
+  const intro=panel('L1 记忆缓存','给 Agent 使用的工作上下文。原文先归档，再压缩或提取；摘要不会自动成为独立证据。');intro.append(action('处理 Skill 与提示词',()=>navigate('skills'),g),action('预览 Agent 上下文',async()=>{const {d,body}=modal('Agent 上下文预览');await renderMemoryContext({body,call,element:e,button,scopeId,active:()=>g===generation&&d.open});},g));view.append(intro);
   for(const item of list.items){const data=await call('cache_workbench_get',{cache_id:item.id});if(g!==generation)return;const h=data.cache,c=panel(h.name,`第 ${h.revision} 版 · ${h.characters} / ${h.capacity_chars} 字符 · ${Math.round(h.usage*100)}% · ${h.content_origin}`);view.append(c);
    const meter=e('progress');meter.max=h.capacity_chars;meter.value=Math.min(h.characters,h.capacity_chars);meter.setAttribute('aria-label','记忆缓存容量');c.append(meter,e('p',`自动压缩：${h.auto_compress?'开启':'关闭'} · 阈值 ${Math.round(h.compress_at*100)}% · ${h.compression_mode==='extractive'?'摘录':'抽象摘要'}`),e('pre',h.content,'cache-full-content'));
    if(data.files.length)for(const f of data.files)c.append(e('p',`${f.relative_path} ↔ Trilium ${f.note_id} · ${f.state}（保存后由插件同步，冲突时停止）`,'muted'));

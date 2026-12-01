@@ -23,7 +23,7 @@ function card(title,subtitle){const box=element('article',undefined,'card');box.
 function button(text,fn,active=()=>true){const b=element('button',text);b.addEventListener('click',async()=>{if(!active())return;b.disabled=true;try{await fn();}catch(e){if(active()){if(e.message==='SCOPE_RECOVERY_REQUIRED')renderError(e);else message('操作未完成：'+e.message,true);}}finally{b.disabled=false;}});return b;}
 function bindControllers(context){
  for(const ui of controllers())ui?.clear();
- const deps={view,call:context.call,request:context.request,element,button:(text,fn)=>button(text,fn,context.active),message:(...args)=>{if(context.active())message(...args);},navigate:next=>{if(context.active())navigate(next);}};
+ const deps={view,scopeId:context.scopeId,call:context.call,request:context.request,element,button:(text,fn)=>button(text,fn,context.active),message:(...args)=>{if(context.active())message(...args);},navigate:next=>{if(context.active())navigate(next);}};
  knowledgeUI=createKnowledgeUI(deps);processingUI=createProcessingUI(deps);settingsUI=createSettingsUI(deps);profilesUI=createProfilesUI(deps);gatewayUI=createGatewayUI(deps);gitPublicationsUI=createGitPublicationsUI(deps);
  pluginsUI=createPluginsUI({...deps,onManifestList:items=>{if(context.active())pluginNavigation(items,context);}});
 }

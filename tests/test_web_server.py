@@ -232,8 +232,23 @@ class WebsiteTests(unittest.TestCase):
         status,body,headers=self.request('/');self.assertEqual(status,200);self.assertIn(b'login-form',body)
         self.assertEqual(headers['Cache-Control'],'no-store');self.assertIn("frame-ancestors 'none'",headers['Content-Security-Policy'])
         for path in ('/api/session','/api/scopes','/api/tools','/api/overview','/api/entities?scope='+self.scope):self.assertEqual(self.request(path)[0],401)
+    def test_authenticated_context_preview_uses_current_versions_without_writes(self):
+        from seraph_platform.cache import MemoryCache
+        cache=MemoryCache(self.store).create(self.owner,self.scope,name='memory/CONTEXT.md',content='Synthetic working context',auto_compress=False,operation_id='context-preview')
+        token,csrf=self.login();before=self.store.db.total_changes
+        payload={'name':'memory_context_build','arguments':{'scope_id':self.scope,'task':'Synthetic',
+            'cache_ids':[cache['cache_id']],'budget_chars':8000,'include_l2':False}}
+        status,body,_=self.request('/api/call',payload,token=token,csrf=csrf)
+        self.assertEqual(status,200);result=json.loads(body)['result']
+        self.assertEqual(result['items'][0]['ref']['revision'],1)
+        self.assertEqual(result['items'][0]['content'],'Synthetic working context')
+        self.assertFalse(result['agent_load_confirmed']);self.assertFalse(result['host_files_changed'])
+        self.assertEqual(self.store.db.total_changes,before)
+        self.assertEqual(self.request('/api/call',payload,token=token)[0],403)
+        self.assertEqual(self.request('/api/call',payload)[0],401)
+
     def test_l1_processing_assets_and_authenticated_full_workbench(self):
-        for path in ('/extraction-ui.mjs','/verification-ui.mjs','/predicate-settings.mjs','/recovery-ui.mjs','/knowledge-withdrawal.mjs','/knowledge-ui.mjs','/plugins-ui.mjs','/profiles-ui.mjs','/settings-ui.mjs','/processing-ui.mjs','/app.js'):
+        for path in ('/context-ui.mjs','/extraction-ui.mjs','/verification-ui.mjs','/predicate-settings.mjs','/recovery-ui.mjs','/knowledge-withdrawal.mjs','/knowledge-ui.mjs','/plugins-ui.mjs','/profiles-ui.mjs','/settings-ui.mjs','/processing-ui.mjs','/app.js'):
             status,body,_=self.request(path);self.assertEqual(status,200);self.assertNotIn(b'fictional-cache-content',body)
         from seraph_platform.cache import MemoryCache
         created=MemoryCache(self.store).create(self.owner,self.scope,name='memory/FICTIONAL.md',content='fictional-cache-content',auto_compress=False,operation_id='web-fixture')
