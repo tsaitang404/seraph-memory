@@ -512,3 +512,26 @@ PlatformStore.open_reader从已经启动验证的主Store借用同一SQLite文�
 L2旧/新中位数96.524/0.800ms，样本p95为98.577/0.974ms；L3中位数172.953/0.818ms，样本p95为181.941/0.832ms。完整调用执行步数L2从1203080降至3232，L3从2503143降至3430。每次均为相同10条完整记录，按记录/修订排序后的完整响应摘要跨版本一致，全部非platform_meta表inventory保留，旧副本全库inventory不变，查询阶段total_changes零变化。新子进程打开含迁移约0.122秒，包含完整启动，不能视为单独索引建造时间。该结果证明此本地结构对照场景的改善，不是十并发HTTP、广泛词法或语义向量容量结论；其他机器负载及固定版本执行顺序限制仍在。
 
 证据 artifacts/retrieval-capacity/canonical-subject-100000.json，支架 artifacts/plugin-migration/private/benchmark-subject-index.py。验证每个子进程实际模块来源，结果绑定前后生产源码及支架SHA-256；新增文件仅migration_v56.sql，修改生产文件仅core.py/retrieval.py。私有支架首轮把inventory的tables包装层读错，在计时前失败并清理临时数据，保留 harness-failed 日志；修正支架后才执行有效样本。最终子进程正常退出，临时库与基线目录清理。83源码/包/收据摘要再次与封存值一致。本增量未打包、推送、安装或部署，未改Hermes、真实数据、凭据或权限。
+
+
+## 广泛L2容量诊断与ASCII凭据检查快速否定路径
+
+Core56同一提交f395551上，以100000条断言/10000实体、每来源100事实、全部手工采信且全部命中synthetic的L2查询，对比默认扫描和显式词法候选。每模式一次预热、一次计时、一次SQL计数；两模式完整响应摘要（含分页游标）相同，均返回total=100000、数据库写入为0。单次计时约3874.538/4013.176ms，证据 broad-l2-100000-core56.json。证明未截断并不证明容量达标；一次样本也不能声称p95。未执行第二页或HTTP并发。
+
+独立cProfile诊断 broad-l2-100000-core56-profile.json 使用相同规模和查询，不将带分析器的时间视为正常延迟样本。记录100000次credential_like，累计约1.876秒，其中原正则search自身约1.773秒；JSON解码约0.470秒、结果摘要约0.582秒。它定位了ASCII合成语料的CPU开销，不能直接推广真实中文语料或把各累计时间相加。
+
+privacy.credential_like新增纯ASCII快速否定：先沿用原逻辑移除双引号，纯ASCII文本转小写后若不含任何原正则ASCII分支必需标记（api/token/secret/password/passphrase/private/bearer/sk-/eyj），直接返回false；只要有标记，仍执行原正则，所有非ASCII文本无条件执行原正则。中文标签只可能在非ASCII分支，因此不被该否定路径遗漏；Unicode忽略大小写特例也不另作归一化。原分类正则及其保守、不完整的秘密识别边界不变，无新的秘密白名单，不缓存结果或省略其他证据门禁。修改原正则时必须同步复核标记覆盖。
+
+新增4项专项覆盖每个凭据标签族的大小写/分隔符/引号/空白组合、常见密钥格式、Unicode特例、去引号后连接成敏感标签、标记存在但不是凭据的负例、无标记ASCII确实不调用正则，以及2000组确定性混合输入与原正则差分。与索引和隐私回归合计26项运行、25通过/1个既有显式Caddy环境可选跳过（ascii-credential-boundary-tests.txt）。优化只针对ASCII，不声称中文正则加速，也不称广泛查询容量已完成。
+
+
+最终全量1877项运行、1864通过、13项既有可选环境跳过（ascii-credential-full-python-tests.txt），ResourceWarning按错误处理。Core仍56，无数据库迁移或界面变更。未重跑前端、真实Caddy环境或已封存包验收。
+
+修改前后同库复测：基线f395551和当前源码只有privacy.py变化，均显式允许词法候选，十万条全部命中L2查询仍完整回退。每模式预热一次后计时3次、另做一次SQL计数；完整回归通过后才开始生成库和计时。旧样本3848.679/3959.716/3883.940ms，中位3883.940ms；新样本2128.658/2150.723/2090.552ms，中位2128.658ms。结果total均100000，完整响应/游标摘要相同，两模式SQL语句均14859、证据查询均782，查询阶段零数据库写入。该ASCII合成语料下约45%下降，仍远高于300ms，不能称广泛容量通过；三次样本、单读取进程、无HTTP或模型，其他机器负载与固定顺序限制仍在。
+
+结果 broad-l2-100000-ascii-prefilter.json，配套 ascii-credential-capacity-acceptance.json 绑定基线提交、前后全部核心.py/.sql摘要、工具/私有包装支架与回归日志SHA-256；运行后重新核对核心文件未变化。支架 artifacts/plugin-migration/private/validate-ascii-broad.py。普通统计与cProfile独立记录，不以带分析器时间作为正常延迟。
+
+
+另用同规模新合成库实际执行前两页：每页10条，总数保持100000，两页ID不重叠；基线和当前的第一/第二页完整响应摘要均相同。证据 broad-l2-100000-ascii-pagination.json 及 broad-pagination-acceptance.json，绑定私有分页支架和当前全部核心文件摘要，复核与三次计时验收的核心源码一致。该步骤证明前两页一致，不代表遍历全部10000页；分页额外读取位于性能样本之外，不作为前三次样本补充。支架 artifacts/plugin-migration/private/validate-broad-pagination.py。
+
+所有本轮基准子进程正常退出，临时合成库/基线目录清理，83包/源码/验收收据SHA-256再次核对封存值一致。未打包、推送、安装、修改Hermes或线上服务，未调用真实模型。后续仍需中文/混合语料、广泛L3、语义向量和实际HTTP并发等容量验证与优化；本轮不启用宿主开关、不宣称300ms门槛通过。
