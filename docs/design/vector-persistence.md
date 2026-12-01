@@ -318,3 +318,16 @@ ResourceWarning 严格模式下核心、检索、向量/混合、晋升/冲突�
 新增测试覆盖跨 scope 重复拒绝且无写入、复用原任务、空配置从已验证历史恢复、首绑定失败回滚、终态任务清理后入口保留、冲突历史原样保留、恶意格式记录处理，以及旧派生结构拒绝静默升级。最终相关核心/检索/索引/队列/Web/MCP 等 305 项 ResourceWarning 严格回归通过（index-anchor-final-regression.txt）；此前 302 项及 85 项专项有重叠，不累加。
 
 没有新增私有范围、授权、应用、云端资源或自动调度，没有默认启用索引。正式 migration、后台调度与终态恢复流程仍未完成；Core 53、82 封存包、线上和 Hermes 未改动。
+
+
+## 失败维护任务的显式恢复
+
+内部维护类新增 restart_failed，要求当前完整维护身份、原私有队列入口、job ID、准确 fencing token、非秘密理由和新 operation_id。仅 failed 状态且 canonical generation 未变化时可恢复；queued/running/succeeded/cancelled/superseded 均不由此方法改写。输入代次变化要求显式请求当前代次任务，不把旧任务输入滚动替换成新知识。
+
+恢复复用同一 jobs.id，重置本轮 attempts/租约/错误状态，提升 fencing token，故旧 worker 的 complete/retry/heartbeat 不能提交。当前 owner 的明确重新批准成为新 payload 请求者/操作来源，更新 input_digest；不会启用或恢复旧账号权限。原始入队与历次恢复的 operations 收据独立保留，每次恢复记录当时 failed 快照、错误码、尝试次数、旧租约与理由，旧收据不随新一轮更新。这里保留的是各次显式恢复前的失败快照，不宣称已有逐次自动重试事件日志。
+
+来源核对同时支持真实 enqueue 与 restart_failed 命令指纹，并要求操作收据中的任务 ID/input_digest 与当前任务匹配。恢复后重复 enqueue 继续复用同一任务；同 operation_id 重放返回历史恢复收据，不执行第二次重置，并再次检查当前身份和 credential ceiling。新一轮若再次失败，可用新的明确批准及准确 fencing token 复用原任务继续，历史快照不递归写入 job.result。
+
+新增测试覆盖同 ID 恢复并成功执行、旧围栏拒绝、恢复完成后收据重放不重复 effect、多轮不同失败快照、旧请求者停用后的当前 owner 重批（仅测试账号）、代次/fence 不匹配、活动/成功状态拒绝、凭据理由拒绝及重放权限收紧。最终核心/队列/检索/索引/Web/MCP/来源审核等 311 项 ResourceWarning 严格回归通过（index-restart-final-regression.txt），无跳过。
+
+仍没有注册 HTTP/MCP 恢复工具、后台默认调度或正式主库 migration；取消/过期输入的恢复策略与操作界面尚未实现。没有新任务副本、队列范围、真实账户、授权或云端对象，也没有更改 Core 53、82 封存包、线上与 Hermes。

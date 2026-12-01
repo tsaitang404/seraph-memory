@@ -1,11 +1,14 @@
 """Explicit owner-only prototype maintenance jobs; no automatic scheduling."""
 import sqlite3
-from .core import digest, fail, PlatformError
+import json
+from .core import digest, fail, PlatformError, text, revision
+from .privacy import credential_like
 from .queue import JobQueue
 from .lexical_canonical import CanonicalLexicalIndex
 
 KIND='index.lexical.v1'
 COMMAND='lexical.index.enqueue'
+RESTART='lexical.index.restart_failed'
 
 
 def valid_payload(payload):
@@ -95,11 +98,51 @@ class LexicalMaintenanceJobs:
     def _provenance(self, scope, job):
         payload=job['payload']
         if not valid_payload(payload):return False
-        fingerprint=digest({'kind':COMMAND,'scope_id':scope,'payload':{'mode':payload['mode']}})
-        return bool(self.store.db.execute('''SELECT 1 FROM operations o JOIN scopes s ON s.workspace_id=o.workspace_id
-            WHERE s.id=? AND o.principal_id=? AND o.operation_id=? AND o.input_digest=?
-              AND json_extract(o.result_json,'$.id')=?''',
-            (scope,payload['requester'],payload['operation_id'],fingerprint,job['id'])).fetchone())
+        row=self.store.db.execute('''SELECT o.input_digest,o.result_json FROM operations o
+            JOIN scopes s ON s.workspace_id=o.workspace_id
+            WHERE s.id=? AND o.principal_id=? AND o.operation_id=?''',
+            (scope,payload['requester'],payload['operation_id'])).fetchone()
+        if not row:return False
+        try:receipt=json.loads(row[1])
+        except (TypeError,ValueError):return False
+        if not isinstance(receipt,dict) or receipt.get('id')!=job['id'] or receipt.get('input_digest')!=job['input_digest']:
+            return False
+        if row[0]==digest({'kind':COMMAND,'scope_id':scope,'payload':{'mode':payload['mode']}}):return True
+        restart=receipt.get('restart')
+        if not isinstance(restart,dict) or restart.get('schema')!='seraph.lexical-restart/1':return False
+        request=restart.get('request')
+        if not isinstance(request,dict) or set(request)!={'job_id','expected_fencing_token','reason'}:return False
+        if request['job_id']!=job['id'] or type(request['expected_fencing_token']) is not int or request['expected_fencing_token']<1:return False
+        if receipt.get('fencing_token')!=request['expected_fencing_token']+1:return False
+        if not isinstance(request['reason'],str) or not request['reason'].strip() or len(request['reason'])>2000:return False
+        return row[0]==digest({'kind':RESTART,'scope_id':scope,'payload':request})
+
+    def restart_failed(self, session, scope, job_id, *, expected_fencing_token, reason, operation_id):
+        job_id=text(job_id,'job_id');revision(expected_fencing_token)
+        reason=text(reason,'reason',2000)
+        if credential_like(reason):fail('INPUT_INVALID','Maintenance reasons must not contain credentials.')
+        request={'job_id':job_id,'expected_fencing_token':expected_fencing_token,'reason':reason}
+        with self.store.transaction():
+            self._authorize(session,scope)
+            def action():
+                previous=self.queue._read(scope,job_id)
+                if previous['kind']!=KIND or not self._provenance(scope,previous):
+                    fail('LEXICAL_INDEX_REQUEST','Existing task has no verified owner request.')
+                if previous['state']!='failed':fail('LEXICAL_INDEX_JOB_STATE','Only a failed maintenance task can be explicitly restarted.')
+                if previous['fencing_token']!=expected_fencing_token:fail('STALE_LEASE','Task generation changed; reread before restarting.')
+                if previous['payload']['generation']!=self.index._generation():
+                    fail('LEXICAL_INDEX_GENERATION','Canonical inputs changed; enqueue the current generation.')
+                payload={**previous['payload'],'requester':session.principal_id,'operation_id':operation_id}
+                fingerprint=digest({'kind':KIND,'payload':payload,'input_versions':previous['input_versions'],
+                                    'max_attempts':previous['max_attempts'],'run_after':None})
+                self.store.db.execute('''UPDATE jobs SET state='queued',attempts=0,fencing_token=fencing_token+1,
+                    lease_owner=NULL,lease_until=NULL,error_code=NULL,retry_digest=NULL,completion_digest=NULL,
+                    result_json=NULL,payload_json=?,input_digest=?,run_after=?,updated_at=? WHERE id=? AND scope_id=?''',
+                    (json.dumps(payload,ensure_ascii=False,sort_keys=True,separators=(',',':')),fingerprint,
+                     self.store.clock(),self.store.clock(),job_id,scope))
+                current=self.queue._read(scope,job_id)
+                return {**current,'restart':{'schema':'seraph.lexical-restart/1','request':request,'previous':previous}}
+            return self.store._command(session,scope,'maintenance',operation_id,RESTART,request,action)
 
     def run_one(self, session, scope, *, lease_seconds=60):
         with self.store.transaction():self._authorize(session,scope)

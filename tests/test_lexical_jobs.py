@@ -178,3 +178,89 @@ class LexicalJobTests(unittest.TestCase):
         self.assertEqual(caught.exception.code,'LEXICAL_INDEX_CONFIGURATION')
         self.assertEqual(self.store.db.total_changes,before)
         with self.store.transaction(read_only=True):self.assertTrue(self.api.candidates(self.scope,'original'))
+
+    def failed_job(self):
+        self.add('original phrase');job=self.enqueue()
+        claim=self.jobs.queue.claim(self.owner,self.scope,kinds=[KIND])
+        return self.jobs.queue.retry(self.owner,self.scope,job['id'],claim['fencing_token'],
+            error_code='SYNTHETIC_FAILURE',retryable=False)
+
+    def test_explicit_restart_reuses_id_preserves_failure_receipt_and_fences_old_worker(self):
+        failed=self.failed_job()
+        restarted=self.jobs.restart_failed(self.owner,self.scope,failed['id'],expected_fencing_token=failed['fencing_token'],
+            reason='Synthetic repair verified',operation_id='restart')
+        self.assertEqual(restarted['id'],failed['id']);self.assertEqual(restarted['attempts'],0)
+        self.assertEqual(restarted['restart']['previous'],failed)
+        with self.assertRaises(PlatformError) as caught:
+            self.jobs.complete(self.owner,self.scope,failed['id'],failed['fencing_token'])
+        self.assertEqual(caught.exception.code,'STALE_LEASE')
+        done=self.jobs.run_one(self.owner,self.scope);self.assertEqual(done['state'],'succeeded')
+        self.assertEqual(done['id'],failed['id'])
+        with patch.object(self.jobs.index,'refresh',side_effect=AssertionError('no repeat')):
+            replay=self.jobs.restart_failed(self.owner,self.scope,failed['id'],expected_fencing_token=failed['fencing_token'],
+                reason='Synthetic repair verified',operation_id='restart')
+        self.assertEqual(replay,restarted)
+        self.assertEqual(self.jobs.queue.get(self.owner,self.scope,failed['id'])['state'],'succeeded')
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM jobs WHERE kind=?',(KIND,)).fetchone()[0],1)
+
+    def test_restart_requires_matching_fence_and_current_canonical_generation(self):
+        failed=self.failed_job();before=self.store.db.total_changes
+        with self.assertRaises(PlatformError) as caught:
+            self.jobs.restart_failed(self.owner,self.scope,failed['id'],expected_fencing_token=failed['fencing_token']+1,
+                reason='Synthetic repair',operation_id='stale-restart')
+        self.assertEqual(caught.exception.code,'STALE_LEASE');self.assertEqual(self.store.db.total_changes,before)
+        self.add('new canonical phrase')
+        with self.assertRaises(PlatformError) as caught:
+            self.jobs.restart_failed(self.owner,self.scope,failed['id'],expected_fencing_token=failed['fencing_token'],
+                reason='Synthetic repair',operation_id='changed-restart')
+        self.assertEqual(caught.exception.code,'LEXICAL_INDEX_GENERATION')
+        self.assertEqual(self.jobs.queue.get(self.owner,self.scope,failed['id'])['state'],'failed')
+
+    def test_current_owner_can_explicitly_reapprove_after_old_requester_is_disabled(self):
+        failed=self.failed_job()
+        replacement=Session(self.store.provision_principal(self.owner,'Other owner',admin=True))
+        with self.store.transaction():self.store.db.execute('UPDATE principals SET disabled=1 WHERE id=?',(self.owner.principal_id,))
+        restarted=self.jobs.restart_failed(replacement,self.scope,failed['id'],expected_fencing_token=failed['fencing_token'],
+            reason='Synthetic owner approved repair',operation_id='new-owner-restart')
+        self.assertEqual(restarted['payload']['requester'],replacement.principal_id)
+        self.assertEqual(restarted['restart']['previous']['payload']['requester'],self.owner.principal_id)
+        self.assertEqual(self.jobs.run_one(replacement,self.scope)['state'],'succeeded')
+
+    def test_live_or_succeeded_tasks_and_credential_reasons_cannot_restart(self):
+        self.add('original phrase');job=self.enqueue();before=self.store.db.total_changes
+        with self.assertRaises(PlatformError):
+            self.jobs.restart_failed(self.owner,self.scope,job['id'],expected_fencing_token=1,
+                reason='Synthetic repair',operation_id='live-restart')
+        self.assertEqual(self.store.db.total_changes,before)
+        done=self.jobs.run_one(self.owner,self.scope)
+        with self.assertRaises(PlatformError):
+            self.jobs.restart_failed(self.owner,self.scope,job['id'],expected_fencing_token=done['fencing_token'],
+                reason='Synthetic repair',operation_id='succeeded-restart')
+        with self.assertRaises(PlatformError):
+            self.jobs.restart_failed(self.owner,self.scope,job['id'],expected_fencing_token=done['fencing_token'],
+                reason='password: synthetic-placeholder-only',operation_id='private-reason')
+
+    def test_multiple_restart_cycles_keep_distinct_failure_receipts(self):
+        failed=self.failed_job()
+        first=self.jobs.restart_failed(self.owner,self.scope,failed['id'],expected_fencing_token=failed['fencing_token'],
+            reason='First synthetic repair',operation_id='restart-one')
+        self.assertEqual(self.enqueue('observe-restart')['id'],failed['id'])
+        claim=self.jobs.queue.claim(self.owner,self.scope,kinds=[KIND])
+        second_failure=self.jobs.queue.retry(self.owner,self.scope,failed['id'],claim['fencing_token'],
+            error_code='SECOND_SYNTHETIC_FAILURE',retryable=False)
+        second=self.jobs.restart_failed(self.owner,self.scope,failed['id'],expected_fencing_token=second_failure['fencing_token'],
+            reason='Second synthetic repair',operation_id='restart-two')
+        self.assertEqual(first['restart']['previous']['error_code'],'SYNTHETIC_FAILURE')
+        self.assertEqual(second['restart']['previous']['error_code'],'SECOND_SYNTHETIC_FAILURE')
+        self.assertEqual(self.jobs.run_one(self.owner,self.scope)['state'],'succeeded')
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM jobs WHERE kind=?',(KIND,)).fetchone()[0],1)
+
+    def test_restart_replay_rechecks_owner_credential_ceiling(self):
+        from seraph_platform.core import request_authority
+        failed=self.failed_job()
+        arguments={'expected_fencing_token':failed['fencing_token'],'reason':'Synthetic repair','operation_id':'restart'}
+        self.jobs.restart_failed(self.owner,self.scope,failed['id'],**arguments)
+        before=self.store.db.total_changes
+        with request_authority([self.scope],['read','write','work']):
+            with self.assertRaises(PlatformError):self.jobs.restart_failed(self.owner,self.scope,failed['id'],**arguments)
+        self.assertEqual(self.store.db.total_changes,before)
