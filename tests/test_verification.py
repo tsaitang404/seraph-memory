@@ -30,6 +30,35 @@ class VerificationTests(ReviewTests):
         with self.assertRaises(PlatformError):
             self.verification.context(outsider,self.scope,job['id'])
 
+    def test_summary_preserves_stored_states_without_claim_or_health_inference(self):
+        before=self.store.db.total_changes
+        first=self.verification.summary(self.agent,self.scope)
+        self.assertEqual(first['stages']['verify']['counts']['queued'],1)
+        self.assertEqual(first['stages']['verify']['due_waiting'],1)
+        self.assertEqual(first['stages']['adjudicate']['total'],0)
+        self.assertTrue(first['stored_counts_only']);self.assertFalse(first['executor_observed'])
+        self.assertFalse(first['current_inputs_checked']);self.assertEqual(first['local_delivery_status'],'not_observed')
+        self.assertEqual(self.store.db.total_changes,before)
+        job=self.verification.claim(self.agent,self.scope)
+        original=self.store.clock;self.store.clock=lambda:original()+4000
+        self.addCleanup(setattr,self.store,'clock',original)
+        before=self.store.db.total_changes
+        later=self.verification.summary(self.agent,self.scope)
+        self.assertEqual(later['stages']['verify']['counts']['running'],1)
+        self.assertEqual(later['stages']['verify']['expired_leases'],1)
+        self.assertEqual(self.store.db.total_changes,before)
+        self.assertEqual(self.verification.get(self.agent,self.scope,job['id'])['state'],'running')
+
+    def test_summary_scope_and_cancelled_filter_match_queue(self):
+        empty=self.store.create_scope(self.admin,'Empty summary scope')
+        self.assertEqual(self.verification.summary(self.admin,empty)['stages']['verify']['total'],0)
+        with self.assertRaises(PlatformError):self.verification.summary(self.other,empty)
+        job=self.verification.list(self.agent,self.scope)['items'][0]
+        self.verification.queue.cancel(self.admin,self.scope,job['id'])
+        rows=self.verification.list(self.agent,self.scope,state='cancelled')['items']
+        self.assertEqual([row['id'] for row in rows],[job['id']])
+        self.assertEqual(self.verification.summary(self.agent,self.scope)['stages']['verify']['counts']['cancelled'],1)
+
     def test_context_invalidates_adjudication_when_bound_source_changes(self):
         job=self.verification.claim(self.agent,self.scope)
         proposal=self.report(self.agent,job)

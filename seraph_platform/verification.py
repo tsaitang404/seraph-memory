@@ -25,11 +25,31 @@ class Verification:
         with self.store.transaction():
             return self._job(session,scope_id,job_id)
 
+    def summary(self, session, scope_id):
+        """Stored queue counts only; never infer executor health from a lease."""
+        states=('queued','running','retry_wait','succeeded','failed','cancelled','superseded')
+        with self.store.transaction():
+            self.store._authorize(session,scope_id,'read')
+            now=self.store.clock()
+            stages={stage:{'counts':dict.fromkeys(states,0),'due_waiting':0,'expired_leases':0,'total':0}
+                for stage in ('verify','adjudicate')}
+            rows=self.store.db.execute('''SELECT kind,state,count(*) AS count,
+                sum(CASE WHEN state IN ('queued','retry_wait') AND run_after<=? THEN 1 ELSE 0 END) AS due,
+                sum(CASE WHEN state='running' AND lease_until<=? THEN 1 ELSE 0 END) AS expired
+                FROM jobs WHERE scope_id=? AND kind IN ('knowledge.verify','knowledge.adjudicate')
+                GROUP BY kind,state''',(now,now,scope_id)).fetchall()
+            for row in rows:
+                stage=stages[row['kind'].removeprefix('knowledge.')]
+                stage['counts'][row['state']]=row['count'];stage['total']+=row['count']
+                stage['due_waiting']+=row['due'];stage['expired_leases']+=row['expired']
+            return {'observed_at':now,'stages':stages,'stored_counts_only':True,
+                'current_inputs_checked':False,'executor_observed':False,'local_delivery_status':'not_observed'}
+
     def list(self, session, scope_id, *, assertion_id=None, stage=None, state=None, after=None, limit=25):
         """Read task summaries, without leasing or exposing report/evidence bodies."""
         if type(limit) is not int or not 1<=limit<=100:fail('INPUT_INVALID','List at most 100 tasks.')
         if stage is not None and stage not in ('verify','adjudicate'):fail('INPUT_INVALID','Unknown verification stage.')
-        if state is not None and state not in ('queued','running','retry_wait','succeeded','failed','superseded'):fail('INPUT_INVALID','Unknown task state.')
+        if state is not None and state not in ('queued','running','retry_wait','succeeded','failed','cancelled','superseded'):fail('INPUT_INVALID','Unknown task state.')
         if assertion_id is not None:assertion_id=text(assertion_id,'assertion_id')
         if after is not None:after=text(after,'after')
         with self.store.transaction():

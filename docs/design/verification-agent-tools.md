@@ -252,3 +252,11 @@ VerificationModelEvaluator.preflight 可在模型网络关闭时运行上述检�
 preflight_passed 仅证明检查时的配置与凭据解析条件满足；返回 model_network_called=false、work_permission_verified=false、journal_checked=false、provider_quality_proven=false。它不证明 API work 权限、日志可用、模型连通或质量，不允许据此绕过正式领取前的重查。无需交付路径存在，正是因为此命令没有检查日志；正式执行继续保留原文件权限和互斥检查。前端设置、自动调度及统一状态面板仍待实现。
 
 本地宿主/模型专项 36 项以及后补独立凭据专项 1 项通过，日志 verification-host-check-tests.txt、verification-host-check-credential-tests.txt。新增实际子进程案例覆盖不可用交付路径仍只读预检、无任务/数据库变化、过期配置和网络标记拒绝、缺独立模型凭据时失败且不回退 API 凭据，以及显式模型凭据配置后通过且无秘密输出。没有真实模型或线上操作；已封存 75 产物不覆盖，本源码增量尚未打包。
+
+## 查实调度只读队列概况
+
+新增 Agent/HTTP 工具 verification_summary，同一读取事务、原 scope read 权限内聚合 knowledge.verify 与 knowledge.adjudicate，分别返回七种已保存状态计数、总数、到期等待数及过期租约数。结果固定两个阶段/七个状态，不返回任务正文、凭据、来源或 fencing；零任务仍返回完整零值结构，其他任务种类不计入。没有建表、领取、续租、失效标记或报告写入。
+
+observed_at 是数据库读取时刻；due_waiting 只代表 queued/retry_wait 的 run_after 已到，不证明输入仍有效或执行者能领取。expired_leases 只是 running 的 lease_until 已过期，读取不回收、不改状态，更不推断宿主在线。返回 stored_counts_only=true、current_inputs_checked=false、executor_observed=false、local_delivery_status=not_observed，明确 API 不能观察宿主私有交付日志。需要当前有效性时继续使用 verification_context；本地待确认报告继续使用显式宿主 status，不能从 succeeded 数量推断全部报告已确认。接口已供后续设置页/调度状态面板使用，页面尚未接入。
+
+同时修复 verification_list 漏接受 cancelled 筛选的问题，使其与原队列状态一致；不改变取消操作或权限。11 项查实专项及 1 项真实认证环回 HTTP 专项通过，日志 verification-summary-tests.txt、verification-summary-http-tests.txt。覆盖到期数、过期租约保留 running、读取无数据库写入、空/其他 scope、无权限范围隐藏、已取消筛选与统计，以及 HTTP 工具实际调用。已封存 75 不覆盖，未打包、部署或改变 Hermes 访问。

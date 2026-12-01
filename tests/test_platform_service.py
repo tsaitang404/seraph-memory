@@ -14,6 +14,17 @@ ROOT=Path(__file__).resolve().parents[1]
 
 
 class ServiceTests(unittest.TestCase):
+    def test_verification_summary_is_read_only_scoped_and_not_executor_health(self):
+        before=self.store.db.total_changes
+        status,data=self.call('verification_summary')
+        self.assertEqual(status,200)
+        summary=data['result'];self.assertTrue(summary['stored_counts_only'])
+        self.assertFalse(summary['executor_observed'])
+        self.assertEqual(summary['local_delivery_status'],'not_observed')
+        self.assertEqual(summary['stages']['verify']['total'],0)
+        self.assertEqual(self.call('verification_summary',scope_id=self.private)[0],404)
+        self.assertEqual(self.store.db.total_changes,before)
+
     def setUp(self):
         scratch=ROOT/'artifacts/service-tests'; scratch.mkdir(parents=True,exist_ok=True)
         self.temp=tempfile.TemporaryDirectory(dir=scratch); self.addCleanup(self.temp.cleanup)
