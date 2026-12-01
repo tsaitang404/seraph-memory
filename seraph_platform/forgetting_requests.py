@@ -29,16 +29,21 @@ class ForgettingRequests:
             result['history']=[dict(r) for r in self.store.db.execute('SELECT revision,state,reason,principal_id,created_at FROM forgetting_request_revisions WHERE scope_id=? AND request_id=? ORDER BY revision',(scope_id,request_id))]
             if include_snapshot:result['snapshot']=json.loads(self.store.db.execute('SELECT snapshot_json FROM forgetting_requests WHERE scope_id=? AND id=?',(scope_id,request_id)).fetchone()[0])
             if check_current:result['matches_current_metadata']=digest(self.plans._snapshot(session,scope_id,row['source_id']))==row['snapshot_digest']
+            stop=self.store.db.execute('SELECT principal_id,reason,created_at,receipt_json FROM forgetting_local_stops WHERE request_id=? AND scope_id=?',(request_id,scope_id)).fetchone()
+            result['local_source_use_blocked']=bool(stop)
+            if stop:result['local_stop']={'principal_id':stop['principal_id'],'reason':stop['reason'],'created_at':stop['created_at'],'receipt':json.loads(stop['receipt_json'])}
             result.update(execution_available=False,deletion_authorized=False,knowledge_withdrawn=False,physical_deletion_performed=False)
             return result
     def list(self,session,scope_id,*,after='',limit=25):
         if not isinstance(after,str) or len(after)>200 or type(limit) is not int or not 1<=limit<=100:fail('INPUT_INVALID','Use bounded request pagination')
         with self.store.transaction():
             self.store._authorize(session,scope_id,'maintenance')
-            rows=[dict(r) for r in self.store.db.execute('''SELECT q.id request_id,q.source_id,q.created_at,h.revision current_revision,r.state
+            rows=[dict(r) for r in self.store.db.execute('''SELECT q.id request_id,q.source_id,q.created_at,h.revision current_revision,r.state,
+                EXISTS(SELECT 1 FROM forgetting_local_stops s WHERE s.request_id=q.id AND s.scope_id=q.scope_id) local_source_use_blocked
                 FROM forgetting_requests q JOIN forgetting_request_heads h ON h.request_id=q.id AND h.scope_id=q.scope_id
                 JOIN forgetting_request_revisions r ON r.request_id=q.id AND r.revision=h.revision AND r.scope_id=q.scope_id
                 WHERE q.scope_id=? AND q.id>? ORDER BY q.id LIMIT ?''',(scope_id,after,limit+1))]
+            for row in rows:row['local_source_use_blocked']=bool(row['local_source_use_blocked'])
             return {'items':rows[:limit],'next_after':rows[limit-1]['request_id'] if len(rows)>limit else None,'execution_available':False}
     def record(self,session,scope_id,*,review,reason,operation_id,confirm_record_only):
         if confirm_record_only is not True:fail('FORGETTING_RECORD_CONFIRMATION','Confirm recording intent only; this does not delete or stop knowledge use')
@@ -74,6 +79,7 @@ class ForgettingRequests:
         payload=dict(request_id=request_id,expected_revision=expected_revision,reason=reason)
         def action():
             current=self.get(session,scope_id,request_id=request_id)
+            if current['local_source_use_blocked']:fail('FORGETTING_LOCAL_STOP_APPLIED','Cancellation does not reverse a committed local source stop')
             if current['current_revision']!=expected_revision:fail('REVISION_CONFLICT','Request changed; inspect current history')
             if current['state']!='recorded':fail('FORGETTING_REQUEST_CANCELLED','This request is already cancelled')
             rev=expected_revision+1

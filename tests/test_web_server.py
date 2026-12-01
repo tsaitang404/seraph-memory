@@ -84,6 +84,20 @@ class WebsiteTests(unittest.TestCase):
         self.assertEqual(replay['receipt'],recorded['receipt']);self.assertEqual(replay['current']['state'],'cancelled')
         self.assertEqual(call('forgetting_request_list',{})['items'][0]['request_id'],key)
         self.assertEqual(self.store.get_source(self.owner,self.scope,source['source_id'],1)['content'],'Fictional intent evidence')
+    def test_authenticated_explicit_local_stop_and_replay(self):
+        source=self.store.record_source(self.owner,self.scope,system='fixture',external_id='stop',content='Fictional stop evidence',operation_id='stop-source')
+        token,csrf=self.login()
+        def call(name,args):
+            status,body,_=self.request('/api/call',{'name':name,'arguments':{'scope_id':self.scope,**args}},token=token,csrf=csrf)
+            return status,json.loads(body)
+        status,body=call('source_forgetting_plan_preview',{'source_id':source['source_id']});self.assertEqual(status,200);review=body['result']
+        status,body=call('forgetting_request_record',{'review':review,'reason':'Fictional intent','operation_id':'intent','confirm_record_only':True});self.assertEqual(status,200);key=body['result']['receipt']['request_id']
+        args={'request_id':key,'expected_revision':1,'review':review,'reason':'Fictional local stop','operation_id':'local-stop','confirm_local_stop':False}
+        self.assertEqual(call('forgetting_local_stop_apply',args)[0],400)
+        args['confirm_local_stop']=True;status,body=call('forgetting_local_stop_apply',args);self.assertEqual(status,200)
+        self.assertTrue(body['result']['current']['local_source_use_blocked']);self.assertFalse(body['result']['receipt']['physical_deletion_performed'])
+        status,replay=call('forgetting_local_stop_apply',args);self.assertEqual(status,200);self.assertEqual(replay['result'],body['result'])
+        self.assertEqual(call('source_get',{'source_id':source['source_id'],'source_revision':1})[0],400)
     def test_anonymous_assets_do_not_include_knowledge(self):
         status,body,headers=self.request('/');self.assertEqual(status,200);self.assertIn(b'login-form',body)
         self.assertEqual(headers['Cache-Control'],'no-store');self.assertIn("frame-ancestors 'none'",headers['Content-Security-Policy'])

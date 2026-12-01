@@ -84,7 +84,7 @@ class Session:
 
 
 class PlatformStore:
-    SCHEMA_VERSION = '44'
+    SCHEMA_VERSION = '45'
 
     def __init__(self, path, *, clock=time.time):
         # Explicit path only. No Hermes defaults, discovery or automatic old-schema migration.
@@ -157,13 +157,13 @@ class PlatformStore:
             elif 'platform_meta' not in tables:
                 fail('DATABASE_INCOMPATIBLE', 'Existing database is not a Seraph platform database; nothing was migrated.')
             version = self.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()
-            if not version or version[0] not in ('1','2','3','4','5','6','7','8','9','10','11','12','13','14','15','16','17','18','19','20','21','22','23','24','25','26','27','28','29','30','31','32','33','34','35','36','37','38','39','40','41','42','43',self.SCHEMA_VERSION):
+            if not version or version[0] not in ('1','2','3','4','5','6','7','8','9','10','11','12','13','14','15','16','17','18','19','20','21','22','23','24','25','26','27','28','29','30','31','32','33','34','35','36','37','38','39','40','41','42','43','44',self.SCHEMA_VERSION):
                 fail('SCHEMA_VERSION', 'Unsupported platform schema version.')
             checksum = self.db.execute("SELECT value FROM platform_meta WHERE key='schema_digest'").fetchone()
             if not checksum or checksum[0] != schema_digest:
                 fail('SCHEMA_VERSION', 'Schema definition changed without a versioned migration.')
             current = int(version[0])
-            for number in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44):
+            for number in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45):
                 extra_sql = Path(__file__).with_name(f'migration_v{number}.sql').read_text()
                 extra_digest = hashlib.sha256(extra_sql.encode()).hexdigest()
                 if current < number:
@@ -187,6 +187,7 @@ class PlatformStore:
             required.update({'assertion_vectors','extraction_claims','pipeline_cursors','l1_archives','skill_revisions','skill_heads','memory_caches','cache_revisions','cache_compressions','source_attestations','source_attestation_heads','identity_attestations','identity_attestation_heads','promotion_policy_revisions','promotion_policy_heads','promotion_records'})
             required.update({'scope_maintenance_heads','scope_maintenance_revisions'})
             required.update({'forgetting_requests','forgetting_request_revisions','forgetting_request_heads','forgetting_request_targets'})
+            required.update({'forgetting_local_stops','forgetting_source_blocks'})
             required.update({'model_configurations','model_configuration_heads'})
             required.update({'session_snapshots','session_snapshot_parts'})
             required.update({'trilium_sync_maps','trilium_sync_baselines','trilium_sync_plans'})
@@ -404,6 +405,8 @@ class PlatformStore:
         row = self.db.execute('SELECT * FROM source_revisions WHERE source_id=? AND revision=? AND scope_id=?', (source_id, source_revision, scope_id)).fetchone()
         if not row:
             fail('NOT_FOUND', 'Source revision is unavailable.')
+        from .source_blocks import blocked
+        if blocked(self,scope_id,source_id,source_revision):fail('SOURCE_USE_BLOCKED','This source revision has been stopped for local use; retained data is not erased')
         return row
 
     def create_entity(self, session, scope_id, *, namespace, external_key, type_key, name, operation_id):
@@ -569,6 +572,10 @@ class PlatformStore:
             result['body'] = json.loads(result.pop('body_json'))
             result['current_revision'] = row['current_revision']
             result['evidence'] = [dict(r) for r in self.db.execute('SELECT source_id,source_revision FROM assertion_evidence WHERE assertion_id=? AND assertion_revision=? ORDER BY source_id,source_revision', (assertion_id, rev))]
+            from .source_blocks import assertion_blocked
+            if assertion_blocked(self,scope_id,assertion_id,rev):
+                result['body']={'kind':result['body']['kind'],'text':'[来源已停止使用]'}
+                result['reason']='[来源已停止使用]';result['content_suppressed']=True
             return result
 
     def revise_assertion(self, session, scope_id, assertion_id, *, body, source_id, source_revision, expected_revision, reason, operation_id):
@@ -609,6 +616,7 @@ class PlatformStore:
             m = self.get_assertion(session, scope_id, assertion_id, assertion_revision)
             if m['current_revision'] != expected_assertion_revision:
                 fail('REVISION_CONFLICT', 'Assertion changed during acceptance.')
+            if status=='accepted' and m.get('content_suppressed'):fail('SOURCE_USE_BLOCKED','Stopped evidence cannot be accepted')
             held = self.db.execute('SELECT status FROM review_revisions WHERE assertion_id=? AND scope_id=? AND assertion_revision=? ORDER BY revision DESC LIMIT 1', (assertion_id,scope_id,assertion_revision)).fetchone()
             if status == 'accepted' and held and held['status'] in ('needs_review','rejected'):
                 fail('REVIEW_REQUIRED','Resolve revision-bound review before accepting knowledge.')

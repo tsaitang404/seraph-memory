@@ -106,6 +106,8 @@ class EvidenceTrust:
             source=self.store.db.execute('SELECT system,current_revision FROM sources WHERE id=? AND scope_id=?',(sid,scope)).fetchone()
             if not source:fail('NOT_FOUND','Provenance source is unavailable.')
             roots={sid};derived=False;families=set();invalid=source['system'] not in ('memory.l1/1','memory.archive/1') and source['current_revision']!=ver
+            from .source_blocks import blocked
+            invalid=invalid or blocked(self.store,scope,sid,ver)
             snapshot=self.store.db.execute('SELECT s.principal_id,s.external_key FROM session_snapshot_parts p JOIN session_snapshots s ON s.id=p.snapshot_id WHERE p.scope_id=? AND p.source_id=?',(scope,sid)).fetchone()
             if snapshot:
                 roots={'agent-session:'+digest([scope,snapshot['principal_id'],snapshot['external_key']])}

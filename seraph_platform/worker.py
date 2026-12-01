@@ -34,6 +34,12 @@ class PipelineWorker:
             (EXISTS(SELECT 1 FROM plugin_documents d WHERE d.scope_id=r.scope_id AND d.note_id=r.note_id)
              OR EXISTS(SELECT 1 FROM trilium_sync_maps m WHERE m.scope_id=r.scope_id AND m.instance_id=r.instance_id AND m.note_id=r.note_id)) LIMIT 1""",(scope,source_id)).fetchone())
 
+    def _compress(self,session,scope,cache):
+        row=self.store.db.execute('SELECT r.source_id,r.source_revision FROM memory_caches c JOIN cache_revisions r ON r.cache_id=c.id AND r.revision=c.current_revision WHERE c.scope_id=? AND c.id=?',(scope,cache)).fetchone()
+        from .source_blocks import blocked
+        if row and blocked(self.store,scope,row[0],row[1]):return {'state':'source_blocked'}
+        return self.cache.enqueue_compression(session,scope,cache)
+
     def _embed(self, scope, assertion, model_revision, target=None):
         from .knowledge_lifecycle import withdrawn
         if withdrawn(self.store,scope,assertion):return None
@@ -76,7 +82,7 @@ class PipelineWorker:
                 elif kind=='cache.updated':
                     cache=self.store.db.execute('SELECT current_revision FROM memory_caches WHERE id=? AND scope_id=?',(key,scope_id)).fetchone()
                     if cache and cache[0]==event['aggregate_revision']:
-                        outcome=self.cache.enqueue_compression(session,scope_id,key)
+                        outcome=self._compress(session,scope_id,key)
                         queued+=int('job_id' in outcome)
                 elif kind in ('assertion.created','assertion.updated'):
                     row=self.store.db.execute('SELECT current_revision FROM assertions WHERE id=? AND scope_id=?',(key,scope_id)).fetchone()
@@ -109,7 +115,7 @@ class PipelineWorker:
                 rows=self.store.db.execute(f'SELECT id FROM {table} WHERE scope_id=? AND id>? ORDER BY id LIMIT ?',(scope_id,payload['after'],limit+1)).fetchall()
                 for row in rows[:limit]:
                     if phase=='caches':
-                        self.cache.enqueue_compression(session,scope_id,row['id']);continue
+                        self._compress(session,scope_id,row['id']);continue
                     self._embed(scope_id,row['id'],payload['model_revision'])
                     accepted=self.store.db.execute("SELECT accepted_revision FROM acceptances WHERE assertion_id=? AND scope_id=? AND status='accepted'",(row['id'],scope_id)).fetchone()
                     if accepted: self._embed(scope_id,row['id'],payload['model_revision'],accepted[0])

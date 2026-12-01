@@ -111,6 +111,7 @@ class KnowledgeViews:
             items=[]
             for row in rows[:limit]:
                 record=self.store.get_assertion(session,scope_id,row['id']);body=json.loads(row['body_json']);protected=credential_like(encode(body));preview={'kind':body['kind'],'text':'[凭据规则命中，内容已隐藏]'} if protected else dict(body,text=body['text'][:1000]);review=self.review.get(session,scope_id,row['id'])
+                if record.get('content_suppressed'):protected=True;preview=record['body']
                 indexed=bool(self.store.db.execute('''SELECT 1 FROM assertion_vectors v JOIN model_configuration_heads h ON h.scope_id=v.scope_id
                     JOIN model_configurations m ON m.scope_id=h.scope_id AND m.revision=h.revision
                     WHERE v.scope_id=? AND v.assertion_id=? AND v.assertion_revision=? AND v.embedding_generation=m.embedding_generation''',(scope_id,row['id'],row['current_revision'])).fetchone())
@@ -125,14 +126,18 @@ class KnowledgeViews:
             history=[dict(r) for r in self.store.db.execute('SELECT revision,reason,recorded_at FROM assertion_revisions WHERE assertion_id=? ORDER BY revision DESC LIMIT 30',(assertion_id,))]
             evidence=[]
             for ref in record['evidence']:
-                source=self.store.get_source(session,scope_id,ref['source_id'],ref['source_revision'])
                 head=self.store.db.execute('SELECT system,current_revision FROM sources WHERE id=? AND scope_id=?',(ref['source_id'],scope_id)).fetchone()
+                from .source_blocks import blocked
+                if blocked(self.store,scope_id,ref['source_id'],ref['source_revision']):
+                    evidence.append(dict(ref,system=head['system'],current_revision=head['current_revision'],preview='[来源已停止使用]'));continue
+                source=self.store.get_source(session,scope_id,ref['source_id'],ref['source_revision'])
                 evidence.append(dict(ref,system=head['system'],current_revision=head['current_revision'],preview=mask_credential_lines(source['content'])[:1200]))
-            protected=credential_like(encode(record['body']))
-            if protected:record=dict(record,body={'kind':record['body']['kind'],'text':'[凭据规则命中，内容已隐藏]'})
+            protected=record.get('content_suppressed',False) or credential_like(encode(record['body']))
+            if protected and not record.get('content_suppressed'):record=dict(record,body={'kind':record['body']['kind'],'text':'[凭据规则命中，内容已隐藏]'})
             acceptance_history=[dict(r) for r in self.store.db.execute('SELECT revision,accepted_revision,status,reason,recorded_at FROM acceptance_history WHERE scope_id=? AND assertion_id=? ORDER BY revision DESC LIMIT 30',(scope_id,assertion_id))]
-            for item in acceptance_history:item['reason']=mask_credential_lines(item['reason'])
-            for item in history:item['reason']=mask_credential_lines(item['reason'])
+            from .source_blocks import assertion_blocked
+            for item in acceptance_history:item['reason']='[来源已停止使用]' if assertion_blocked(self.store,scope_id,assertion_id,item['accepted_revision']) else mask_credential_lines(item['reason'])
+            for item in history:item['reason']='[来源已停止使用]' if assertion_blocked(self.store,scope_id,assertion_id,item['revision']) else mask_credential_lines(item['reason'])
             return {'record':record,'protected_content':protected,'review':self.review.get(session,scope_id,assertion_id),'acceptance':dict(accepted) if accepted else None,'evidence':evidence,'history':history,'acceptance_history':acceptance_history,'held':self._held(scope_id,record)}
 
     def edit(self,session,scope_id,*,assertion_id,body,evidence_text,expected_assertion_revision,expected_acceptance_revision,layer,reason,operation_id):
@@ -142,6 +147,7 @@ class KnowledgeViews:
         payload=dict(assertion_id=assertion_id,body=body,evidence_text=evidence_text,expected_assertion_revision=expected_assertion_revision,expected_acceptance_revision=expected_acceptance_revision,layer=layer,reason=reason)
         def action():
             current=self.store.get_assertion(session,scope_id,assertion_id)
+            if current.get('content_suppressed'):fail('SOURCE_USE_BLOCKED','Do not edit a suppressed display as knowledge')
             if current['current_revision']!=expected_assertion_revision:fail('REVISION_CONFLICT','Knowledge changed; reload the editor.')
             if credential_like(encode(current['body'])):fail('CREDENTIAL_CONTENT','Protected content requires explicit source review; never save a redacted display as knowledge.')
             if self._held(scope_id,current):fail('MIGRATION_REVIEW_REQUIRED','Release the explicit migration hold before editing knowledge.')
@@ -174,9 +180,11 @@ class KnowledgeViews:
             assertions=self.store.db.execute('SELECT a.id,a.current_revision,r.body_json,c.status acceptance_status FROM assertions a JOIN assertion_revisions r ON r.assertion_id=a.id AND r.revision=a.current_revision LEFT JOIN acceptances c ON c.assertion_id=a.id AND c.scope_id=a.scope_id WHERE a.scope_id=? ORDER BY a.id LIMIT 20001',(scope_id,)).fetchall();edges=[]
             for row in assertions[:20000]:
                 if row['acceptance_status']=='retracted':continue
+                from .source_blocks import assertion_blocked
+                blocked_current=assertion_blocked(self.store,scope_id,row['id'],row['current_revision'])
                 revisions=[]
                 if row['id'] in eligible:revisions.append((eligible[row['id']]['revision'],True))
-                if include_candidates and (not revisions or revisions[0][0]!=row['current_revision']):revisions.append((row['current_revision'],False))
+                if include_candidates and not blocked_current and (not revisions or revisions[0][0]!=row['current_revision']):revisions.append((row['current_revision'],False))
                 for ver,confirmed in revisions:
                     b=self.store.get_assertion(session,scope_id,row['id'],ver)['body']
                     if credential_like(encode(b)):continue

@@ -28,6 +28,8 @@ class TriliumMapping:
                 body = json.loads(row['body_json'])
                 if entity_id not in (body.get('subject_id'),body.get('object_entity_id')):
                     continue
+                from .source_blocks import assertion_blocked
+                if assertion_blocked(self.store,scope_id,row['id'],self.store.db.execute('SELECT accepted_revision FROM acceptances WHERE scope_id=? AND assertion_id=?',(scope_id,row['id'])).fetchone()[0]):fail('FORGETTING_SYNC_BLOCKED','Managed content needs explicit forgetting reconciliation; do not send retained content')
                 status = 'disputed' if row['status']=='accepted' and row['id'] not in eligible else row['status']
                 assertions[row['id']] = {'body':body,'status':status}
             document = {'schema':'seraph.trilium/1','entity_id':entity_id,

@@ -43,6 +43,8 @@ class JobQueue:
 
     def _input_current(self,scope,kind,payload,versions):
         current=self._versions(scope,versions)
+        from .source_blocks import job_blocked
+        if job_blocked(self.store,scope,payload,versions):return False
         from .knowledge_lifecycle import JOB_KINDS,withdrawn
         if kind in JOB_KINDS and isinstance(payload,dict) and isinstance(payload.get('assertion_id'),str) and withdrawn(self.store,scope,payload['assertion_id']):return False
         return current

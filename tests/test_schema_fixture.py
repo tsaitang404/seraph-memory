@@ -1,5 +1,6 @@
 """Remove only newer intent tables when constructing historical synthetic schemas."""
 def without_forgetting_schema(connection):
-    for table in ('forgetting_request_targets','forgetting_request_heads','forgetting_request_revisions','forgetting_requests'):
+    for table in ('forgetting_source_blocks','forgetting_local_stops','forgetting_request_targets','forgetting_request_heads','forgetting_request_revisions','forgetting_requests'):
         connection.execute('DROP TABLE IF EXISTS '+table)
+    connection.execute("DELETE FROM platform_meta WHERE key='migration_45_digest'")
     connection.execute("DELETE FROM platform_meta WHERE key='migration_44_digest'")

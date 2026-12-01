@@ -102,6 +102,8 @@ class ToolService:
         self.forgetting_plans=ForgettingPlans(store)
         from .forgetting_requests import ForgettingRequests
         self.forgetting_requests=ForgettingRequests(store,self.forgetting_plans)
+        from .forgetting_stop import ForgettingStop
+        self.forgetting_stop=ForgettingStop(self.forgetting_requests)
         from .processing import CacheProcessing
         self.processing=CacheProcessing(store)
         from .profiles import Profiles
@@ -204,6 +206,7 @@ class ToolService:
             'cache_processing_get':(self.processing.bindings_get,'Read exact per-file compression and extraction Skill releases. Missing bindings are effective defaults, not persisted changes.'),
             'cache_processing_set':(self.processing.bindings_set,'CAS-bind both compress and extract purposes to exact published Skill revisions. Drafts cannot run. Existing queued jobs retain their pinned releases.'),
             'skill_history':(self.processing.skill_history,'Page immutable processing Skill draft and publication history; built-in templates remain revision zero.'),
+            'forgetting_local_stop_apply':(self.forgetting_stop.apply,'Maintenance-only explicit local source-use stop for a recorded intent and unchanged signed original scope. Requires confirm_local_stop=true. Atomically blocks exact source revisions, suppresses unsupported recall/body projections and fences direct jobs. Other currently eligible evidence may preserve shared facts. Retained database records, external copies, Agent contexts and backups are NOT erased; admitted requests cannot be cancelled. No external deletion or content purge.'),
             'forgetting_request_record':(self.forgetting_requests.record,'Maintenance-only record of current complete signed metadata review and exact target revisions. Explicit confirm_record_only=true records intent, not approval, withdrawal, deletion or cleanup. Refuses changed/incomplete/overlapping active targets. Idempotent original receipt plus current durable state.'),
             'forgetting_request_get':(self.forgetting_requests.get,'Maintenance-only durable request state, exact targets and immutable non-secret history. Optional metadata snapshot and live comparison. Survives restart; recorded/cancelled are intent states, never erased or approved.'),
             'forgetting_request_list':(self.forgetting_requests.list,'Maintenance-only bounded scope-local list of durable recorded/cancelled forgetting intents. No deletion or cleanup execution.'),
@@ -421,7 +424,7 @@ class ToolService:
                 if key == 'session': continue
                 if key == 'entities' and name == 'legacy_fact_read':
                     properties[key] = {'type':['array','null'],'items':{'type':'string','minLength':1,'maxLength':500},'minItems':1,'maxItems':20}
-                elif key=='review' and name in ('source_forgetting_plan_check','forgetting_request_record'):
+                elif key=='review' and name in ('source_forgetting_plan_check','forgetting_request_record','forgetting_local_stop_apply'):
                     properties[key]={'type':'object','description':'Original complete signed metadata review from source_forgetting_plan_preview, unchanged. Not deletion authorization.'}
                 elif name=='source_descendants' and key in ('max_nodes','max_edges','max_depth','max_restore_candidates'):
                     properties[key]={'type':'integer','minimum':1,'maximum':{'max_nodes':500,'max_edges':2000,'max_depth':40,'max_restore_candidates':10000}[key]}
@@ -431,7 +434,7 @@ class ToolService:
                     properties[key]={'type':'object','description':'Exact non-secret native plugin settings. Reuse existing endpoints/paths and secret references, never credential values.'}
                 elif key == 'entity_ids':
                     properties[key] = {'type':['array','null'],'items':{'type':'string'},'maxItems':80,'uniqueItems':True}
-                elif key in {'apply_assessment','retryable','published','auto_compress','force','frozen','allow_create','enabled','include_candidates','confirm_record_only','include_snapshot','check_current'}:
+                elif key in {'apply_assessment','retryable','published','auto_compress','force','frozen','allow_create','enabled','include_candidates','confirm_record_only','include_snapshot','check_current','confirm_local_stop'}:
                     properties[key] = {'type':'boolean'}
                 elif key in {'lease_seconds','fencing_token'}:
                     properties[key] = {'type':'integer','minimum':1}
