@@ -246,6 +246,34 @@ class UpstreamVault:
             row=self.db.execute('SELECT c.state,c.revision,h.generation AS grant_id FROM upstream_credentials c LEFT JOIN upstream_grant_heads h USING(reference) WHERE c.reference=?',(reference,)).fetchone()
             if row is None:fail('GATEWAY_OAUTH_REAUTH_REQUIRED','No authorization exists for this reference')
             return dict(row)
+    @contextmanager
+    def original_guard_check(self,session,reference):
+        """Metadata-only observation under the exact existing nonblocking lock.
+
+        No token columns, refresh, recovery writes, or replacement guard. This
+        observation never authorizes service resumption or proves remote state.
+        """
+        self._owner(session)
+        def read():
+            row=self.db.execute('SELECT c.guard_id,c.guard_json,c.binding_json,c.state,c.revision,c.expires_at,h.generation AS grant_id FROM upstream_credentials c LEFT JOIN upstream_grant_heads h USING(reference) WHERE c.reference=?',(reference,)).fetchone()
+            if row is None:fail('GATEWAY_OAUTH_REAUTH_REQUIRED','No original authorization exists for this reference')
+            return dict(row)
+        with self.transaction():before=read()
+        with self.guards.lease(before['guard_id'],expected=json.loads(before['guard_json'])) as lease:
+            with self.transaction():
+                current=read();lease.check()
+                if current!=before:fail('REVISION_CONFLICT','Original authorization changed during the check')
+                refreshes=self.db.execute("SELECT count(*) FROM upstream_refresh_attempts WHERE reference=? AND state='pending'",(reference,)).fetchone()[0]
+                authorizations=self.db.execute("SELECT count(*) FROM upstream_authorizations WHERE reference=? AND state IN ('pending','exchanging')",(reference,)).fetchone()[0]
+                result={'state':current['state'],'credential_revision':current['revision'],'grant_id':current['grant_id'],
+                    'client_binding_digest':digest(json.loads(current['binding_json'])),'guard_digest':digest(lease.metadata),
+                    'access_expired':current['expires_at']<=self.clock(),'pending_refreshes':refreshes,'pending_authorizations':authorizations,
+                    'original_guard_verified_at_check':True,'token_columns_read':False}
+            # Keep only the original file lease while the caller observes Core;
+            # never hold private SQL while acquiring the Core SQL transaction.
+            yield result
+            lease.check()
+
     def status(self,session,reference):
         self._owner(session)
         with self.transaction():

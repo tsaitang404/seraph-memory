@@ -56,12 +56,23 @@ class BrowserActivationTests(unittest.TestCase):
             self.assertEqual(post('activation-apply',body,False)[0],403)
             self.assertEqual(post('activation-apply',{**body,'grant_id':'forged'})[0],400)
             status,result=post('activation-apply',body);self.assertEqual(status,200);self.assertEqual(result['connection_state']['activation_state'],'bound')
+            self.assertEqual(post('recovery-check',scope,False)[0],403)
+            self.assertEqual(post('recovery-check',{**scope,'operation_id':'not-accepted'})[0],400)
+            status,check=post('recovery-check',scope);self.assertEqual(status,200);self.assertTrue(check['all_current_binding_identities_match']);self.assertFalse(check['ready_for_service_resume'])
             self.assertEqual(post('suspension-preview',scope,False)[0],403)
             status,stop_plan=post('suspension-preview',scope);self.assertEqual(status,200)
             stop_body={**scope,**{k:stop_plan[k] for k in ('plan_digest','core_plan_digest','expires_at')},'reason':'Reviewed local stop','operation_id':'http-suspension'}
             self.assertEqual(post('suspension-apply',stop_body,False)[0],403)
             self.assertEqual(post('activation-apply',stop_body)[0],403)
             status,result=post('suspension-apply',stop_body);self.assertEqual(status,200);self.assertEqual(result['connection_state']['activation_state'],'suspended')
+            from seraph_platform.maintenance import ScopeMaintenance
+            ScopeMaintenance(self.f.store).configure(self.f.owner,self.f.scope,frozen=True,expected_revision=0,reason='HTTP frozen view',operation_id='http-frozen-view')
+            connection=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=10)
+            connection.request('GET','/api/upstream-oauth/connections',headers={'Host':'fictional.invalid','Cookie':COOKIE+'='+cookie})
+            response=connection.getresponse();listed=json.loads(response.read());self.assertEqual(response.status,200);connection.close()
+            self.assertTrue(listed['items'][0]['connection_state']['scope_frozen'])
+            status,check=post('recovery-check',scope);self.assertEqual(status,200);self.assertTrue(check['references'][0]['scope_frozen'])
+            self.assertNotEqual(post('activation-preview',scope)[0],200)
         finally:server.shutdown();thread.join(5);server.server_close()
     def test_account_revoked_after_grant_read_is_rechecked_before_commit(self):
         from unittest.mock import patch
@@ -81,6 +92,23 @@ class BrowserActivationTests(unittest.TestCase):
         self.assertEqual(replay['receipt'],result['receipt'])
         self.assertEqual(replay['connection_state']['activation_state'],'identity_changed')
         self.assertNotEqual(replay['connection_state']['grant_id'],replay['receipt']['grant_id'])
+    def test_recovery_check_revalidates_original_browser_after_observation(self):
+        from unittest.mock import patch
+        from seraph_platform.upstream_activation import GatewayActivation
+        original=GatewayActivation.recovery_check
+        def reset(api,*args,**kwargs):
+            result=original(api,*args,**kwargs);self.f.accounts.reset_password('admin','fictional-observation-reset-123');return result
+        with patch.object(GatewayActivation,'recovery_check',reset):
+            with self.assertRaises(LoginError):self.b.recovery_check(self.identity,self.f.scope,'existing')
+    def test_browser_can_check_a_frozen_scope_without_resuming_it(self):
+        from seraph_platform.maintenance import ScopeMaintenance
+        self.apply();m=ScopeMaintenance(self.f.store)
+        m.configure(self.f.owner,self.f.scope,frozen=True,expected_revision=0,reason='Browser recovery fixture',operation_id='browser-frozen-check')
+        items=self.b.connections(self.identity)['items'];self.assertEqual(len(items),1);self.assertTrue(items[0]['connection_state']['scope_frozen'])
+        self.assertEqual(items[0]['connection_state']['maintenance_revision'],1)
+        result=self.b.recovery_check(self.identity,self.f.scope,'existing')
+        self.assertTrue(result['references'][0]['scope_frozen']);self.assertTrue(m.get(self.f.owner,self.f.scope)['frozen'])
+        self.assertFalse(result['ready_for_service_resume'])
     def test_other_account_connection_is_blocked_until_core_commit(self):
         import sqlite3
         plan=self.preview();events=[];observed=[]

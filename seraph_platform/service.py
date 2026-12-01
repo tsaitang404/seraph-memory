@@ -116,6 +116,7 @@ class ToolService:
         self.gateway_recovery=GatewayRecovery(store,self.gateway_router.executors)
         self.upstream_authorization=None
         self.tools = {
+            'gateway_oauth_recovery_check':(self._oauth_recovery_check,'Original owner checks exact existing private guard, metadata-only grant identity and complete shared Core bindings. Nonblocking local observation; no tokens read, network, refresh, activation or service-resume authorization. Missing or busy original guards are refused, never recreated.'),
             'gateway_oauth_suspension_preview':(self._oauth_suspension_preview,'Original owner reviews complete shared references before local suspension. No upstream revocation or network. Existing issued calls are not declared cancelled.'),
             'gateway_oauth_suspension_apply':(self._oauth_suspension_apply,'Original owner atomically suspends reviewed existing references and invalidates old routing revisions. No token deletion, remote revocation, new permissions or static fallback. In-flight calls retain native outcome/unknown receipts; resumption requires ready grant review and fresh tool policies.'),
             'gateway_oauth_activation_preview':(self._oauth_activation_preview,'Original vault owner reviews the complete existing shared-reference set, ready grant identity, exact private guard and all affected Core revisions, including explicit resumption after suspension. No network, registration or route enablement. Requires explicitly configured native host.'),
@@ -348,6 +349,9 @@ class ToolService:
     def _oauth_activation_apply(self,session,scope_id,*,upstream_id,plan_digest,reason,operation_id):
         if self.upstream_authorization is None:fail('GATEWAY_OAUTH_HOST_REQUIRED','Prepare the existing provider in the native host first')
         return self.upstream_authorization.activation_apply(session,scope_id,upstream_id=upstream_id,plan_digest=plan_digest,reason=reason,operation_id=operation_id)
+    def _oauth_recovery_check(self,session,scope_id,*,upstream_id):
+        if self.upstream_authorization is None:fail('GATEWAY_OAUTH_HOST_REQUIRED','Prepare the original native host first')
+        return self.upstream_authorization.recovery_check(session,scope_id,upstream_id=upstream_id)
     def _oauth_suspension_preview(self,session,scope_id,*,upstream_id):
         if self.upstream_authorization is None:fail('GATEWAY_OAUTH_HOST_REQUIRED','Prepare the original native host first')
         return self.upstream_authorization.suspension_preview(session,scope_id,upstream_id=upstream_id)
@@ -508,7 +512,7 @@ class ToolService:
         except TypeError: fail('INPUT_INVALID', 'Tool arguments do not match its schema.')
         from .core import request_authority
         permissions=credential.permissions
-        if permissions is None and name in ('gateway_oauth_activation_preview','gateway_oauth_activation_apply','gateway_oauth_suspension_preview','gateway_oauth_suspension_apply'):permissions=frozenset({'read','write','accept','work','maintenance','admin'})
+        if permissions is None and name in ('gateway_oauth_recovery_check','gateway_oauth_activation_preview','gateway_oauth_activation_apply','gateway_oauth_suspension_preview','gateway_oauth_suspension_apply'):permissions=frozenset({'read','write','accept','work','maintenance','admin'})
         with request_authority(credential.scope_ids,permissions):return method(Session(credential.principal_id), **arguments)
 
 

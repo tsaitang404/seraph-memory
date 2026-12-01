@@ -22,12 +22,12 @@ def authorization_binding(store,scope,key,*,allow_suspended=False):
 
 class GatewayActivation:
     def __init__(self,vault,client):self.vault=vault;self.client=client;self.store=vault.platform;self.gateway=Gateway(self.store)
-    def _reference(self,session,scope,key):
+    def _reference(self,session,scope,key,*,permission="write"):
         with self.store._lock:
             if self.store.db.in_transaction:fail('GATEWAY_TRANSACTION','Activation must start outside an existing Core transaction')
         self.vault._owner(session)
         with self.store.transaction():
-            self.store._authorize(session,scope,'write');row=self.gateway._row(scope,key)
+            self.store._authorize(session,scope,permission);row=self.gateway._row(scope,key)
             return json.loads(row['config_json'])['credential_ref']
     def _grant(self,reference,lease):
         with self.vault.transaction():
@@ -46,7 +46,7 @@ class GatewayActivation:
             config=json.loads(row['config_json'])
             if config['credential_ref']!=grant['reference']:continue
             if allowed_scopes is not None and row['scope_id'] not in allowed_scopes:fail('FORBIDDEN','Shared reference has uses outside this account ceiling')
-            self.store._authorize(session,row['scope_id'],'write');plugin=self.gateway.plugins.require(session,row['scope_id'],'gateway','upstreams.configure')
+            self.store._authorize(session,row['scope_id'],'maintenance' if transition=='recovery_check' else 'write');plugin=self.gateway.plugins.require(session,row['scope_id'],'gateway','upstreams.configure')
             if row['owner_principal_id']!=self.vault.owner or config['auth']!='bearer' or config['endpoint']!=grant['resource']:fail('GATEWAY_OAUTH_BINDING','Every shared reference must retain the same existing owner and exact resource')
             previous=self.store.db.execute('SELECT * FROM gateway_authorization_bindings WHERE scope_id=? AND upstream_id=? AND upstream_revision=?',(row['scope_id'],row['upstream_id'],row['revision'])).fetchone()
             active=previous is not None and previous['state']=='active' and all(previous[k]==v for k,v in grant.items());all_active=all_active and active
@@ -94,6 +94,30 @@ class GatewayActivation:
                 return result
 
 
+    def recovery_check(self,session,scope,key,*,allowed_scopes=None):
+        ceiling=_authority.get()
+        if ceiling is not None:allowed_scopes=sorted(ceiling[0] if allowed_scopes is None else ceiling[0]&set(allowed_scopes))
+        reference=self._reference(session,scope,key,permission='maintenance')
+        with self.vault.original_guard_check(session,reference) as private:
+            if private['client_binding_digest']!=digest(self.client.binding()):fail('GATEWAY_OAUTH_BINDING','Check the same prepared existing client')
+            grant={k:private[k] for k in ('grant_id','client_binding_digest','guard_digest')}
+            grant.update(reference=reference,resource=self.client.resource,owner_principal_id=self.vault.owner)
+            with self.store.transaction():
+                plan=self._plan(session,scope,key,grant,allowed_scopes,transition='recovery_check')
+                references=[]
+                for item in plan['references']:
+                    bound=self.store.db.execute('SELECT * FROM gateway_authorization_bindings WHERE scope_id=? AND upstream_id=? AND upstream_revision=?',(item['scope_id'],item['upstream_id'],item['upstream_revision'])).fetchone()
+                    matches=bound is not None and private['grant_id'] is not None and all(bound[k]==v for k,v in grant.items())
+                    from .maintenance import ScopeMaintenance
+                    maintenance=ScopeMaintenance(self.store).get(session,item['scope_id'])
+                    references.append({**item,'authorization_identity_matches':matches,'scope_frozen':maintenance['frozen'],'maintenance_revision':maintenance['revision']})
+                result={'schema':'seraph.upstream-recovery-check/1','references':references,
+                    'authorization':private,'all_current_binding_identities_match':all(r['authorization_identity_matches'] for r in references),
+                    'unresolved_calls':len(plan['blocking_calls']),'unfinished_jobs':len(plan['blocking_jobs']),
+                    'network_request_made':False,'remote_authorization_verified':False,'ready_for_service_resume':False,
+                    'activation_performed':False,'checked_state_is_not_resume_authorization':True}
+            return result
+
     def _suspension_grant(self,session,scope,key):
         reference=self._reference(session,scope,key)
         with self.store.transaction():
@@ -139,6 +163,7 @@ class ActivatedResolver:
         entry=self.providers.get((scope,key))
         if entry is None:fail('GATEWAY_OAUTH_HOST_REQUIRED','Prepare this exact existing provider first')
         return GatewayActivation(self.vault,entry[0])
+    def recovery_check(self,session,scope_id,*,upstream_id):return self._activation(scope_id,upstream_id).recovery_check(session,scope_id,upstream_id)
     def activation_preview(self,session,scope_id,*,upstream_id):return self._activation(scope_id,upstream_id).preview(session,scope_id,upstream_id)
     def activation_apply(self,session,scope_id,*,upstream_id,plan_digest,reason,operation_id):return self._activation(scope_id,upstream_id).apply(session,scope_id,upstream_id,plan_digest=plan_digest,reason=reason,operation_id=operation_id)
     def suspension_preview(self,session,scope_id,*,upstream_id):return self._activation(scope_id,upstream_id).suspension_preview(session,scope_id,upstream_id)

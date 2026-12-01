@@ -46,11 +46,11 @@ class UpstreamWeb:
     def status(self,identity):
         account,session,owner=self._identity(identity,owner=False)
         return {'enabled':True,'is_owner':owner,'activation_available':self._activation_enabled(),'callback':self.origin+'/oauth/upstream/callback'}
-    def _snapshot(self,identity,scope,upstream):
+    def _snapshot(self,identity,scope,upstream,*,permission="write"):
         account,session,_=self._identity(identity)
         if scope not in json.loads(account['scopes_json']) or (scope,upstream) not in self.providers:fail('NOT_FOUND','No prepared upstream exists in this authorized space')
         with self.service.store.transaction():
-            self.service.store._authorize(session,scope,'write');plugin=self.gateway.plugins.require(session,scope,'gateway','upstreams.configure')
+            self.service.store._authorize(session,scope,permission);plugin=self.gateway.plugins.require(session,scope,'gateway','upstreams.configure')
             current=self.gateway.get(session,scope,upstream_id=upstream);config=current['config'];template,rights=self.providers[(scope,upstream)]
             if config['auth']!='bearer' or template.resource!=config['endpoint']:fail('GATEWAY_OAUTH_BINDING','Reuse the existing exact endpoint and credential reference')
             refs=[]
@@ -72,7 +72,8 @@ class UpstreamWeb:
         return GatewayActivation(self.vault,entry[0])
     def connection_state(self,identity,scope,upstream):
         from .upstream_activation import authorization_binding
-        snapshot,account,session=self._snapshot(identity,scope,upstream)
+        from .maintenance import ScopeMaintenance
+        snapshot,account,session=self._snapshot(identity,scope,upstream,permission="maintenance")
         try:private=self.vault.summary(session,snapshot['reference'])
         except PlatformError as error:
             if error.code=='GATEWAY_OAUTH_REAUTH_REQUIRED':private={'state':'not_authorized','grant_id':None}
@@ -81,6 +82,7 @@ class UpstreamWeb:
         except (ValueError,OSError,sqlite3.Error):private={'state':'unavailable','grant_id':None}
         with self.service.store.transaction():
             current=self.gateway.get(session,scope,upstream_id=upstream)
+            maintenance=ScopeMaintenance(self.service.store).get(session,scope)
             try:bound=authorization_binding(self.service.store,scope,upstream,allow_suspended=True)
             except PlatformError as error:
                 if error.code!='GATEWAY_OAUTH_ACTIVATION_REQUIRED':raise
@@ -88,7 +90,15 @@ class UpstreamWeb:
                 changed=True
             else:changed=False
             state='suspended' if bound is not None and bound['state']=='suspended' else 'authorization_unavailable' if private['state']=='unavailable' else 'configuration_changed' if changed else 'not_activated' if bound is None else 'bound' if bound['grant_id']==private.get('grant_id') else 'authorization_unavailable' if private.get('grant_id') is None else 'identity_changed'
-        return {'authorization_state':private['state'],'grant_id':private.get('grant_id'),'activation_state':state,'upstream_revision':current['revision'],'tools_state':current['state'],'binding_metadata_only':True,'business_readiness_verified':False}
+        return {'scope_frozen':maintenance['frozen'],'maintenance_revision':maintenance['revision'],'authorization_state':private['state'],'grant_id':private.get('grant_id'),'activation_state':state,'upstream_revision':current['revision'],'tools_state':current['state'],'binding_metadata_only':True,'business_readiness_verified':False}
+    def recovery_check(self,identity,scope,upstream):
+        snapshot,account,session=self._snapshot(identity,scope,upstream,permission="maintenance")
+        result=self._activation(scope,upstream).recovery_check(session,scope,upstream,allowed_scopes=sorted(json.loads(account['scopes_json'])))
+        # An observation is not a commit guard. Revalidate this same account
+        # before returning; no report can authorize later activation.
+        current,_,_=self._identity(identity)
+        if current['revision']!=account['revision']:fail('REVISION_CONFLICT','The account changed during this check')
+        return result
     def _review_signature(self,identity,account,scope,upstream,core_digest,expires_at,transition="activate"):
         value={'transition':transition,'scope_id':scope,'upstream_id':upstream,'core_plan_digest':core_digest,'expires_at':expires_at,'account_revision':account['revision']}
         return hmac.new(identity['digest'].encode(),encode(value).encode(),hashlib.sha256).hexdigest()
@@ -122,7 +132,7 @@ class UpstreamWeb:
         account,session,_=self._identity(identity);items=[]
         for scope,upstream in sorted(self.providers):
             if scope not in json.loads(account['scopes_json']):continue
-            snapshot,_,_=self._snapshot(identity,scope,upstream);items.append({'scope_id':scope,'upstream_id':upstream,'name':snapshot['name'],'resource':snapshot['binding'][0],'connection_state':self.connection_state(identity,scope,upstream)})
+            snapshot,_,_=self._snapshot(identity,scope,upstream,permission='maintenance');items.append({'scope_id':scope,'upstream_id':upstream,'name':snapshot['name'],'resource':snapshot['binding'][0],'connection_state':self.connection_state(identity,scope,upstream)})
         return {'items':items,'activation_available':self._activation_enabled()}
     def preview(self,identity,scope,upstream):
         snapshot,account,session=self._snapshot(identity,scope,upstream)
@@ -195,6 +205,9 @@ class UpstreamWebHTTP:
                     required={'scope_id','upstream_id'}|({'plan_digest'} if path.endswith('/begin') else set())
                     if set(body)!=required:raise ValueError('Fields')
                     result=self.broker.begin(identity,body['scope_id'],body['upstream_id'],body['plan_digest']) if path.endswith('/begin') else self.broker.preview(identity,body['scope_id'],body['upstream_id'])
+                elif path=='/api/upstream-oauth/recovery-check':
+                    if set(body)!={'scope_id','upstream_id'}:raise ValueError('Fields')
+                    result=self.broker.recovery_check(identity,body['scope_id'],body['upstream_id'])
                 elif path in ('/api/upstream-oauth/activation-preview','/api/upstream-oauth/activation-apply','/api/upstream-oauth/suspension-preview','/api/upstream-oauth/suspension-apply'):
                     required={'scope_id','upstream_id'}|({'plan_digest','core_plan_digest','expires_at','reason','operation_id'} if path.endswith('-apply') else set())
                     if set(body)!=required:raise ValueError('Fields')
