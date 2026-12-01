@@ -11,17 +11,21 @@ class VerificationConsumer:
 
     Reports are proposals only. An ambiguous report stays in memory for explicit
     exact retry; never retry a claim or rerun an evaluator to guess its outcome.
-    This object is single-flight and does not persist evidence or credentials.
+    This object is single-flight. Optional delivery persists bounded proposals,
+    never evidence bodies or credentials.
     """
-    def __init__(self, client, evaluator, *, lease_seconds=60, evidence_bytes=524288):
+    def __init__(self, client, evaluator, *, lease_seconds=60, evidence_bytes=524288, delivery=None):
         if (not callable(evaluator) or type(lease_seconds) is not int or not 1<=lease_seconds<=3600
                 or type(evidence_bytes) is not int or not 1<=evidence_bytes<=1048576):
             raise ClientError('CLIENT_CONFIGURATION')
+        if delivery is not None and delivery.binding_id!=client.binding_id:raise ClientError('DELIVERY_BINDING_MISMATCH')
+        self.delivery=delivery
         self.client=client;self.evaluator=evaluator;self.lease_seconds=lease_seconds
-        self.evidence_bytes=evidence_bytes;self._pending=None;self._busy=False
+        self.evidence_bytes=evidence_bytes;self._pending=delivery.pending_report() if delivery is not None else None;self._busy=False
 
     def _submit(self):
         # Copy on every attempt so a transport cannot mutate the saved request.
+        if self.delivery is not None:self.delivery.enqueue_report(self._pending)
         result=self.client.call('verification_report',copy.deepcopy(self._pending))
         expected={key:value for key,value in self._pending.items() if key not in ('job_id','fencing_token')}
         if (not isinstance(result,dict) or result.get('id')!=self._pending['job_id']
@@ -34,12 +38,15 @@ class VerificationConsumer:
                     or not isinstance(saved.get('adjudication_job_id'),str) or not saved['adjudication_job_id']):
                 raise ClientError('CLIENT_RESPONSE_INVALID')
         elif saved is not None:raise ClientError('CLIENT_RESPONSE_INVALID')
+        summary={'state':'reported' if result['state']=='succeeded' else 'superseded',
+                 'job_id':result['id'],'job_state':result['state'],'assessment_applied':False}
+        if self.delivery is not None:self.delivery.acknowledge(self._pending,summary)
         self._pending=None
-        return {'state':'reported' if result['state']=='succeeded' else 'superseded',
-                'job_id':result['id'],'job_state':result['state'],'assessment_applied':False}
+        return summary
 
     def retry_report(self):
         if self._busy:raise ClientError('CLIENT_BUSY')
+        if self._pending is None and self.delivery is not None:self._pending=self.delivery.pending_report()
         if self._pending is None:return {'state':'no_pending_report'}
         self._busy=True
         try:return self._submit()
@@ -47,6 +54,7 @@ class VerificationConsumer:
 
     def run_once(self):
         if self._busy:raise ClientError('CLIENT_BUSY')
+        if self._pending is None and self.delivery is not None:self._pending=self.delivery.pending_report()
         if self._pending is not None:return {'state':'report_retry_required'}
         self._busy=True
         try:

@@ -117,6 +117,75 @@ class ConsumerTests(unittest.TestCase):
         self.assertEqual(self.f.fixture.store.db.execute("SELECT count(*) FROM jobs WHERE kind='knowledge.adjudicate'").fetchone()[0],0)
         self.assertEqual(self.f.client.call('knowledge_review_get',{'assertion_id':self.claim['assertion_id']})['status'],'needs_review')
 
+    def test_durable_report_recovers_in_new_process_after_lost_success(self):
+        import json,subprocess,sys
+        from pathlib import Path
+        from seraph_platform.verification_delivery import VerificationDelivery
+        real=self.f.client;f=self.f.fixture
+        path=Path(f.temp.name)/'verification-delivery.db'
+        class Lost:
+            binding_id=real.binding_id
+            def call(self,name,args):
+                result=real.call(name,args)
+                if name=='verification_report':raise ClientError('CLIENT_TRANSPORT_ERROR')
+                return result
+        lost=Lost();journal=VerificationDelivery(path,lost)
+        try:
+            consumer=VerificationConsumer(lost,self.evaluator,delivery=journal)
+            with self.assertRaises(ClientError):consumer.run_once()
+            self.assertEqual(journal.status()['pending'],1)
+        finally:journal.close()
+        script="""import json,sys
+from seraph_platform.client import PlatformClient
+from seraph_platform.verification_delivery import VerificationDelivery
+from seraph_platform.verification_consumer import VerificationConsumer
+v=json.load(sys.stdin)
+client=PlatformClient(v['endpoint'],v['scope'],'secret://agent',lambda _:v['token'])
+journal=VerificationDelivery(v['path'],client)
+def forbidden(*_):raise AssertionError('Evaluator must not run during recovery')
+try:
+ c=VerificationConsumer(client,forbidden,delivery=journal)
+ assert c.run_once()=={'state':'report_retry_required'}
+ r=c.retry_report();assert r['state']=='reported' and not r['assessment_applied']
+ assert journal.status()['pending']==0
+ print(json.dumps(r))
+finally:journal.close()
+"""
+        run=subprocess.run([sys.executable,'-B','-c',script],input=json.dumps({'endpoint':f'http://127.0.0.1:{f.server.server_port}','scope':f.scope,'token':f.token,'path':str(path)}),text=True,capture_output=True,timeout=15)
+        self.assertEqual(run.returncode,0,run.stderr)
+        self.assertEqual(json.loads(run.stdout)['job_state'],'succeeded')
+        reopened=VerificationDelivery(path,real)
+        try:self.assertIsNone(reopened.pending_report());self.assertEqual(reopened.status()['total'],1)
+        finally:reopened.close()
+        self.assertNotIn(f.token,path.read_bytes().decode('latin1'))
+        self.assertEqual(f.store.db.execute("SELECT count(*) FROM jobs WHERE kind='knowledge.adjudicate'").fetchone()[0],1)
+
+    def test_journal_failure_prevents_network_report_even_on_explicit_retry(self):
+        real=self.f.client;calls=[]
+        class Recording:
+            binding_id=real.binding_id
+            def call(self,name,args):calls.append(name);return real.call(name,args)
+        class FailedJournal:
+            binding_id=real.binding_id
+            def pending_report(self):return None
+            def enqueue_report(self,args):raise OSError('Synthetic journal unavailable')
+        consumer=VerificationConsumer(Recording(),self.evaluator,delivery=FailedJournal())
+        with self.assertRaises(OSError):consumer.run_once()
+        with self.assertRaises(OSError):consumer.retry_report()
+        self.assertNotIn('verification_report',calls)
+        self.assertEqual(self.f.fixture.store.db.execute("SELECT count(*) FROM jobs WHERE kind='knowledge.adjudicate'").fetchone()[0],0)
+
+    def test_journal_binding_and_private_file_requirements(self):
+        from pathlib import Path
+        from seraph_platform.client import PlatformClient
+        from seraph_platform.verification_delivery import VerificationDelivery
+        f=self.f.fixture;path=Path(f.temp.name)/'report-private.db'
+        journal=VerificationDelivery(path,self.f.client);journal.close()
+        other=PlatformClient(f'http://127.0.0.1:{f.server.server_port}',f.scope,'secret://different-reference',lambda _:f.token)
+        with self.assertRaises(ClientError):VerificationDelivery(path,other)
+        path.chmod(0o644)
+        with self.assertRaises(ClientError):VerificationDelivery(path,self.f.client)
+
 
 def load_tests(loader,tests,pattern):
     return loader.loadTestsFromTestCase(ConsumerTests)
