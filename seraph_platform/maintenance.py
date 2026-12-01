@@ -18,7 +18,7 @@ class ScopeMaintenance:
 
     def get(self,session,scope_id):
         with self.store.transaction():
-            self.store._authorize(session,scope_id,'read')
+            self.store._authorize(session,scope_id,'read',recovery_metadata=True)
             return self._read(scope_id)
 
     def _remote_quiet(self,scope):
@@ -47,6 +47,9 @@ class ScopeMaintenance:
                 old=self._read(scope_id)
                 if old['revision']!=expected_revision:fail('REVISION_CONFLICT','Maintenance state changed; read it again.')
                 if old['frozen']==frozen:return {**old,'changed':False,'fresh_read_required':True}
+                from .forgetting_catalog import ForgettingCatalog
+                recovery=ForgettingCatalog(self.store)
+                proof=recovery.before_unfreeze(session,scope_id,old['revision']) if not frozen else None
                 interrupted=[]
                 if frozen:
                     self._remote_quiet(scope_id)
@@ -64,5 +67,6 @@ class ScopeMaintenance:
                 self.store.db.execute('INSERT INTO scope_maintenance_revisions VALUES (?,?,?,?,?,?,?,?,?)',
                     (scope_id,new,int(frozen),reason,encode(interrupted),watermark,session.principal_id,operation_id,self.store.clock()))
                 self.store.db.execute('INSERT INTO scope_maintenance_heads VALUES (?,?) ON CONFLICT(scope_id) DO UPDATE SET revision=excluded.revision',(scope_id,new))
+                recovery.released(session,scope_id,proof,new,reason,operation_id)
                 return {**self._read(scope_id),'changed':True,'fresh_read_required':True}
             return self.store._command(session,scope_id,'maintenance',operation_id,'scope.maintenance_configure',payload,action)

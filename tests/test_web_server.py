@@ -117,6 +117,23 @@ class WebsiteTests(unittest.TestCase):
         replay=call('forgetting_stop_replay_apply',dict(args,review=review,reason='Verify existing fictional stop',operation_id='replay',confirm_local_replay=True))
         self.assertTrue(replay['receipt']['already_present']);self.assertTrue(replay['current_scope_frozen'])
         self.assertEqual(replay['receipt']['replay_actor_id'],self.owner.principal_id)
+    def test_armed_recovery_keeps_scope_metadata_visible_and_blocks_content_until_unfreeze(self):
+        from seraph_platform.maintenance import ScopeMaintenance
+        source=self.store.record_source(self.owner,self.scope,system='fixture',external_id='gate',content='Fictional recovery content',operation_id='gate-source')
+        token,csrf=self.login()
+        def call(name,args):
+            status,body,_=self.request('/api/call',{'name':name,'arguments':{'scope_id':self.scope,**args}},token=token,csrf=csrf)
+            return status,json.loads(body)
+        ScopeMaintenance(self.store).configure(self.owner,self.scope,frozen=True,expected_revision=0,reason='Fictional recovery',operation_id='freeze')
+        status,body=call('forgetting_stop_catalog_export',{});self.assertEqual(status,200);exported=body['result']
+        status,body=call('forgetting_recovery_arm',{'catalog':exported['catalog'],'expected_catalog_digest':exported['catalog_digest'],'reason':'Require complete fictional catalog','operation_id':'arm','confirm_read_barrier':True});self.assertEqual(status,200)
+        self.assertTrue(body['result']['current']['ordinary_reads_blocked'])
+        self.assertEqual(call('source_get',{'source_id':source['source_id'],'source_revision':1})[0],400)
+        status,body,_=self.request('/api/scopes',token=token);self.assertEqual(status,200)
+        self.assertTrue(json.loads(body)['items'][0]['recovery_required'])
+        status,body=call('scope_maintenance_get',{});self.assertEqual(status,200);self.assertTrue(body['result']['frozen'])
+        status,body=call('scope_maintenance_configure',{'frozen':False,'expected_revision':1,'reason':'Pinned empty catalog verified','operation_id':'unfreeze'});self.assertEqual(status,200);self.assertFalse(body['result']['frozen'])
+        self.assertEqual(call('source_get',{'source_id':source['source_id'],'source_revision':1})[0],200)
     def test_anonymous_assets_do_not_include_knowledge(self):
         status,body,headers=self.request('/');self.assertEqual(status,200);self.assertIn(b'login-form',body)
         self.assertEqual(headers['Cache-Control'],'no-store');self.assertIn("frame-ancestors 'none'",headers['Content-Security-Policy'])

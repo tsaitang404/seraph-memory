@@ -15,7 +15,7 @@ class Node {
 const walk=n=>[n,...n.children.flatMap(walk)];
 const flush=()=>new Promise(setImmediate);
 async function until(predicate){for(let i=0;i<30&&!predicate();i++)await flush();assert.ok(predicate(),'application did not reach the expected state');}
-function harness({saved=null,empty=false,deferA=false,blockedStorage=false,reverseList=false}={}){
+function harness({saved=null,empty=false,deferA=false,blockedStorage=false,reverseList=false,recoveryA=false,denyRecoveryA=false,denySourceA=false}={}){
  const elements=new Map(),get=selector=>{if(!elements.has(selector))elements.set(selector,new Node());return elements.get(selector);};
  const nav=get('nav');for(const page of ['overview','profiles','caches','memories','graph','skills','documents','plugins']){const n=new Node('button');n.dataset.page=page;nav.append(n);}
  const storage=new Map(saved?[['seraph.selected-scope/fixture',saved]]:[]),bindings=[],sent=[];let resolveA;
@@ -24,8 +24,8 @@ function harness({saved=null,empty=false,deferA=false,blockedStorage=false,rever
  const globals={document:{querySelector:get,querySelectorAll:selector=>selector==='[data-page]'?walk(nav).filter(n=>n.dataset.page):walk(nav).filter(n=>n.dataset.pluginPage),createElement:(tag)=>new Node(tag)},window,location:{hash:'#caches'},crypto:{randomUUID:()=> 'fixture-operation'},createScopeSession,savedScope,saveScope,
   fetch:async(path,options={})=>{const body=options.body?JSON.parse(options.body):undefined;sent.push({path,body});let value;
    if(path==='/api/session')value={username:'fixture',scope_ids:['a','b'],csrf:'synthetic-csrf'};
-   else if(path==='/api/scopes')value={username:'fixture',items:empty?[]:(reverseList?[{id:'b',name:'空间 B'},{id:'a',name:'空间 A'}]:[{id:'a',name:'空间 A'},{id:'b',name:'空间 B'}])};
-   else if(path==='/api/call'){
+   else if(path==='/api/scopes')value={username:'fixture',items:empty?[]:(reverseList?[{id:'b',name:'空间 B'},{id:'a',name:'空间 A',recovery_required:recoveryA}]:[{id:'a',name:'空间 A',recovery_required:recoveryA},{id:'b',name:'空间 B'}])};
+   else if(path==='/api/call'){if(denySourceA&&body.name==='memory_cache_list'&&body.arguments.scope_id==='a')return {ok:false,status:400,json:async()=>({error:'SOURCE_USE_BLOCKED'})};if(denyRecoveryA&&body.name==='memory_cache_list'&&body.arguments.scope_id==='a')return {ok:false,status:400,json:async()=>({error:'SCOPE_RECOVERY_REQUIRED'})};
     if(body.name==='memory_cache_list'&&body.arguments.scope_id==='a'&&deferA)value=await new Promise(resolve=>resolveA=resolve);
     else value={result:body.name==='plugin_list'?{items:body.arguments.scope_id==='a'?[{manifest:{contributions:['settings.gateway']}}]:[]}:{items:[{name:'cache:'+body.arguments.scope_id}]}};
    }else if(path==='/auth/logout')value={ok:true};else throw Error('Unexpected request '+path);
@@ -43,3 +43,8 @@ test('no readable spaces displays an empty state without making scoped calls',as
 test('late unauthorized reply from a discarded space cannot log out the current space',async()=>{const h=harness({deferA:true});await until(h.hasDeferred);await h.select('b');await until(()=>h.get('#view').children.some(n=>n.textContent==='cache:b'));h.resolveA({__status:401,body:{error:'LOGIN_REQUIRED'}});await flush();assert.equal(h.get('#app').hidden,false);assert.equal(h.get('#login').hidden,true);assert.equal(h.get('#scope-selector').value,'b');assert.equal(h.get('#view').children.some(n=>n.textContent==='cache:b'),true);});
 
 test('new display sorting preserves the previous account default when no preference exists',async()=>{const h=harness({reverseList:true});await until(()=>h.get('#view').children.some(n=>n.textContent==='cache:a'));assert.equal(h.get('#scope-selector').value,'a');assert.equal(h.get('#scope-selector').children[0].value,'b');});
+
+test('recovery-pinned space remains authenticated and does not request content or plugin data',async()=>{const h=harness({recoveryA:true});await until(()=>h.get('#view').children.some(n=>walk(n).some(v=>v.textContent==='恢复核对中')));assert.equal(h.get('#app').hidden,false);assert.equal(h.get('#login').hidden,true);assert.equal(h.sent.some(v=>v.path==='/api/call'),false);assert.equal(h.get('#scope-selector').value,'a');await h.select('b');await until(()=>h.get('#view').children.some(n=>n.textContent==='cache:b'));});
+test('new recovery denial after session loading pauses the space instead of logging out',async()=>{const h=harness({denyRecoveryA:true});await until(()=>h.get('#view').children.some(n=>walk(n).some(v=>v.textContent==='恢复核对中')));assert.equal(h.get('#app').hidden,false);assert.equal(h.get('#login').hidden,true);assert.equal(h.sent.filter(v=>v.path==='/api/call'&&v.body.name==='memory_cache_list').length,1);assert.equal(h.sent.some(v=>v.path==='/api/call'&&v.body.name==='plugin_list'),false);});
+
+test('stopped content during initial rendering does not invalidate a successful login',async()=>{const h=harness({denySourceA:true});await until(()=>h.get('#message').textContent.includes('已停止使用'));assert.equal(h.get('#app').hidden,false);assert.equal(h.get('#login').hidden,true);await h.select('b');await until(()=>h.get('#view').children.some(n=>n.textContent==='cache:b'));});

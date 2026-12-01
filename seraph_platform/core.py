@@ -84,7 +84,7 @@ class Session:
 
 
 class PlatformStore:
-    SCHEMA_VERSION = '45'
+    SCHEMA_VERSION = '46'
 
     def __init__(self, path, *, clock=time.time):
         # Explicit path only. No Hermes defaults, discovery or automatic old-schema migration.
@@ -157,13 +157,13 @@ class PlatformStore:
             elif 'platform_meta' not in tables:
                 fail('DATABASE_INCOMPATIBLE', 'Existing database is not a Seraph platform database; nothing was migrated.')
             version = self.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()
-            if not version or version[0] not in ('1','2','3','4','5','6','7','8','9','10','11','12','13','14','15','16','17','18','19','20','21','22','23','24','25','26','27','28','29','30','31','32','33','34','35','36','37','38','39','40','41','42','43','44',self.SCHEMA_VERSION):
+            if not version or version[0] not in ('1','2','3','4','5','6','7','8','9','10','11','12','13','14','15','16','17','18','19','20','21','22','23','24','25','26','27','28','29','30','31','32','33','34','35','36','37','38','39','40','41','42','43','44','45',self.SCHEMA_VERSION):
                 fail('SCHEMA_VERSION', 'Unsupported platform schema version.')
             checksum = self.db.execute("SELECT value FROM platform_meta WHERE key='schema_digest'").fetchone()
             if not checksum or checksum[0] != schema_digest:
                 fail('SCHEMA_VERSION', 'Schema definition changed without a versioned migration.')
             current = int(version[0])
-            for number in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45):
+            for number in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46):
                 extra_sql = Path(__file__).with_name(f'migration_v{number}.sql').read_text()
                 extra_digest = hashlib.sha256(extra_sql.encode()).hexdigest()
                 if current < number:
@@ -188,6 +188,7 @@ class PlatformStore:
             required.update({'scope_maintenance_heads','scope_maintenance_revisions'})
             required.update({'forgetting_requests','forgetting_request_revisions','forgetting_request_heads','forgetting_request_targets'})
             required.update({'forgetting_local_stops','forgetting_source_blocks'})
+            required.update({'forgetting_recovery_heads','forgetting_recovery_revisions'})
             required.update({'model_configurations','model_configuration_heads'})
             required.update({'session_snapshots','session_snapshot_parts'})
             required.update({'trilium_sync_maps','trilium_sync_baselines','trilium_sync_plans'})
@@ -268,7 +269,7 @@ class PlatformStore:
             fail('FORBIDDEN', 'Administrative identity is required.')
         return principal
 
-    def _authorize(self, session, scope_id, permission):
+    def _authorize(self, session, scope_id, permission, *, recovery_metadata=False):
         ceiling=_authority.get()
         if ceiling is not None:
             if scope_id not in ceiling[0]:fail('NOT_FOUND','Scope is unavailable.')
@@ -284,6 +285,9 @@ class PlatformStore:
         withdrawn=self.db.execute("SELECT 1 FROM import_batches WHERE scope_id=? AND state='rolled_back'",(scope_id,)).fetchone()
         if withdrawn:
             fail('SCOPE_ROLLED_BACK','This isolated import was withdrawn; use migration audit tools.')
+        if permission=='read' and not recovery_metadata:
+            gate=self.db.execute("SELECT 1 FROM forgetting_recovery_heads h JOIN forgetting_recovery_revisions r ON r.scope_id=h.scope_id AND r.revision=h.revision WHERE h.scope_id=? AND r.state='armed'",(scope_id,)).fetchone()
+            if gate:fail('SCOPE_RECOVERY_REQUIRED','Ordinary content reads are paused until the pinned recovery catalog is satisfied')
         if permission not in ('read','maintenance'):
             frozen=self.db.execute('SELECT r.frozen FROM scope_maintenance_heads h JOIN scope_maintenance_revisions r ON r.scope_id=h.scope_id AND r.revision=h.revision WHERE h.scope_id=?',(scope_id,)).fetchone()
             if frozen and frozen[0]:fail('SCOPE_FROZEN','This scope is read-only for maintenance; do not retry writes until it is resumed.')

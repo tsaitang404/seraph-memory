@@ -14,12 +14,12 @@ const controllers=()=>[knowledgeUI,processingUI,settingsUI,profilesUI,pluginsUI,
 const $=s=>document.querySelector(s), view=$('#view');
 function element(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;}
 function storage(){try{return window.sessionStorage;}catch{return null;}}
-function renderError(error){if(identity&&error.name!=='ScopeChangedError')message(error.message,true);}
+function renderError(error){if(!identity||error.name==='ScopeChangedError')return;if(error.message==='SCOPE_RECOVERY_REQUIRED'){const current=availableScopes.find(item=>item.id===scope);if(current&&!current.recovery_required){current.recovery_required=true;selectScope(scope).catch(renderError);return;}message('此空间正在恢复核对，知识读取已暂停。请先补齐停止记录并完成校验。',true);return;}if(error.message==='SOURCE_USE_BLOCKED'){message('这些资料已停止使用，不能继续读取。请核对对应维护记录。',true);return;}message(error.message,true);}
 function message(text,error=false){$('#message').textContent=text;$('#message').className=error?'error':'';}
 function loggedOut(){sessionTicket++;renderTicket++;scopes.clear();for(const ui of controllers())ui?.clear();document.querySelectorAll('[data-plugin-page]').forEach(n=>n.remove());identity=null;scope=null;availableScopes=[];$('#scope-selector').replaceChildren();$('#scope-selector').disabled=true;view.replaceChildren();$('#app').hidden=true;$('#login').hidden=false;$('#connection').textContent='未登录';}
 async function request(path,data,isCurrent=()=>true){const startedIdentity=identity;const options={credentials:'same-origin',cache:'no-store',headers:{}};if(data!==undefined){options.method='POST';options.headers['Content-Type']='application/json';if(identity)options.headers['X-CSRF-Token']=identity.csrf;options.body=JSON.stringify(data);}const response=await fetch(path,options);const body=await response.json();if(!response.ok){if(response.status===401&&!['/auth/login','/api/session','/api/scopes'].includes(path)&&identity===startedIdentity&&isCurrent())loggedOut();throw new Error(body.error||'请求未完成');}return body;}
 function card(title,subtitle){const box=element('article',undefined,'card');box.append(element('h2',title));if(subtitle)box.append(element('p',subtitle));view.append(box);return box;}
-function button(text,fn,active=()=>true){const b=element('button',text);b.addEventListener('click',async()=>{if(!active())return;b.disabled=true;try{await fn();}catch(e){if(active())message('操作未完成：'+e.message,true);}finally{b.disabled=false;}});return b;}
+function button(text,fn,active=()=>true){const b=element('button',text);b.addEventListener('click',async()=>{if(!active())return;b.disabled=true;try{await fn();}catch(e){if(active()){if(e.message==='SCOPE_RECOVERY_REQUIRED')renderError(e);else message('操作未完成：'+e.message,true);}}finally{b.disabled=false;}});return b;}
 function bindControllers(context){
  for(const ui of controllers())ui?.clear();
  const deps={view,call:context.call,request:context.request,element,button:(text,fn)=>button(text,fn,context.active),message:(...args)=>{if(context.active())message(...args);},navigate:next=>{if(context.active())navigate(next);}};
@@ -39,24 +39,26 @@ async function selectScope(next){
  if(!identity||!availableScopes.some(item=>item.id===next))return;
  const context=scopes.select(identity,next,availableScopes.map(item=>item.id));scope=next;renderTicket++;
  document.querySelectorAll('[data-plugin-page]').forEach(n=>n.remove());bindControllers(context);$('#scope-selector').value=next;
- saveScope(storage(),identity.username,next);try{await render();}catch(error){if(context.active())throw error;return;}
+ saveScope(storage(),identity.username,next);try{await render();}catch(error){if(!context.active())return;if(error.message==='SCOPE_RECOVERY_REQUIRED'){availableScopes.find(item=>item.id===next).recovery_required=true;return selectScope(next);}throw error;}
+ if(availableScopes.find(item=>item.id===next)?.recovery_required)return;
  try{const plugins=await context.call('plugin_list');if(context.active())pluginNavigation(plugins.items,context);}catch{if(context.active())message('插件入口暂未载入，请在插件管理中刷新。',true);}
 }
 async function session(){
- const ticket=++sessionTicket;
+ const ticket=++sessionTicket;let authenticated=false;
  try{
   const loaded=await request('/api/session');if(ticket!==sessionTicket)return;
   const list=await request('/api/scopes');if(ticket!==sessionTicket)return;
   if(list.username!==loaded.username)throw Error('登录状态已变化。');
-  identity=loaded;availableScopes=list.items.filter(item=>loaded.scope_ids.includes(item.id));
+  identity=loaded;authenticated=true;availableScopes=list.items.filter(item=>loaded.scope_ids.includes(item.id));
   const selector=$('#scope-selector');selector.replaceChildren();for(const item of availableScopes){const option=element('option',item.name);option.value=item.id;selector.append(option);}selector.disabled=availableScopes.length<2;
   $('#username').textContent=identity.username;$('#login').hidden=true;$('#app').hidden=false;$('#connection').textContent='已认证 · 平台数据';
   const next=savedScope(storage(),identity.username,loaded.scope_ids.filter(id=>availableScopes.some(item=>item.id===id)));
   if(next)await selectScope(next);else{scopes.clear();scope=null;for(const ui of controllers())ui?.clear();view.replaceChildren();message('当前账号没有可访问的空间。',true);}
- }catch(error){if(ticket===sessionTicket){loggedOut();throw error;}}
+ }catch(error){if(ticket===sessionTicket){if(authenticated&&!['UNAUTHENTICATED','LOGIN_REQUIRED'].includes(error.message)){renderError(error);return;}loggedOut();throw error;}}
 }
 $('#scope-selector').addEventListener('change',e=>{selectScope(e.currentTarget.value).catch(renderError);});
 async function render(){if(!identity||!scopes.current)return;const context=scopes.current,call=context.call,request=context.request;const ticket=++renderTicket,activeView=()=>context.active()&&ticket===renderTicket;knowledgeUI.deactivate();processingUI.deactivate();settingsUI.deactivate();profilesUI.deactivate();pluginsUI.deactivate();gitPublicationsUI.deactivate();gatewayUI.deactivate();view.replaceChildren();message('');document.querySelectorAll('[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===page));const titles={overview:'工作台',caches:'L1 记忆缓存',entities:'实体列表',memories:'L2 记忆数据库',graph:'L3 知识图谱',documents:'技能与画像同步',plugins:'插件管理',gateway:'MCP 网关','git-publications':'Git Skill 发布',skills:'处理 Skill',settings:'设置',profiles:'用户画像'};$('#title').textContent=titles[page];
+ if(availableScopes.find(item=>item.id===scope)?.recovery_required){const paused=card('恢复核对中','此空间的知识读取已暂停，不代表资料已删除。请先补齐停止记录并完成校验。');paused.append(button('刷新恢复状态',session,activeView));message('恢复校验通过并解冻后，才会恢复普通读取。',true);return;}
  if(page==='profiles')return profilesUI.render();
  if(page==='settings')return settingsUI.render();
  if(page==='caches')return processingUI.renderCaches();

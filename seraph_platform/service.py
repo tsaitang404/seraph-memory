@@ -106,6 +106,8 @@ class ToolService:
         self.forgetting_stop=ForgettingStop(self.forgetting_requests)
         from .forgetting_replay import ForgettingReplay
         self.forgetting_replay=ForgettingReplay(self.forgetting_requests)
+        from .forgetting_catalog import ForgettingCatalog
+        self.forgetting_catalog=ForgettingCatalog(store)
         from .processing import CacheProcessing
         self.processing=CacheProcessing(store)
         from .profiles import Profiles
@@ -208,6 +210,11 @@ class ToolService:
             'cache_processing_get':(self.processing.bindings_get,'Read exact per-file compression and extraction Skill releases. Missing bindings are effective defaults, not persisted changes.'),
             'cache_processing_set':(self.processing.bindings_set,'CAS-bind both compress and extract purposes to exact published Skill revisions. Drafts cannot run. Existing queued jobs retain their pinned releases.'),
             'skill_history':(self.processing.skill_history,'Page immutable processing Skill draft and publication history; built-in templates remain revision zero.'),
+            'forgetting_stop_catalog_export':(self.forgetting_catalog.export,'Maintenance-only bounded complete stop-journal catalog for one scope in a single Core snapshot. Entries pin immutable request IDs and journal digests. Truncated catalogs cannot arm recovery. Private metadata; digest is integrity, not origin or latest-state authentication.'),
+            'forgetting_stop_catalog_check':(self.forgetting_catalog.check,'Maintenance-only read-only comparison of a complete operator-pinned catalog against the frozen restoration: missing/conflicting/extra stops and incomplete supported provenance prevent readiness. No deletion or activation.'),
+            'forgetting_recovery_arm':(self.forgetting_catalog.arm,'Explicit durable recovery read barrier for a complete pinned stop catalog on a frozen scope. Ordinary content reads pause; metadata recovery tools remain usable. Never replaces a different armed requirement. Unfreeze later atomically rechecks all journals before release; no service activation or erasure.'),
+            'forgetting_recovery_extend':(self.forgetting_catalog.extend,'Explicit revision-checked monotonic extension of an armed frozen recovery catalog. Must retain every existing request ID and exact journal digest; only adds requirements. Cannot weaken, replace, release or unfreeze a barrier.'),
+            'forgetting_recovery_status':(self.forgetting_catalog.status,'Maintenance-only persistent recovery barrier state and current catalog check, or immutable release proof. Readiness is relative to the pinned source cutoff, never proof of latest/all history or deletion.'),
             'forgetting_stop_journal_export':(self.forgetting_replay.export,'Maintenance-only metadata export for one existing committed local source stop. Preserves original request/scope/principal/source-revision IDs and immutable history. Contains operator reasons and private metadata, no source bodies. Pin the returned digest separately. No file writes or network.'),
             'forgetting_stop_replay_preview':(self.forgetting_replay.preview,'Maintenance-only signed five-minute review of a pinned metadata journal against a frozen restored Core. Requires exact identities, all targets, no conflicting state and no unaccounted supported descendants. Missing targets remain blockers; no partial replay or activation.'),
             'forgetting_stop_replay_apply':(self.forgetting_replay.apply,'Explicit idempotent replay of the exact reviewed metadata journal into the unchanged frozen restoration. Reuses original IDs, fences affected jobs and preserves content. Never unfreezes scope, changes permissions, activates services or claims deletion. Digest is an operator integrity pin, not export-origin authentication.'),
@@ -261,8 +268,8 @@ class ToolService:
             'trilium_connection_configure': (self.trilium_connections.configure, 'Administrator-only CAS configuration for an existing imported Trilium instance. Supply secret:// credential reference, never a token. Defaults disabled and read_only. Configuration alone does not enable host network access, observe notes or authorize remote writes.'),
             'trilium_mapping_get': (self.trilium_mapping.get, 'Read an existing local note mapping and baseline. Pending-review identities remain blocked; this is not a fresh remote observation.'),
             'trilium_entity_snapshot': (self.trilium_mapping.snapshot, 'Read a scoped native L3 entity document and revision watermark for synchronization. Does not bind a note, accept knowledge or contact Trilium.'),
-            'scope_maintenance_get': (self.maintenance.get, 'Read the current persistent maintenance revision and scoped write barrier. Reads remain available; a prior configure receipt is not proof of the current state.'),
-            'scope_maintenance_configure': (self.maintenance.configure, 'Administrator-only persistent freeze/resume with expected_revision and stable operation_id. Rejects unresolved remote attempts; fences running local job generations without resetting retry budgets. Does not stop Agent files, old Hermes or remote users. Fresh status read required after a receipt.'),
+            'scope_maintenance_get': (self.maintenance.get, 'Read the current persistent maintenance revision and scoped write barrier. Ordinary freeze retains reads; an explicitly armed recovery barrier blocks content while this non-content status remains readable. A prior configure receipt is not proof of current state.'),
+            'scope_maintenance_configure': (self.maintenance.configure, 'Administrator-only persistent freeze/resume with expected_revision and stable operation_id. Rejects unresolved remote attempts; fences running local job generations without resetting retry budgets. Does not stop Agent files, old Hermes or remote users. An armed recovery barrier atomically requires its complete pinned stop catalog before resume. Fresh status read required after a receipt.'),
             'session_stage': (self.sessions.stage, 'Stage one bounded session part with declared whole-document hash and size. Parts do not become L1 evidence before finalization.'),
             'session_finalize': (self.sessions.finalize, 'Verify all parts and atomically publish L1 sources. Incomplete, changed or credential-like documents cannot finalize.'),
             'session_get': (self.sessions.get, 'Read your own staged or completed snapshot manifest within the authorized scope.'),
@@ -431,8 +438,12 @@ class ToolService:
                     properties[key] = {'type':['array','null'],'items':{'type':'string','minLength':1,'maxLength':500},'minItems':1,'maxItems':20}
                 elif key=='review' and name in ('source_forgetting_plan_check','forgetting_request_record','forgetting_local_stop_apply','forgetting_stop_replay_apply'):
                     properties[key]={'type':'object','description':'Original complete signed review from forgetting_stop_replay_preview, unchanged. Frozen metadata replay only.' if name=='forgetting_stop_replay_apply' else 'Original complete signed metadata review from source_forgetting_plan_preview, unchanged. Not deletion authorization.'}
-                elif key=='expected_journal_digest':
-                    properties[key]={'type':'string','pattern':'^[0-9a-f]{64}$','description':'Separately pinned digest from forgetting_stop_journal_export. Integrity only, not export-origin authentication; do not silently repin edited data.'}
+                elif key=='catalog' and name in ('forgetting_stop_catalog_check','forgetting_recovery_arm','forgetting_recovery_extend'):
+                    properties[key]={'type':'object','description':'Complete unchanged operator-pinned catalog from forgetting_stop_catalog_export; truncated catalogs are refused.'}
+                elif key=='max_requests':
+                    properties[key]={'type':'integer','minimum':1,'maximum':500}
+                elif key in ('expected_journal_digest','expected_catalog_digest'):
+                    properties[key]={'type':'string','pattern':'^[0-9a-f]{64}$','description':('Separately pinned digest from forgetting_stop_catalog_export. Integrity only, not latest-state or origin authentication.' if key=='expected_catalog_digest' else 'Separately pinned digest from forgetting_stop_journal_export. Integrity only, not export-origin authentication; do not silently repin edited data.')}
                 elif key=='journal' and name in ('forgetting_stop_replay_preview','forgetting_stop_replay_apply'):
                     properties[key]={'type':'object','description':'Complete unchanged private metadata journal from forgetting_stop_journal_export; pin its digest independently.'}
                 elif name=='source_descendants' and key in ('max_nodes','max_edges','max_depth','max_restore_candidates'):
@@ -443,7 +454,7 @@ class ToolService:
                     properties[key]={'type':'object','description':'Exact non-secret native plugin settings. Reuse existing endpoints/paths and secret references, never credential values.'}
                 elif key == 'entity_ids':
                     properties[key] = {'type':['array','null'],'items':{'type':'string'},'maxItems':80,'uniqueItems':True}
-                elif key in {'apply_assessment','retryable','published','auto_compress','force','frozen','allow_create','enabled','include_candidates','confirm_record_only','include_snapshot','check_current','confirm_local_stop','confirm_local_replay'}:
+                elif key in {'apply_assessment','retryable','published','auto_compress','force','frozen','allow_create','enabled','include_candidates','confirm_record_only','include_snapshot','check_current','confirm_local_stop','confirm_local_replay','confirm_read_barrier','confirm_extension'}:
                     properties[key] = {'type':'boolean'}
                 elif key in {'lease_seconds','fencing_token'}:
                     properties[key] = {'type':'integer','minimum':1}
@@ -509,7 +520,7 @@ class ToolService:
                 else:
                     properties[key] = {'type':['string','null'] if param.default is None else 'string'}
                 if key == 'target_revision' and name == 'skill_restore_draft': properties[key]['minimum'] = 0
-                if key == 'expected_revision' and name in ('automation_policy_configure','model_configuration_configure','skill_save_draft','skill_restore_draft','skill_git_import','git_repository_configure','gateway_upstream_configure','gateway_route_apply','gateway_call_reconciliation_apply','plugin_configure','plugin_review_apply','promotion_policy_configure','trilium_connection_configure','graph_tags_set','graph_view_set'): properties[key]['minimum'] = 0
+                if key == 'expected_revision' and name in ('automation_policy_configure','model_configuration_configure','skill_save_draft','skill_restore_draft','skill_git_import','git_repository_configure','gateway_upstream_configure','gateway_route_apply','gateway_call_reconciliation_apply','plugin_configure','plugin_review_apply','promotion_policy_configure','trilium_connection_configure','graph_tags_set','graph_view_set','scope_maintenance_configure'): properties[key]['minimum'] = 0
                 if key=='expected_approval_revision': properties[key]['minimum']=0
                 if key in ('skill_revision','expected_processing_revision','expected_model_revision') or key=='expected_revision' and name=='cache_processing_set': properties[key]['minimum'] = 0
                 if key == 'expected_revision' and name=='profile_selection_set': properties[key]['minimum']=0

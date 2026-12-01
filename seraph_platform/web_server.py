@@ -98,10 +98,13 @@ def website(service,accounts,*,origin,port=0,oauth=None,upstream_authorization=N
                 if path=='/api/scopes':
                     items=[]
                     for scope in identity['scope_ids']:
-                        try:service.store._authorize(Session(identity['principal_id']),scope,'read')
+                        try:service.store._authorize(Session(identity['principal_id']),scope,'read',recovery_metadata=True)
                         except PlatformError:continue
                         row=service.store.db.execute('SELECT id,name FROM scopes WHERE id=?',(scope,)).fetchone()
-                        if row is not None:items.append(dict(row))
+                        if row is not None:
+                            item=dict(row)
+                            if service.store.db.execute("SELECT 1 FROM forgetting_recovery_heads h JOIN forgetting_recovery_revisions r ON r.scope_id=h.scope_id AND r.revision=h.revision WHERE h.scope_id=? AND r.state='armed'",(scope,)).fetchone():item['recovery_required']=True
+                            items.append(item)
                     items.sort(key=lambda item:(item['name'].casefold(),item['id']))
                     return self.reply(200,{'username':identity['username'],'items':items})
                 if path=='/api/tools':return self.reply(200,{'tools':service.descriptors()})
