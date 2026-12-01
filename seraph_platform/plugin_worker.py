@@ -206,10 +206,17 @@ def main(argv=None):
     parser.add_argument('--git-secrets',type=Path,help='Explicit existing Git secret-reference file; no fallback to Trilium credentials');parser.add_argument('--trilium-secrets',type=Path);parser.add_argument('--once',action='store_true')
     parser.add_argument('--enable-gateway-network',action='store_true');parser.add_argument('--gateway-secrets',type=Path,help='Existing private MCP upstream reference map; never falls back to Trilium, Git or model credentials')
     parser.add_argument('--gateway-timeout',type=float,default=60);parser.add_argument('--gateway-cleanup-timeout',type=float,default=2)
-    args=parser.parse_args(argv);store=None;stop=threading.Event()
+    from .upstream_runtime import add_host_arguments,open_host_vault
+    add_host_arguments(parser)
+    args=parser.parse_args(argv);store=vault=None;stop=threading.Event()
     try:
         if not args.database.is_file() or args.database.is_symlink():raise ValueError()
         secrets=load_secret_map(args.trilium_secrets) if args.trilium_secrets else {};store=PlatformStore(args.database);worker=NativePluginWorker(store,resolver=lambda ref:secrets.get(ref),git_resolver=(lambda ref:load_secret_map(args.git_secrets).get(ref)) if args.git_secrets else None,gateway_enabled=args.enable_gateway_network,gateway_resolver=(lambda ref:load_secret_map(args.gateway_secrets).get(ref)) if args.gateway_secrets else None,gateway_timeout=args.gateway_timeout,gateway_cleanup_timeout=args.gateway_cleanup_timeout)
+        if args.upstream_oauth_owner is not None and args.upstream_oauth_owner!=args.principal:raise ValueError('The native worker must use the original vault owner')
+        vault,providers=open_host_vault(worker,args,resolve_secret=worker.gateway_resolver)
+        if vault is not None:
+            from .upstream_activation import ActivatedResolver
+            worker.gateway_resolver=ActivatedResolver(vault,providers,static_fallback=worker.gateway_resolver)
         for sig in (signal.SIGINT,signal.SIGTERM):signal.signal(sig,lambda *_:stop.set())
         while not stop.is_set():
             result=worker.step(Session(args.principal),args.scope)
@@ -219,6 +226,7 @@ def main(argv=None):
     except (PlatformError,ClientError) as e:print(e.code,file=sys.stderr);return 1
     except Exception:print('PLUGIN_HOST_FAILED',file=sys.stderr);return 1
     finally:
+        if vault is not None:vault.close()
         if store is not None:store.close()
 
 

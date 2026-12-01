@@ -119,8 +119,8 @@ class GatewayTests(unittest.TestCase):
         from pathlib import Path
         unconfigured_scope=self.store.create_scope(self.owner,'Unconfigured gateway fixture')
         legacy=Path(self.f.f.temp.name)/'gateway-schema36.db';db=sqlite3.connect(legacy);self.store.db.backup(db)
-        for table in ('gateway_session_cleanups','gateway_call_executors','gateway_approval_reconciliations','gateway_call_reconciliations','gateway_call_results','gateway_approval_uses','gateway_call_attempts','gateway_calls','gateway_call_approvals','gateway_route_heads','gateway_route_revisions','gateway_verifications','gateway_observations','gateway_requests','gateway_upstream_heads','gateway_upstream_revisions'):db.execute('DROP TABLE '+table)
-        db.execute("DELETE FROM platform_meta WHERE key='migration_41_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_40_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_39_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_38_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_37_digest'");db.execute("UPDATE platform_meta SET value='36' WHERE key='schema_version'");db.commit();db.close()
+        for table in ('gateway_authorization_bindings','gateway_session_cleanups','gateway_call_executors','gateway_approval_reconciliations','gateway_call_reconciliations','gateway_call_results','gateway_approval_uses','gateway_call_attempts','gateway_calls','gateway_call_approvals','gateway_route_heads','gateway_route_revisions','gateway_verifications','gateway_observations','gateway_requests','gateway_upstream_heads','gateway_upstream_revisions'):db.execute('DROP TABLE '+table)
+        db.execute("DELETE FROM platform_meta WHERE key='migration_42_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_41_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_40_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_39_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_38_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_37_digest'");db.execute("UPDATE platform_meta SET value='36' WHERE key='schema_version'");db.commit();db.close()
         upgraded=PlatformStore(legacy)
         try:
             existing=PluginRegistry(upgraded).get(self.owner,self.scope,plugin_id='trilium');self.assertEqual(existing['revision'],1);self.assertEqual(existing['grants'],['notes.read'])
@@ -128,7 +128,7 @@ class GatewayTests(unittest.TestCase):
             unconfigured=PluginRegistry(upgraded).get(self.owner,unconfigured_scope,plugin_id='gateway');self.assertFalse(unconfigured['enabled']);self.assertEqual(unconfigured['revision'],0)
             # The original scope was explicitly enabled before backup; no upstream is invented.
             self.assertEqual(Gateway(upgraded).list(self.owner,self.scope)['items'],[])
-            self.assertEqual(upgraded.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()[0],'41')
+            self.assertEqual(upgraded.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()[0],'42')
         finally:upgraded.close()
 
     def test_request_and_configuration_history_survive_reopen_without_replaying_network(self):

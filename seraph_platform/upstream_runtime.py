@@ -55,3 +55,19 @@ def prepare_providers(service,path,*,owner_principal_id,resolve_secret=None):
             if previous!=binding:raise ValueError('A shared reference must use one reviewed provider identity')
             providers[key]=(client,rights)
     return providers
+
+
+def add_host_arguments(parser):
+    parser.add_argument('--upstream-oauth-config',type=Path,help='Explicit private existing-provider configuration; never activates routes on startup')
+    parser.add_argument('--upstream-oauth-vault',type=Path,help='Original private local upstream OAuth vault')
+    parser.add_argument('--upstream-oauth-owner',help='Original existing workspace administrator')
+
+
+def open_host_vault(service,args,*,resolve_secret=None):
+    from .upstream_vault import UpstreamVault
+    settings=(args.upstream_oauth_config,args.upstream_oauth_vault,args.upstream_oauth_owner)
+    if not any(settings):return None,None
+    if not all(settings):raise ValueError('Use the complete explicit existing-provider configuration')
+    providers=prepare_providers(service,args.upstream_oauth_config,owner_principal_id=args.upstream_oauth_owner,resolve_secret=resolve_secret)
+    vault=UpstreamVault(args.upstream_oauth_vault,service.store,owner_principal_id=args.upstream_oauth_owner)
+    return vault,providers

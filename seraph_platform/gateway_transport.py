@@ -39,8 +39,12 @@ def validate_budgets(timeout,cleanup_timeout):
 
 
 class MCPUpstreamClient:
-    def __init__(self,config,*,resolve_secret=None,ca_file=None,before_request=lambda:None,timeout=60,cleanup_timeout=2,execution_fd=None):
+    def __init__(self,config,*,resolve_secret=None,ca_file=None,before_request=lambda:None,timeout=60,cleanup_timeout=2,execution_fd=None,authorization_binding=None):
         validate_budgets(timeout,cleanup_timeout)
+        if authorization_binding is not None:
+            binder=getattr(resolve_secret,'bind_for_gateway',None)
+            if not callable(binder):fail('GATEWAY_OAUTH_HOST_REQUIRED','The native host must support the reviewed authorization binding')
+            resolve_secret=binder(authorization_binding)
         self.config=configuration(config);self._resolver=resolve_secret;self._guard=before_request;self._ca_file=str(ca_file) if ca_file is not None else None
         self._timeout=timeout;self._cleanup_timeout=cleanup_timeout;self._deadline=None;self._execution_fd=execution_fd;self._closed=False
         self._session=None;self._version=None;self._session_expired=False;self._counter=0;self.cleanup=None

@@ -149,7 +149,10 @@ class Gateway:
         cleanup=[]
         try:
             config=guard()
-            with client_lifecycle(client_factory(config,before_request=network_guard),cleanup) as client:
+            from .upstream_activation import authorization_binding
+            with self.store.transaction():oauth_binding=authorization_binding(self.store,scope_id,req['upstream_id'])
+            options={} if oauth_binding is None else {'authorization_binding':oauth_binding}
+            with client_lifecycle(client_factory(config,before_request=network_guard,**options),cleanup) as client:
                 found=client.discover();guard()
                 names=[tool_name(scope_id,req['upstream_id'],t['name']) for t in found['tools']]
                 if len(set(names))!=len(names):fail('GATEWAY_NAMESPACE_COLLISION','Do not expose ambiguous namespaced tools.')

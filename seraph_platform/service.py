@@ -114,7 +114,10 @@ class ToolService:
         self.gateway_router=GatewayRouter(store,authorize=self._gateway_authorize,enabled=gateway_routing_enabled,resolve_secret=gateway_resolver,client_factory=gateway_client_factory,transport_timeout=gateway_timeout,cleanup_timeout=gateway_cleanup_timeout)
         from .gateway_executors import GatewayRecovery
         self.gateway_recovery=GatewayRecovery(store,self.gateway_router.executors)
+        self.upstream_authorization=None
         self.tools = {
+            'gateway_oauth_activation_preview':(self._oauth_activation_preview,'Original vault owner reviews the complete existing shared-reference set, ready grant identity, exact private guard and all affected Core revisions. No network, registration or route enablement. Requires explicitly configured native host.'),
+            'gateway_oauth_activation_apply':(self._oauth_activation_apply,'Original owner applies the exact reviewed activation once under the original private guard. Atomically bumps existing upstream revisions and binds grant identity, invalidating old discovery, policies and approvals. No permission grants, business calls or static fallback; fresh discovery and explicit policy review remain required.'),
             'gateway_call_recovery_preview':(self.gateway_recovery.preview,'Administrator attempts a nonblocking exact recorded local executor lock to preview an abandoned call. Never trusts PID, timeout, missing lock files or legacy unguarded rows. No remote call or receipt mutation.'),
             'gateway_call_recovery_apply':(self.gateway_recovery.apply,'Administrator re-acquires the original host/database/file-bound lock and appends a local recovery receipt. Issued calls remain unknown; no replay, no approval revival, no remote absence/success claim.'),
             'gateway_call_reconciliation_preview':(self.gateway_routing.reconciliation_preview,'Administrator previews a human business adjudication for a terminal native unknown call, bound to an existing immutable source revision. Does not call upstream or claim native success.'),
@@ -332,6 +335,17 @@ class ToolService:
         with self.store._lock: self.store._principal(Session(matched.principal_id))
         return matched
 
+    def configure_upstream_host(self,vault,providers):
+        if vault.platform is not self.store or self.upstream_authorization is not None:raise ValueError('Configure the original native host once')
+        from .upstream_activation import ActivatedResolver
+        self.upstream_authorization=ActivatedResolver(vault,providers,static_fallback=self.gateway_router._resolver)
+        self.gateway_router._resolver=self.upstream_authorization
+    def _oauth_activation_preview(self,session,scope_id,*,upstream_id):
+        if self.upstream_authorization is None:fail('GATEWAY_OAUTH_HOST_REQUIRED','Prepare the existing provider in the native host first')
+        return self.upstream_authorization.activation_preview(session,scope_id,upstream_id=upstream_id)
+    def _oauth_activation_apply(self,session,scope_id,*,upstream_id,plan_digest,reason,operation_id):
+        if self.upstream_authorization is None:fail('GATEWAY_OAUTH_HOST_REQUIRED','Prepare the existing provider in the native host first')
+        return self.upstream_authorization.activation_apply(session,scope_id,upstream_id=upstream_id,plan_digest=plan_digest,reason=reason,operation_id=operation_id)
     def _gateway_authorize(self,credential,scope,permission):
         current=credential if credential in self.credentials else self.credential_lookup(credential.digest) if self.credential_lookup is not None else None
         if current!=credential or credential.expires_at<=self.store.clock():fail('UNAUTHENTICATED','Authentication is no longer valid.')
@@ -485,7 +499,9 @@ class ToolService:
         try: signature.bind(Session(credential.principal_id), **arguments)
         except TypeError: fail('INPUT_INVALID', 'Tool arguments do not match its schema.')
         from .core import request_authority
-        with request_authority(credential.scope_ids,credential.permissions):return method(Session(credential.principal_id), **arguments)
+        permissions=credential.permissions
+        if permissions is None and name in ('gateway_oauth_activation_preview','gateway_oauth_activation_apply'):permissions=frozenset({'read','write','accept','work','maintenance','admin'})
+        with request_authority(credential.scope_ids,permissions):return method(Session(credential.principal_id), **arguments)
 
 
 def unique_object(pairs):
@@ -722,8 +738,10 @@ def main(argv=None):
     parser.add_argument('--legacy-http-bindings',type=Path,help='Optional private explicit credential/scope/import-instance bindings; legacy routes are disabled by default')
     parser.add_argument('--enable-gateway-routing',action='store_true');parser.add_argument('--gateway-secrets',type=Path,help='Existing outbound MCP reference map; no implicit credential fallback')
     parser.add_argument('--gateway-timeout',type=float,default=60);parser.add_argument('--gateway-cleanup-timeout',type=float,default=2)
+    from .upstream_runtime import add_host_arguments,open_host_vault
+    add_host_arguments(parser)
     args = parser.parse_args(argv)
-    store = server = None
+    store = server = vault = None
     try:
         if not args.database.is_file() or args.database.is_symlink() or not 1 <= args.port <= 65535:
             raise ValueError('An existing database and valid local port are required')
@@ -740,6 +758,8 @@ def main(argv=None):
         service = ToolService(store, credentials, model_transport=transport,legacy_http_bindings=bindings,
             trilium_resolver=None if trilium_secrets is None else lambda ref:trilium_secrets.get(ref),
             trilium_read_enabled=args.enable_trilium_read,trilium_write_enabled=args.enable_trilium_write,gateway_routing_enabled=args.enable_gateway_routing,gateway_resolver=(lambda ref:load_secret_map(args.gateway_secrets).get(ref)) if args.gateway_secrets else None,gateway_timeout=args.gateway_timeout,gateway_cleanup_timeout=args.gateway_cleanup_timeout)
+        vault,providers=open_host_vault(service,args,resolve_secret=service.gateway_router._resolver)
+        if vault is not None:service.configure_upstream_host(vault,providers)
         # Refuse credentials for nonexistent or disabled principals at startup.
         for credential in credentials: store._principal(Session(credential.principal_id))
         server = local_server(service, port=args.port)
@@ -751,6 +771,7 @@ def main(argv=None):
         return 1
     finally:
         if server is not None: server.server_close()
+        if vault is not None:vault.close()
         if store is not None: store.close()
 
 

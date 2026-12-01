@@ -229,6 +229,7 @@ def main(argv=None):
             providers=prepare_providers(service,args.upstream_oauth_config,owner_principal_id=args.upstream_oauth_owner,resolve_secret=resolver)
             upstream_vault=UpstreamVault(args.upstream_oauth_vault,store,owner_principal_id=args.upstream_oauth_owner)
             upstream_authorization=UpstreamWeb(service,accounts,upstream_vault,origin=args.origin,providers=providers)
+            service.configure_upstream_host(upstream_vault,providers)
         server=website(service,accounts,origin=args.origin,port=args.port,oauth=oauth,upstream_authorization=upstream_authorization)
         _serve_until_signal(server);return 0
     except (ValueError,LoginError,PlatformError,OSError):

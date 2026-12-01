@@ -126,7 +126,7 @@ class RoutedDeadlineTests(unittest.TestCase):
         from seraph_platform import PlatformStore
         from seraph_platform.gateway_routing import GatewayRouting
         approval=self.f.approve({},'before-upgrade');self.assertFalse(self.f.routed(self.f.write_name,{},'before-upgrade',approval)['result']['isError']);call=self.f.routing.lookup(self.f.agent,self.f.scope,call_operation_id='before-upgrade');before=len(self.f.f.deletes)
-        path=self.f.store.path.parent/'schema40.db';db=sqlite3.connect(path);self.f.store.db.backup(db);db.execute('DROP TABLE gateway_session_cleanups');db.execute("DELETE FROM platform_meta WHERE key='migration_41_digest'");db.execute("UPDATE platform_meta SET value='40' WHERE key='schema_version'");db.commit();db.close();store=PlatformStore(path)
+        path=self.f.store.path.parent/'schema40.db';db=sqlite3.connect(path);self.f.store.db.backup(db);db.execute('DROP TABLE gateway_authorization_bindings');db.execute('DROP TABLE gateway_session_cleanups');db.execute("DELETE FROM platform_meta WHERE key='migration_42_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_41_digest'");db.execute("UPDATE platform_meta SET value='40' WHERE key='schema_version'");db.commit();db.close();store=PlatformStore(path)
         try:
             result=GatewayRouting(store).call_status(self.f.agent,self.f.scope,call_id=call['id']);self.assertEqual(result['result']['outcome'],'success');self.assertIsNone(result['session_cleanup']);self.assertEqual(len(self.f.f.deletes),before);self.assertEqual(store.db.execute('PRAGMA foreign_key_check').fetchall(),[])
         finally:store.close()

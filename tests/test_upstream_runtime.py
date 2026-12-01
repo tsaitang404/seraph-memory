@@ -61,3 +61,9 @@ class UpstreamRuntimeTests(unittest.TestCase):
         target=self.f.f.folder/'invalid-origin.db'
         args=['serve','--database',str(self.f.store.path),'--accounts',str(self.f.accounts.path),'--origin','http://fictional.invalid','--upstream-oauth-config',str(self.path),'--upstream-oauth-vault',str(target),'--upstream-oauth-owner',self.f.owner.principal_id]
         self.assertEqual(main(args),1);self.assertFalse(target.exists())
+    def test_plugin_worker_cli_loads_same_explicit_host_without_startup_network(self):
+        import contextlib,io
+        from seraph_platform.plugin_worker import main
+        args=['--database',str(self.f.store.path),'--principal',self.f.owner.principal_id,'--scope',self.f.scope,'--once','--enable-gateway-network','--upstream-oauth-config',str(self.path),'--upstream-oauth-vault',str(self.f.f.path),'--upstream-oauth-owner',self.f.owner.principal_id]
+        with patch('signal.signal'),contextlib.redirect_stdout(io.StringIO()),patch('seraph_platform.upstream_oauth.UpstreamOAuthClient._request',side_effect=AssertionError('No startup network')):
+            self.assertEqual(main(args),0)

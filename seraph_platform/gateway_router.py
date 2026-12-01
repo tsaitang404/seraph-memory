@@ -18,7 +18,8 @@ class GatewayRouter:
         from .gateway_executors import GatewayExecutors
         self.executors=GatewayExecutors(store)
         self.store=store;self.routing=GatewayRouting(store);self.enabled=enabled;self._authorize=authorize
-        self._factory=client_factory or (lambda config,**kwargs:MCPUpstreamClient(config,resolve_secret=resolve_secret,timeout=transport_timeout,cleanup_timeout=cleanup_timeout,**kwargs))
+        self._resolver=resolve_secret
+        self._factory=client_factory or (lambda config,**kwargs:MCPUpstreamClient(config,resolve_secret=self._resolver,timeout=transport_timeout,cleanup_timeout=cleanup_timeout,**kwargs))
         self._cache=collections.OrderedDict();self._lock=threading.RLock();self._slots=threading.BoundedSemaphore(4)
     def _allow(self,credential,scope,permission='read'):
         if not self.enabled:fail('GATEWAY_ROUTING_DISABLED','Outbound MCP routing is disabled.')
@@ -115,7 +116,10 @@ class GatewayRouter:
                 if approval:self.store.db.execute('INSERT INTO gateway_approval_uses VALUES (?,?)',(approval,key))
         cleanup=[]
         try:
-            with client_lifecycle(self._factory(config,before_request=network_guard,execution_fd=lease.fd),cleanup) as client:
+            from .upstream_activation import authorization_binding
+            with self.store.transaction():oauth_binding=authorization_binding(self.store,scope,policy['upstream_id'])
+            options={} if oauth_binding is None else {'authorization_binding':oauth_binding}
+            with client_lifecycle(self._factory(config,before_request=network_guard,execution_fd=lease.fd,**options),cleanup) as client:
                 found=client.discover();network_guard()
                 observed=self.store.db.execute('SELECT tools_digest,server_info_json,protocol_version FROM gateway_observations WHERE job_id=?',(policy['discovery_job_id'],)).fetchone()
                 from .core import digest
