@@ -78,6 +78,22 @@ def main():
             cwd=work,env=env,text=True))
         assert runtime['version']==version
         if 'schema_version' in manifest:assert manifest['schema_version']==runtime['schema']
+        domain_identity=None
+        if 'seraph_platform/entity_identity.py' in modules:
+            assert 'depend = python-idna>=3.20\n' in metadata,'Domain identity runtime dependency is missing'
+            code="""import json,sys
+from pathlib import Path
+site=Path(sys.argv[1]);sys.path.insert(0,str(site))
+from seraph_platform.entity_identity import domain_key
+import seraph_platform.entity_identity as identity,idna
+assert Path(identity.__file__).is_relative_to(site)
+assert domain_key('EXAMPLE.COM.')=='example.com'
+assert domain_key('例子.测试')==domain_key('xn--fsqu00a.xn--0zwm56d')
+assert domain_key('faß.de')!=domain_key('fass.de')
+print(json.dumps({'declared_runtime_dependency_verified':True,'module_origin_verified':True,'nontransitional_domain_rules_verified':True,'idna_version':idna.__version__}))"""
+            domain_identity=json.loads(subprocess.check_output([sys.executable,'-I','-B','-c',code,str(site)],cwd=work,text=True))
+        protected_restore='seraph_platform/protected_restore.py' in modules
+        if protected_restore:assert 'export-restore-protected' in run('--help'),'Protected restore CLI is missing'
         readme=(extracted/'usr/share/doc/seraph-memory/README.md').read_text()
         documented_schema=re.search(r'（schema (\d+)）',readme)
         assert documented_schema and documented_schema.group(1)==runtime['schema'],'Package README and actual schema differ'
@@ -117,6 +133,8 @@ def main():
             'plan_import_reconcile_rollback_verified':True,'repeat_import_and_rollback_verified':True,
             'readonly_source_verified':True,'system_installation_performed':False,
             'base_commit':manifest['base_commit'],'working_tree_modified':manifest['working_tree_modified']}
+    if domain_identity is not None:report['domain_identity_runtime']=domain_identity
+    if protected_restore:report['protected_restore_cli_available']=True
     report_path=ROOT/'artifacts/packaging'/f'seraph-memory-{release}.verification.json'
     if report_path.exists():
         assert json.loads(report_path.read_text())==report,'Existing verification evidence differs; do not overwrite it'
