@@ -331,3 +331,19 @@ upgrade/quarantine-upgrade/service-lifecycle 报告及私有 verified-package-0.
 解包后的本机 Hermes、Trilium 后端/编辑器集成 11 项无跳过，81 个平台模块来源核实；复用本机 /opt/hermes-agent 源码和既有解释器，不是最新 soul 线上采样。证据包括 build82-console.txt、package82-validation.txt、package82-extracted-tests.json、package82-compatibility.json、package82-runtime-validation.txt 和对应 runtime-verification.json，均位于 artifacts/packaging。
 
 没有 pacman 安装、推送、真实模型调用、线上服务/权限或 Hermes 配置变更。真实模型质量、十万断言/一万实体/十并发性能、证据贡献归属后的物理解除、线上升级及升级后新写入回滚仍未证明；本包只完成本地候选交付验证。
+
+## 83 本地候选验收：Core55 索引维护与认证设置
+
+83 从干净提交 `94b390b81a87e12d9dfa32163326e25b4948e74d` 封存，Core55 包含 Core54 派生词法索引、启动认证/隔离、显式损坏恢复，以及 Core55 持久维护策略、节流和既有认证工具/设置页。索引读取仍默认关闭，不安装或启动维护进程。封存源码中的 README 记录封包前状态；本段与验收收据为包外结果记录，不覆盖已封存源码。
+
+- 包：artifacts/packaging/packages/seraph-memory-0.3.0-83-any.pkg.tar.zst；SHA-256 `0d3d201392ccbfae17014a4400804ca76d59b903662e96968310a5b22b9233c4`。
+- 源码：artifacts/packaging/sources/seraph-memory-0.3.0-83.tar.gz；SHA-256 `67efbbade14a5b93f33a9959c969a4eb2b3af2669dd811dea9436fcf9771bbca`。
+- 验收收据：artifacts/packaging/package83-acceptance.json；SHA-256 `7c2c008f8e0844d48d2a881863567366a5fbb3533517f0d47483b78a58c7fcbb`。
+
+makepkg 归档内Python全量运行1842项，1829通过、13既有可选环境跳过；Trilium18项和前端331项通过。包内路径、清单、源码/迁移/资产、checked-hash字节码、CLI、依赖、schema55、离线重复导入/对账/回滚验证通过。实际解包模块另跑613项专项，全部通过、无跳过；108个平台模块来源均核实为解包site，包含新索引/策略/队列/恢复/HTTP/MCP/Cookie与CSRF测试，不借工作区模块冒充包验证。日志无ResourceWarning或未关闭资源异常，测试集合有重叠，不累加。
+
+实际封存82包在隔离子进程创建非空Core53（含旧摘要偏好、画像、缓存、固定知识、常驻摘要和提取审核重开历史），关闭旧宿主后由实际83模块升级55。迁移及直接认证重建后148张原非元数据表逐表摘要、原inode保持；新增11张派生/策略表，索引初始为空/building、未绑定维护入口，新维护策略默认关闭。准确L3 revision1、当前L2 revision2、旧偏好/画像/缓存/摘要/审核历史可读。旧82重新打开明确拒绝55，拒绝后数据摘要不变；随后在合成库验证新策略、同一已完成重建任务的再次损坏恢复。不是线上升级、已打开旧连接撤销或升级后真实写入回滚验证。82源码和包摘要前后不变。
+
+解包代码另配合本机既有 /opt/hermes-agent 源码及解释器，完成11项Hermes和Trilium原生后端/编辑器合成集成，无跳过，86个平台模块来源核实；不是fresh soul采样，不复用真实账号/配置，不调用真实模型或远端。报告位于 artifacts/packaging，主要证据包括 build83-console.txt、package83-validation.txt、package83-extracted-tests.json、package83-compatibility.json、package83-runtime-validation.txt 与对应 verification/runtime-verification JSON。验收收据绑定这些证据和专用验证支架的摘要。
+
+没有pacman安装、推送、线上服务、权限、凭据或Hermes配置变更。正式启用索引读取、真实模型质量/容量、证据贡献归属后的物理解除、线上升级和升级后新写入回滚仍待完成；本包只完成本地候选交付验证。

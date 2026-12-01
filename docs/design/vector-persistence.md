@@ -427,3 +427,7 @@ step 增加 use_policy=false；只有宿主显式选择该模式才应用持久�
 当前索引读取仍未默认启用，任务列表只显示最近25项；正式打包、解包及线上部署验收仍待完成，82封存包、线上和Hermes保持不变。
 
 最终全量Python回归1840项通过、13项既有可选环境跳过（core55-tools-full-python-tests.txt）；新增Cookie/CSRF路径在全量发现后补充，7项HTTP/MCP/Web边界另跑全部通过（core55-tools-boundary-tests.txt）。设置控制器挂载补强及已知拒绝码提示完成后，完整前端331项通过（core55-tools-frontend-final-tests.txt），包含12项维护UI专项。集合重叠，不相加。源码/静态资产与合成界面已验证，不宣称已经打包或线上可用。
+
+## 83 包外封存结果
+
+上述Core54/55增量现已封存为0.3.0-83（Core55）并完成本地包验收，取代此前各段“尚未打包”的开发阶段状态；线上未部署、索引读取仍默认关闭。makepkg内1842项运行、1829通过/13可选跳过，前端331、Trilium18；实际解包613项无跳过、108个平台模块来源核实；本机宿主11项无跳过。实际82(Core53)→83(Core55)非空升级保留148张原表行摘要、inode和画像/缓存/摘要/审核历史，支持旧L3 revision1/当前L2 revision2与显式索引重建恢复，旧82新开连接拒绝55。详细边界及不可变摘要见 docs/design/arch-package.md 的83验收段和 artifacts/packaging/package83-acceptance.json，不把此结果当成线上或真实容量验收。
