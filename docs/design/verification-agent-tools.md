@@ -234,3 +234,11 @@ verification_quality.evaluate_fixture_agreement 对明确标注的案例及已�
 新增 tests/fixtures/verification/archived-evidence.json，包含七组完整虚构主张、来源正文、快照完整标记、预期标签/错误以及预设模型响应：明确支持、明确否定、复制来源、历史信息、正文指令、虚构引文和不完整反证。来源使用固定案例内身份，测试仅将引用映射至隔离任务的合成来源身份；不是从真实归档导出的数据。
 
 test_verification_corpus 将这些正文送入真实 VerificationModelEvaluator，注入预设响应，再将适配器结果交给评分器；验证模型请求确实包含主张/正文、虚构引用被拒绝、不完整反证禁止确定判断，且没有 L3 采信写入。与六项评分测试合计 7 项通过，日志 artifacts/packaging/verification-corpus-tests.txt。测试直接构造上下文，不提交报告，因此不替代原生上下文摘要及事务验收。预设响应中的语义结论是参考答案，适配器不会独立证明其语义正确；本轮通过只证明案例接线、引用检查与评分规则，不能当成真实模型准确率或提示词防注入能力测量。未调用外部模型或修改线上服务，未更新封存包。
+
+### 离线评分命令入口
+
+源码入口 `python -B -m seraph_platform.verification_quality` 从标准输入读取至多 1 MiB 严格 JSON：顶层恰好为 schema=`seraph.verification-quality-input/1`、cases、predictions。cases 使用上文三字段标签格式，predictions 按 case_id 对应已收集的适配器提案或明确校验错误；完整证据语料不能直接冒充评分输入。命令不执行这些预测、不访问模型/凭据/核心数据库、不保存文件，也不将模型 reason 或原始响应复制到评分输出。case_id/category 属于会回显的人工标签，不应放入秘密或原文。
+
+可通过 --min-agreement、--min-decision-coverage、--max-unsafe-decisions 显式指定阈值；默认保持全一致、全判断覆盖、零错误确定判断。退出码 0 表示此输入达到 fixture_gate，3 表示未达到，2 表示输入或阈值无效；输入错误仅输出 QUALITY_INPUT_INVALID，不输出正文或解析异常。任何退出码均不代表模型执行证明、生产质量认可或自动晋升授权。报告始终保留两个 false 边界字段。
+
+新增四项实际子进程验收，与评分及完整案例测试共 11 项通过：达标/未达标不同退出码，重复键/非有限数字/超大输入拒绝且不回显，非法阈值、超大整数置信度不崩溃，以及模型 reason 不进入评分结果。日志 artifacts/packaging/verification-quality-cli-tests.txt。封存的 74 包尚不包含此入口；未安装或部署。
