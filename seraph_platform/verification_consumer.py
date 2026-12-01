@@ -109,6 +109,8 @@ class VerificationConsumer:
         if self._pending is not None:return {'state':'report_retry_required'}
         self._busy=True
         try:
+            prepare=getattr(self.evaluator,'prepare',None)
+            if callable(prepare):prepare()
             job=self.client.call('verification_claim',{'stage':'verify','lease_seconds':self.lease_seconds})
             if job is None:return {'state':'idle'}
             identity={'job_id':job['id'],'fencing_token':job['fencing_token']}

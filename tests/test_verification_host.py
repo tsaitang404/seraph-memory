@@ -61,4 +61,34 @@ class VerificationHostTests(unittest.TestCase):
         result,data=self.run_host('run-once','--confirm-abandon')
         self.assertEqual(result.returncode,1);self.assertFalse(self.journal.exists())
 
+    def test_stale_model_configuration_does_not_consume_verification_attempt(self):
+        self.values['model_revision']=99;self.save()
+        before=tuple(self.fixture.store.db.execute("SELECT state,attempts,fencing_token FROM jobs WHERE kind='knowledge.verify'").fetchone())
+        result,data=self.run_host('run-once','--enable-model-network')
+        self.assertEqual(result.returncode,1);self.assertEqual(data['state'],'failed')
+        self.assertEqual(tuple(self.fixture.store.db.execute("SELECT state,attempts,fencing_token FROM jobs WHERE kind='knowledge.verify'").fetchone()),before)
+
+    def test_unresolved_model_credential_never_falls_back_or_claims(self):
+        values=configuration();values['language']['auth']='bearer';values['language']['credential_ref']='secret://model-existing'
+        self.f.settings.configure(self.fixture.owner,self.fixture.scope,values=values,expected_revision=1,reason='Synthetic existing model reference',operation_id='model-bearer')
+        self.values['model_revision']=2;self.save()
+        before=self.secrets.read_bytes()
+        result,data=self.run_host('run-once','--enable-model-network')
+        self.assertEqual(result.returncode,1);self.assertEqual(data['state'],'failed')
+        row=self.fixture.store.db.execute("SELECT state,attempts FROM jobs WHERE kind='knowledge.verify'").fetchone()
+        self.assertEqual(tuple(row),('queued',0));self.assertEqual(self.secrets.read_bytes(),before)
+
+    def test_pending_report_recovery_bypasses_unrelated_model_preflight(self):
+        from seraph_platform.verification_delivery import VerificationDelivery
+        client=self.f.f.f.client;job=client.call('verification_claim',{})
+        journal=VerificationDelivery(self.journal,client)
+        try:journal.enqueue_report({'job_id':job['id'],'fencing_token':job['fencing_token'],'outcome':'uncertain','confidence':.2,'evidence':[self.f.f.ref],'reason':'Persisted pending proposal','apply_assessment':False})
+        finally:journal.close()
+        self.values['model_revision']=99;self.save()
+        result,data=self.run_host('run-once','--enable-model-network')
+        self.assertEqual(result.returncode,3);self.assertEqual(data['state'],'report_retry_required')
+        result,data=self.run_host('retry-report')
+        self.assertEqual(result.returncode,0);self.assertEqual(data['state'],'reported')
+        self.assertFalse(data['assessment_applied'])
+
 def load_tests(loader,tests,pattern):return loader.loadTestsFromTestCase(VerificationHostTests)

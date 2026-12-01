@@ -37,7 +37,8 @@ class VerificationModelEvaluator:
         self.skill_id=skill_id;self.skill_revision=skill_revision
         self.input_bytes=input_bytes;self.last_run=None
 
-    def __call__(self,context,evidence,heartbeat):
+    def prepare(self):
+        """Read-only preflight before consuming a lease. Never calls the provider."""
         self.last_run=None
         if not self.transport.enabled:raise ClientError('MODEL_DISABLED')
         config=self.client.call('model_configuration_get',{})
@@ -49,7 +50,20 @@ class VerificationModelEvaluator:
                 or skill.get('state') not in ('builtin','published') or manifest.get('purpose')!='verify'
                 or manifest.get('input_contract')!='archived-verification/1' or manifest.get('output_contract')!=SCHEMA
                 or digest(manifest)!=skill.get('content_digest')):raise ClientError('MODEL_SKILL_INVALID')
-        instructions=instructions_for_skill(manifest)
+        from .models import validate_configuration
+        values=validate_configuration(config['values'])
+        if values['language']['auth']=='bearer':
+            resolver=getattr(self.transport,'resolve_secret',None)
+            if not callable(resolver):raise ClientError('MODEL_CREDENTIAL_UNAVAILABLE')
+            try:secret=resolver(values['language']['credential_ref'])
+            except Exception:raise ClientError('MODEL_CREDENTIAL_UNAVAILABLE') from None
+            if not isinstance(secret,str) or not secret or not secret.isascii() or any(c.isspace() for c in secret):raise ClientError('MODEL_CREDENTIAL_UNAVAILABLE')
+            del secret
+        return config,skill
+
+    def __call__(self,context,evidence,heartbeat):
+        config,skill=self.prepare()
+        instructions=instructions_for_skill(skill['manifest'])
         sources=[];lookup={}
         for source in evidence:
             key=(source['source_id'],source['revision'])
