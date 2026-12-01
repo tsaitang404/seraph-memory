@@ -446,7 +446,7 @@ class ToolService:
             for key, param in inspect.signature(method).parameters.items():
                 if key == 'session': continue
                 if key=='model_provenance' and name=='verification_report':
-                    properties[key]={'type':['object','null'],'additionalProperties':False,'properties':{'schema':{'type':'string','enum':['seraph.verification-model/1']},'model_revision':{'type':'integer','minimum':1},'recipe':{'type':'string','enum':['archived-quotes/v1']},'instructions_sha256':{'type':'string','pattern':'^[0-9a-f]{64}$'}},'required':['schema','model_revision','recipe','instructions_sha256'],'description':'Optional reporter-declared model provenance, not execution attestation or approval. Current configuration revision is checked atomically on first report commit.'}
+                    properties[key]={'type':['object','null'],'additionalProperties':False,'properties':{'schema':{'type':'string','enum':['seraph.verification-model/1']},'model_revision':{'type':'integer','minimum':1},'recipe':{'type':'string','enum':['archived-quotes/v1']},'instructions_sha256':{'type':'string','pattern':'^[0-9a-f]{64}$'},'skill':{'type':'object','additionalProperties':False,'properties':{'skill_id':{'type':'string'},'revision':{'type':'integer','minimum':0},'content_digest':{'type':'string','pattern':'^[0-9a-f]{64}$'}},'required':['skill_id','revision','content_digest']}},'required':['schema','model_revision','recipe','instructions_sha256'],'description':'Optional reporter-declared model provenance, not execution attestation or approval. Current configuration revision is checked atomically on first report commit.'}
                 elif key == 'entities' and name == 'legacy_fact_read':
                     properties[key] = {'type':['array','null'],'items':{'type':'string','minLength':1,'maxLength':500},'minItems':1,'maxItems':20}
                 elif key=='review' and name in ('source_forgetting_plan_check','forgetting_request_record','forgetting_local_stop_apply','forgetting_stop_replay_apply'):
@@ -548,7 +548,7 @@ class ToolService:
                     properties[key]['description'] = 'Existing authorized scope; server credential ceiling and live grants both apply.'
                 if key == 'evidence' and name == 'verification_report': properties[key]['maxItems'] = 98
                 if key == 'compression_mode': properties[key]['enum'] = ['extractive','abstractive']
-                if key == 'purpose': properties[key]['enum'] = ['extract','compress']
+                if key == 'purpose': properties[key]['enum'] = ['extract','compress','verify'] if name=='skill_save_draft' else ['extract','compress']
                 if key == 'stage': properties[key]['enum'] = ['verify','adjudicate']
                 if key == 'layer': properties[key]['enum'] = ['L2','L3']
                 if key == 'action' and name == 'legacy_fact_read': properties[key]['enum']=['search','list','probe','related','reason','contradict']

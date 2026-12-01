@@ -91,7 +91,7 @@ class SkillTests(ExtractionTests):
         first=self.skills.list(self.agent,self.scope,limit=2)
         second=self.skills.list(self.agent,self.scope,after=first['next_after'],limit=2)
         items=first['items']+second['items']
-        self.assertEqual([r['skill_id'] for r in items],['memory.compress','memory.extract','team.extract'])
+        self.assertEqual([r['skill_id'] for r in items],['memory.compress','memory.extract','memory.verify','team.extract'])
         self.assertEqual(items[-1]['state'],'draft_only')
         self.assertIsNone(items[-1]['published_revision'])
         self.assertFalse(second['has_more'])

@@ -161,6 +161,14 @@ class Verification:
                     from .models import ModelConfiguration
                     if ModelConfiguration(self.store)._get(scope_id)['revision']!=model_provenance['model_revision']:
                         fail('REVISION_CONFLICT','Model configuration changed before report commit.')
+                    if 'skill' in model_provenance:
+                        from .skills import SkillRegistry
+                        from .verification_model import instructions_for_skill
+                        import hashlib
+                        pin=model_provenance['skill'];skill=SkillRegistry(self.store).get(session,scope_id,pin['skill_id'],skill_revision=pin['revision'])
+                        if (skill['manifest']['purpose']!='verify' or skill['content_digest']!=pin['content_digest']
+                                or hashlib.sha256(instructions_for_skill(skill['manifest']).encode()).hexdigest()!=model_provenance['instructions_sha256']):
+                            fail('SKILL_INTEGRITY','Verification Skill provenance differs from the published release.')
                 payload=job['payload']
                 record=self.store.get_assertion(session,scope_id,payload['assertion_id'])
                 attached={(r['source_id'],r['source_revision']) for r in record['evidence']}

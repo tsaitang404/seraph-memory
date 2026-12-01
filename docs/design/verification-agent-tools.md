@@ -127,3 +127,11 @@ verification_report 新增可选 model_provenance，严格限定 schema=seraph.v
 本地验证覆盖报告元数据实际回读、生成完成至提交前的配置竞态原子拒绝、完成后配置变化仍可原样重放、私有日志重开恢复，以及畸形元数据后端拒绝且不写库。新源码尚未纳入 73 包，未部署或调用真实模型。
 
 本增量 70 项模型、消费者、查实、会话交付及真实本地服务/MCP 测试通过，资源警告按错误处理；日志 artifacts/packaging/verification-provenance-tests.txt。
+
+## 查实 Skill 版本接入
+
+SkillRegistry 增加 verify 用途与内置 memory.verify（archived-verification/1 → seraph.verification-proposal/1），沿用草稿、管理员发布、历史、恢复与 Git 交换机制。处理 Skill 页面可创建/编辑该用途；它不是可执行 Agent Skill，也不扩大网络或采信权限。发布查实模板不修改已有 L1 文件的压缩/提取绑定，文件处理工具仍仅允许原两个用途。
+
+VerificationModelEvaluator 显式选择 skill_id/skill_revision，默认内置第 0 版；只读取这一准确发布版，不追踪活动头、不执行草稿。版本化用户说明拼接在不可变证据合同之后，不能绕过原文引用、字段和提案限制。新 model_provenance 可携带 skill 身份/修订/内容摘要，报告提交事务从同空间读取该发布版，验证用途、内容摘要和完整组合提示词摘要。老的无 Skill 元数据报告保持原输入兼容；仍是报告者声明，并非实际调用证明。
+
+78 项 Python 相关测试、221 项前端测试通过，覆盖旧发布版在后续新版发布后仍固定、草稿不进入模型、查实发布不碰 L1 绑定，以及 Skill/提示词摘要伪造被原子拒绝。处理页面新增选项本轮未单独做浏览器视觉验收。此为封存 73 包之后的源码增量，未部署或调用真实模型。

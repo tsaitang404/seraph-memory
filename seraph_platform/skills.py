@@ -7,10 +7,12 @@ from .privacy import credential_like
 BUILTINS={
     'memory.extract':{'purpose':'extract','instructions':'Extract durable facts, preferences, constraints and decisions. Prefer precise evidence; leave unclear identity unresolved. Do not repeat transient chatter.',
                       'input_contract':'archived-source/1','output_contract':'seraph.extraction/1'},
+    'memory.verify':{'purpose':'verify','instructions':'Check the claim against archived evidence, distinguish quotations from independent proof, preserve uncertainty and explain conflicting evidence. Never treat model confidence as an approved assessment.',
+                     'input_contract':'archived-verification/1','output_contract':'seraph.verification-proposal/1'},
     'memory.compress':{'purpose':'compress','instructions':'Preserve decisions, unresolved tasks, user preferences and evidence references in a concise working summary. Never turn uncertainty into confirmed knowledge.',
                        'input_contract':'archived-source/1','output_contract':'seraph.compression/1'},
 }
-CONTRACTS={'extract':('archived-source/1','seraph.extraction/1'),'compress':('archived-source/1','seraph.compression/1')}
+CONTRACTS={'verify':('archived-verification/1','seraph.verification-proposal/1'),'extract':('archived-source/1','seraph.extraction/1'),'compress':('archived-source/1','seraph.compression/1')}
 SEMVER=re.compile(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)')
 
 
@@ -108,7 +110,7 @@ class SkillRegistry:
                 if not head or head['revision']!=expected_revision: fail('REVISION_CONFLICT','Skill draft changed before publication.')
                 draft=self.get(session,scope_id,key,published=False)
                 if draft['state']!='draft': fail('SKILL_NOT_DRAFT','Create a draft before publication.')
-                if key in BUILTINS:
+                if key in BUILTINS and BUILTINS[key]['purpose'] in ('extract','compress'):
                     from .processing import CacheProcessing
                     for cache in self.store.db.execute('SELECT id FROM memory_caches WHERE scope_id=?',(scope_id,)).fetchall():
                         CacheProcessing(self.store).ensure(session,scope_id,cache['id'])
