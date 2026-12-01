@@ -43,6 +43,7 @@ def main():
     files+=sorted((ROOT/'seraph_platform').glob('*.py'))+sorted((ROOT/'seraph_platform').glob('*.sql'))
     files+=sorted((ROOT/'seraph_platform/web_assets').glob('*'))
     files.append(ROOT/'packaging/arch/seraph-memory-web')
+    files.append(ROOT/'scripts/validate_caddy_privacy.py')
     files.append(ROOT/'tests/test_trilium_editor_runtime.py')
     files.append(ROOT/'tests/test_trilium_connector.py')
     files.append(ROOT/'tests/test_trilium_connections.py')
@@ -90,7 +91,7 @@ def main():
     config.write_text("source /etc/makepkg.conf\n"+''.join(f"{key}='{OUT/sub}'\n" for key,sub in
         [('BUILDDIR','build'),('SRCDEST','sources'),('PKGDEST','packages'),('SRCPKGDEST','sources'),('LOGDEST','logs')])+"BUILDENV=(!distcc !color !ccache check !sign)\n")
     env={**os.environ,'SOURCE_DATE_EPOCH':str(epoch),'PYTHONDONTWRITEBYTECODE':'1','TMPDIR':str(OUT/'tmp')}
-    for key in ('SERAPH_TRILIUM_RUNTIME','SERAPH_TRILIUM_EDITOR','SERAPH_HERMES_SOURCE','SERAPH_HERMES_PYTHON'):
+    for key in ('SERAPH_TRILIUM_RUNTIME','SERAPH_TRILIUM_EDITOR','SERAPH_HERMES_SOURCE','SERAPH_HERMES_PYTHON','SERAPH_CADDY_BINARY'):
         env.pop(key,None)
     with (ROOT/'packaging/arch/.SRCINFO').open('w') as out:
         subprocess.run(['makepkg','--config',str(config),'--printsrcinfo'],cwd=OUT/'recipe',env=env,stdout=out,check=True)
