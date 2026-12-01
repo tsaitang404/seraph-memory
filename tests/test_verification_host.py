@@ -204,4 +204,38 @@ class VerificationHostTests(unittest.TestCase):
             for thread in threads:thread.join(timeout=5)
             for server in (provider,proxy):server.server_close()
 
+    def test_same_journal_exclusive_owner_is_not_inferred_from_pid_or_age(self):
+        from seraph_platform.verification_host import lock_journal
+        fd=lock_journal(self.journal)
+        try:
+            before=self.fixture.store.db.total_changes
+            result,data=self.run_host('run-once','--enable-model-network')
+            self.assertEqual(result.returncode,3);self.assertEqual(data,{'state':'blocked','reason':'VERIFICATION_HOST_BUSY'})
+            self.assertEqual(self.fixture.store.db.total_changes,before)
+            result,data=self.run_host('status')
+            self.assertEqual(result.returncode,3);self.assertEqual(data['reason'],'VERIFICATION_HOST_BUSY')
+            self.assertEqual(self.journal.read_bytes(),b'')
+        finally:os.close(fd)
+        # Ownership is released by closing the actual descriptor, not by deleting a marker.
+        self.fixture.store.db.execute("UPDATE jobs SET state='superseded' WHERE kind='knowledge.verify'")
+        result,data=self.run_host('run-once','--enable-model-network')
+        self.assertEqual(result.returncode,0);self.assertEqual(data['state'],'idle')
+        self.assertEqual(sorted(p.name for p in self.journal.parent.glob('*lock*')),[])
+
+    def test_replaced_journal_inode_refuses_further_steps(self):
+        from seraph_platform.verification_host import lock_journal,check_journal
+        from seraph_platform.client import ClientError
+        fd=lock_journal(self.journal)
+        try:
+            moved=self.journal.with_suffix('.old');self.journal.rename(moved)
+            self.journal.write_bytes(b'');self.journal.chmod(0o600)
+            with self.assertRaises(ClientError):check_journal(self.journal,fd)
+        finally:os.close(fd)
+
+    def test_status_does_not_initialize_an_empty_journal_left_before_startup(self):
+        self.journal.touch(mode=0o600)
+        result,data=self.run_host('status')
+        self.assertEqual(result.returncode,3);self.assertEqual(data['reason'],'JOURNAL_UNINITIALIZED')
+        self.assertEqual(self.journal.read_bytes(),b'')
+
 def load_tests(loader,tests,pattern):return loader.loadTestsFromTestCase(VerificationHostTests)

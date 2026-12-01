@@ -1,5 +1,5 @@
 """Explicit foreground verification host. No daemon, discovery or automatic model network."""
-import argparse,json,os,stat,sqlite3,signal,threading,math
+import argparse,json,os,stat,sqlite3,signal,threading,math,fcntl
 from pathlib import Path
 from .client import PlatformClient,ClientError
 from .core import PlatformError
@@ -33,10 +33,32 @@ def load_configuration(path):
     return value
 
 
-def run_consumer(consumer,stop,*,poll_seconds=2.,emit):
+def lock_journal(path,*,shared=False):
+    """Linux cooperative ownership of the actual journal inode; no PID lock file."""
+    fd=os.open(path,(os.O_RDONLY if shared else os.O_RDWR|os.O_CREAT)|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,0o600)
+    try:
+        info=os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or stat.S_IMODE(info.st_mode)!=0o600 or info.st_nlink!=1:
+            raise ClientError('CLIENT_CONFIGURATION')
+        try:fcntl.flock(fd,(fcntl.LOCK_SH if shared else fcntl.LOCK_EX)|fcntl.LOCK_NB)
+        except BlockingIOError:raise ClientError('CLIENT_HOST_BUSY') from None
+        check_journal(path,fd)
+        return fd
+    except Exception:os.close(fd);raise
+
+
+def check_journal(path,fd):
+    original=os.fstat(fd);current=os.stat(path,follow_symlinks=False)
+    if ((original.st_dev,original.st_ino)!=(current.st_dev,current.st_ino) or not stat.S_ISREG(current.st_mode)
+            or current.st_uid!=os.getuid() or stat.S_IMODE(current.st_mode)!=0o600 or current.st_nlink!=1):
+        raise ClientError('CLIENT_JOURNAL_REPLACED')
+
+
+def run_consumer(consumer,stop,*,poll_seconds=2.,emit,check_owner=None):
     """Foreground loop; uncertain reports require explicit recovery, never auto-replay."""
     if type(poll_seconds) not in (int,float) or not math.isfinite(poll_seconds) or not .1<=poll_seconds<=60:raise ClientError('CLIENT_CONFIGURATION')
     while not stop.is_set():
+        if check_owner is not None:check_owner()
         result=consumer.run_once()
         if not isinstance(result,dict) or result.get('state') not in ('reported','superseded','idle','deferred','report_retry_required','unconfirmed'):raise ClientError('CLIENT_RESPONSE_INVALID')
         emit(result)
@@ -54,7 +76,7 @@ def main(argv=None):
     parser.add_argument('--poll-seconds',type=float)
     parser.add_argument('--expected-job-id');parser.add_argument('--expected-fencing-token',type=int)
     parser.add_argument('--reason');parser.add_argument('--confirm-abandon',action='store_true')
-    args=parser.parse_args(argv);journal=None;handlers={}
+    args=parser.parse_args(argv);journal=None;handlers={};guard_fd=None
     try:
         config=load_configuration(args.config)
         interval=2. if args.poll_seconds is None else args.poll_seconds
@@ -73,6 +95,9 @@ def main(argv=None):
             if args.command not in ('run','run-once'):
                 print(json.dumps({'state':'no_pending_report'}));return 0
         if delivery.is_symlink():raise ClientError('CLIENT_CONFIGURATION')
+        guard_fd=lock_journal(delivery,shared=args.command=='status')
+        if args.command=='status' and os.fstat(guard_fd).st_size==0:
+            print(json.dumps({'state':'blocked','reason':'JOURNAL_UNINITIALIZED'}));return 3
         journal=VerificationDelivery(config['delivery_path'],client)
         def model_secret(reference):
             if 'model_credential_file' not in config:raise ClientError('MODEL_CREDENTIAL_UNCONFIGURED')
@@ -81,24 +106,31 @@ def main(argv=None):
             skill_id=config.get('skill_id','memory.verify'),skill_revision=config.get('skill_revision',0),
             transport=ModelTransport(enabled=args.command in ('run','run-once') and args.enable_model_network,resolve_secret=model_secret))
         consumer=VerificationConsumer(client,evaluator,lease_seconds=config.get('lease_seconds',60),delivery=journal)
+        check_journal(delivery,guard_fd)
         if args.command=='run':
             stop=threading.Event()
             def request_stop(*_):stop.set()
             for signum in (signal.SIGINT,signal.SIGTERM):
                 handlers[signum]=signal.getsignal(signum);signal.signal(signum,request_stop)
-            return run_consumer(consumer,stop,poll_seconds=interval,emit=lambda value:print(json.dumps(value,ensure_ascii=False,allow_nan=False),flush=True))
-        elif args.command=='run-once':result=consumer.run_once()
+            return run_consumer(consumer,stop,poll_seconds=interval,emit=lambda value:print(json.dumps(value,ensure_ascii=False,allow_nan=False),flush=True),check_owner=lambda:check_journal(delivery,guard_fd))
+        elif args.command=='run-once':
+            check_journal(delivery,guard_fd);result=consumer.run_once()
         elif args.command=='status':result=consumer.pending_status()
         elif args.command=='retry-report':result=consumer.retry_report()
         elif args.command=='reconcile-report':result=consumer.reconcile_report()
         else:result=consumer.abandon_report(expected_job_id=args.expected_job_id,expected_fencing_token=args.expected_fencing_token,reason=args.reason,confirm_abandon=args.confirm_abandon)
         print(json.dumps(result,ensure_ascii=False,allow_nan=False))
         return 3 if result['state'] in ('report_retry_required','unconfirmed','deferred') else 0
-    except (ClientError,PlatformError,OSError,ValueError,TypeError,KeyError,sqlite3.Error):
+    except (ClientError,PlatformError,OSError,ValueError,TypeError,KeyError,sqlite3.Error) as error:
+        if isinstance(error,ClientError) and error.code=='CLIENT_HOST_BUSY':
+            print(json.dumps({'state':'blocked','reason':'VERIFICATION_HOST_BUSY'}));return 3
         print(json.dumps({'state':'failed','reason':'VERIFICATION_HOST_FAILED'}));return 1
     finally:
         for signum,handler in handlers.items():signal.signal(signum,handler)
-        if journal is not None:journal.close()
+        try:
+            if journal is not None:journal.close()
+        finally:
+            if guard_fd is not None:os.close(guard_fd)
 
 
 if __name__=='__main__':raise SystemExit(main())
