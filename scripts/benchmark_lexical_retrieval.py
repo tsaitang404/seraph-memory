@@ -12,7 +12,7 @@ ROOT=Path(__file__).resolve().parents[1]
 RUNNER=r'''import hashlib,json,statistics,sys,time
 from pathlib import Path
 site=Path(sys.argv[1]).resolve();sys.path.insert(0,str(site))
-from seraph_platform import PlatformStore,Session
+from seraph_platform import PlatformStore,Session,PlatformError
 from seraph_platform.retrieval import Retrieval
 import seraph_platform.retrieval as module
 assert Path(module.__file__).resolve().is_relative_to(site)
@@ -22,7 +22,12 @@ try:
  api=Retrieval(s)
  for label,query,layer in [('L2_selective','needle-unique','L2'),('L2_broad','synthetic','L2'),('L3_selective','needle-unique','L3')]:
   def read():return api.search(principal,scope,query=query,layer=layer,limit=10)
-  read();times=[];before=s.db.total_changes
+  before=s.db.total_changes
+  try:read()
+  except PlatformError as error:
+   assert s.db.total_changes==before
+   report[label]={'error_code':error.code,'database_writes':0};continue
+  times=[]
   for _ in range(repeat):
    begin=time.perf_counter_ns();result=read();times.append((time.perf_counter_ns()-begin)/1e6)
   counts={'statements':0,'evidence_queries':0}
@@ -66,10 +71,17 @@ def main():
    result=subprocess.check_output([sys.executable,'-I','-B','-c',RUNNER,str(site),str(db),owner.principal_id,scope,str(args.repeats)],cwd=work,env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1','TMPDIR':str(work)},text=True)
    parsed=json.loads(result);assert parsed['schema']==schema;return parsed
   before=run(old);after=run(ROOT)
-  for name,case in before['cases'].items():assert case['result_digest']==after['cases'][name]['result_digest']
-  report={'synthetic_only':True,'rows':args.rows,'repeats':args.repeats,'schema':schema,'baseline_commit':baseline,'current_base_commit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),'working_tree_modified':bool(subprocess.check_output(['git','status','--porcelain'],cwd=ROOT,text=True).strip()),'result_digests_equal':True,'before':before,'after':after,'real_model_called':False,'production_changed':False,'limitations':['warm local samples only','no p95 or concurrency claim','not a full target capacity acceptance']}
+  comparable=[];recovered=[]
+  for name,case in before['cases'].items():
+   current=after['cases'][name]
+   if 'error_code' in case:
+    if 'error_code' in current:assert case['error_code']==current['error_code']
+    else:recovered.append(name)
+   else:
+    assert case['result_digest']==current['result_digest'];comparable.append(name)
+  report={'synthetic_only':True,'rows':args.rows,'repeats':args.repeats,'schema':schema,'baseline_commit':baseline,'current_base_commit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),'working_tree_modified':bool(subprocess.check_output(['git','status','--porcelain'],cwd=ROOT,text=True).strip()),'comparable_result_digests_equal':True,'compared_cases':comparable,'recovered_baseline_errors':recovered,'before':before,'after':after,'real_model_called':False,'production_changed':False,'limitations':['warm local samples only','no p95 or concurrency claim','not a full target capacity acceptance']}
  output.parent.mkdir(parents=True,exist_ok=True)
  with output.open('x') as f:f.write(json.dumps(report,indent=2)+'\n')
- print(json.dumps({name:{'before_median_ms':case['median_ms'],'after_median_ms':after['cases'][name]['median_ms'],'before_sql':case['sql'],'after_sql':after['cases'][name]['sql']} for name,case in before['cases'].items()},indent=2))
+ print(json.dumps({'output':str(output),'compared_cases':comparable,'recovered_baseline_errors':recovered,'before':before['cases'],'after':after['cases']},indent=2))
 
 if __name__=='__main__':main()

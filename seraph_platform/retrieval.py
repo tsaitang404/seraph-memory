@@ -4,6 +4,7 @@ This baseline does not claim semantic/vector search. Results retain evidence and
 L3 acceptance revision separately from the current L2 candidate revision.
 """
 import base64
+import hashlib
 from datetime import datetime, timezone
 import json
 import unicodedata
@@ -13,6 +14,20 @@ from .privacy import credential_like
 
 def normalized(value):
     return ' '.join(unicodedata.normalize('NFKC', value).casefold().split())
+
+
+def results_digest(records):
+    """Hash canonical read results without applying the command payload limit.
+
+    iterencode preserves the existing cursor digest bytes for small results and
+    avoids allocating a second complete serialization of large result sets.
+    """
+    result = hashlib.sha256()
+    encoder = json.JSONEncoder(ensure_ascii=False, sort_keys=True,
+                               separators=(',', ':'), allow_nan=False)
+    for chunk in encoder.iterencode(records):
+        result.update(chunk.encode('utf-8'))
+    return result.hexdigest()
 
 
 class Retrieval:
@@ -46,12 +61,12 @@ class Retrieval:
                 offset = page['offset']
             found = self._eligible(session,scope_id,layer,min_confidence,terms)
             found.sort(key=lambda r: (-r['score'], r['assertion_id']))
-            results_digest = digest(found)
-            if page is not None and page['results_digest'] != results_digest:
+            result_hash = results_digest(found)
+            if page is not None and page['results_digest'] != result_hash:
                 fail('CURSOR_STALE', 'Eligible knowledge changed; restart pagination.')
             next_cursor = None
             if offset + limit < len(found):
-                next_cursor = base64.urlsafe_b64encode(json.dumps({'offset': offset+limit, 'watermark': watermark, 'query_digest': query_digest, 'results_digest': results_digest}, sort_keys=True).encode()).decode()
+                next_cursor = base64.urlsafe_b64encode(json.dumps({'offset': offset+limit, 'watermark': watermark, 'query_digest': query_digest, 'results_digest': result_hash}, sort_keys=True).encode()).decode()
             return {'items': found[offset:offset+limit], 'total': len(found), 'next_cursor': next_cursor,
                     'watermark': watermark, 'method': 'lexical', 'layer': layer}
 

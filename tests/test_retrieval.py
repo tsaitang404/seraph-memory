@@ -46,6 +46,29 @@ class RetrievalTests(unittest.TestCase):
             check.assert_not_called()
         self.assertEqual(self.store.db.total_changes, before)
 
+    def test_large_read_digest_preserves_cursor_format_without_raising_write_limit(self):
+        from unittest.mock import patch
+        from seraph_platform.core import digest
+        from seraph_platform.retrieval import results_digest
+        small = [{'assertion_id':'a', 'text':'中文 Ａ', 'score':1}]
+        self.assertEqual(results_digest(small), digest(small))
+        rows = [{'assertion_id':str(i), 'body':{'text':'记忆'*1000}, 'score':1}
+                for i in range(200)]
+        with self.assertRaises(PlatformError) as caught: digest(rows)
+        self.assertEqual(caught.exception.code, 'INPUT_TOO_LARGE')
+        before = self.store.db.total_changes
+        with patch.object(self.retrieval, '_eligible', return_value=rows):
+            first = self.search(limit=10)
+            second = self.search(limit=10, cursor=first['next_cursor'])
+            self.assertEqual(first['total'], 200)
+            self.assertEqual(len(second['items']), 10)
+            self.assertNotEqual(first['items'], second['items'])
+            rows[0]['body']['text'] = 'changed'
+            with self.assertRaises(PlatformError) as caught:
+                self.search(limit=10, cursor=first['next_cursor'])
+            self.assertEqual(caught.exception.code, 'CURSOR_STALE')
+        self.assertEqual(self.store.db.total_changes, before)
+
     def test_current_revision_only_and_read_has_no_business_writes(self):
         fact, source = self.add('memory old')
         self.store.revise_assertion(self.admin, self.scope, fact['assertion_id'], body={'text':'memory corrected'}, source_id=source['source_id'], source_revision=1, expected_revision=1, reason='Correction', operation_id='revise')
