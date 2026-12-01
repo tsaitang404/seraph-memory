@@ -64,8 +64,18 @@ class ResidentSummary:
         A terminal failed request is not authorization for an endless fresh-job loop.
         Existing attempts for the same input are retained regardless of state.
         """
+        return self._refresh(session,scope_id)
+
+    def automatic_refresh(self,session,scope_id,*,enable_if_unconfigured=False):
+        return self._refresh(session,scope_id,automatic=True,enable_if_unconfigured=enable_if_unconfigured)
+
+    def _refresh(self,session,scope_id,*,automatic=False,enable_if_unconfigured=False):
         with self.store.transaction():
             for permission in ('read','write','work'):self.store._authorize(session,scope_id,permission)
+            from .resident_policy import ResidentPolicy
+            policy=ResidentPolicy(self.store).get(session,scope_id) if automatic else None
+            if automatic and not (policy['values']['enabled'] or (policy['revision']==0 and enable_if_unconfigured)):
+                return {'state':'disabled','policy_revision':policy['revision'],'model_called':False}
             latest=self.store.db.execute('SELECT * FROM resident_summary_requests WHERE scope_id=? AND principal_id=? ORDER BY generation DESC LIMIT 1',(scope_id,session.principal_id)).fetchone()
             if latest is None:return {'state':'idle','reason':'NO_PREVIOUS_RECIPE','model_called':False}
             config=self.models.get(session,scope_id)
@@ -77,6 +87,9 @@ class ResidentSummary:
             current=digest(snapshot)
             if current==latest['snapshot_digest'] and config['revision']==latest['model_revision']:
                 return {'state':'unchanged','job_id':latest['job_id'],'generation':latest['generation'],'model_called':False}
+            if automatic and policy['revision']>0:
+                remaining=latest['created_at']+policy['values']['min_interval_seconds']-self.store.clock()
+                if remaining>0:return {'state':'deferred','reason':'MINIMUM_INTERVAL','policy_revision':policy['revision'],'retry_after_seconds':remaining,'model_called':False}
             skill=json.loads(latest['skill_json'])
             args={'expected_pin_revision':snapshot['pin_revision'],'expected_model_revision':config['revision'],
                   'target_chars':latest['target_chars'],'mode':latest['mode'],'skill_id':skill['skill_id'],'skill_revision':skill['revision']}

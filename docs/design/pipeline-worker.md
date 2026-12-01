@@ -41,3 +41,5 @@ Skill/提示词发布版本已接入提取和逻辑 L1 缓存压缩；尚待真�
 ## 可选常驻摘要刷新
 
 80 封存后源码新增 --refresh-resident-summary（构造参数 refresh_resident_summary=True）。只沿用当前 principal 最后一次摘要请求的准确 Skill/目标/模式，在有效固定输入或模型配置变化后入队下一代；没有原请求则不创建。默认关闭，模型网络关闭时不会调度。输出 resident_refresh 是调度状态，resident_summary 是实际生成状态；原失败/取消任务同输入不会每轮另建。具体私有性、并发去重和边界见 resident-summary.md。未创建宿主服务或设置页策略，安装包 80 不含此后续增量。
+
+Core 53 将默认行为扩展为读取当前调用者的持久 resident_policy（缺省关闭、间隔 300 秒）。显式 --no-refresh-resident-summary 抑制保存设置；--refresh-resident-summary 仅在从未保存策略时提供开启回退，不能压过已保存的关闭。最短间隔仅限制新的自动调度，已有队列和明确手动请求不受影响。策略读取与自动调度位于同一事务；模型网络和配置门槛仍先执行。此源码增量尚未打包，80 包仍为 Core 52。

@@ -232,6 +232,21 @@ class WebsiteTests(unittest.TestCase):
         status,body,headers=self.request('/');self.assertEqual(status,200);self.assertIn(b'login-form',body)
         self.assertEqual(headers['Cache-Control'],'no-store');self.assertIn("frame-ancestors 'none'",headers['Content-Security-Policy'])
         for path in ('/api/session','/api/scopes','/api/tools','/api/overview','/api/entities?scope='+self.scope):self.assertEqual(self.request(path)[0],401)
+    def test_authenticated_private_resident_policy_cookie_csrf_replay_and_disable(self):
+        token,csrf=self.login()
+        def call(name,args):return self.request('/api/call',{'name':name,'arguments':{'scope_id':self.scope,**args}},token=token,csrf=csrf)
+        before=self.store.db.total_changes;status,body,_=call('resident_policy_get',{})
+        self.assertEqual(status,200);self.assertFalse(json.loads(body)['result']['values']['enabled']);self.assertEqual(self.store.db.total_changes,before)
+        args={'values':{'enabled':True,'min_interval_seconds':300},'expected_revision':0,'reason':'Synthetic saved preference','operation_id':'web-policy-enable'}
+        payload={'name':'resident_policy_configure','arguments':{'scope_id':self.scope,**args}}
+        self.assertEqual(self.request('/api/call',payload)[0],401);self.assertEqual(self.request('/api/call',payload,token=token)[0],403)
+        status,body,_=call('resident_policy_configure',args);self.assertEqual(status,200);receipt=json.loads(body)['result'];self.assertTrue(receipt['policy_recorded']);self.assertFalse(receipt['model_called'])
+        status,body,_=call('resident_policy_configure',{**args,'values':{'enabled':False,'min_interval_seconds':600},'expected_revision':1,'operation_id':'web-policy-disable'});self.assertEqual(status,200)
+        status,body,_=call('resident_policy_configure',args);self.assertEqual(status,200);self.assertEqual(json.loads(body)['result'],receipt)
+        status,body,_=call('resident_policy_get',{});self.assertEqual(json.loads(body)['result']['revision'],2);self.assertFalse(json.loads(body)['result']['values']['enabled'])
+        status,body,_=call('resident_policy_get',{'policy_revision':1});self.assertEqual(status,200);self.assertTrue(json.loads(body)['result']['values']['enabled'])
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM resident_summary_requests').fetchone()[0],0)
+
     def test_authenticated_resident_generation_enqueues_once_and_reads_private_result(self):
         from seraph_platform.context_pins import ContextPins
         from seraph_platform.models import ModelConfiguration
@@ -296,7 +311,7 @@ class WebsiteTests(unittest.TestCase):
         self.assertEqual(self.request('/api/call',payload)[0],401)
 
     def test_l1_processing_assets_and_authenticated_full_workbench(self):
-        for path in ('/resident-ui.mjs','/pins-ui.mjs','/context-ui.mjs','/extraction-ui.mjs','/verification-ui.mjs','/predicate-settings.mjs','/recovery-ui.mjs','/knowledge-withdrawal.mjs','/knowledge-ui.mjs','/plugins-ui.mjs','/profiles-ui.mjs','/settings-ui.mjs','/processing-ui.mjs','/app.js'):
+        for path in ('/resident-policy-ui.mjs','/resident-ui.mjs','/pins-ui.mjs','/context-ui.mjs','/extraction-ui.mjs','/verification-ui.mjs','/predicate-settings.mjs','/recovery-ui.mjs','/knowledge-withdrawal.mjs','/knowledge-ui.mjs','/plugins-ui.mjs','/profiles-ui.mjs','/settings-ui.mjs','/processing-ui.mjs','/app.js'):
             status,body,_=self.request(path);self.assertEqual(status,200);self.assertNotIn(b'fictional-cache-content',body)
         from seraph_platform.cache import MemoryCache
         created=MemoryCache(self.store).create(self.owner,self.scope,name='memory/FICTIONAL.md',content='fictional-cache-content',auto_compress=False,operation_id='web-fixture')

@@ -16,8 +16,8 @@ EXTRACTABLE_SYSTEMS=(L1_SYSTEM,'trilium.manual/1')
 
 
 class PipelineWorker:
-    def __init__(self, store, *, transport=None, verification_consumer=None, refresh_resident_summary=False):
-        if type(refresh_resident_summary) is not bool:fail('INPUT_INVALID','Resident refresh switch must be boolean.')
+    def __init__(self, store, *, transport=None, verification_consumer=None, refresh_resident_summary=None):
+        if refresh_resident_summary is not None and type(refresh_resident_summary) is not bool:fail('INPUT_INVALID','Resident refresh switch must be boolean.')
         self.refresh_resident_summary=refresh_resident_summary
         self.store=store;self.transport=ModelTransport() if transport is None else transport
         self.queue=JobQueue(store);self.models=ModelConfiguration(store)
@@ -186,7 +186,7 @@ class PipelineWorker:
         after_extraction=self.dispatch(session,scope_id,limit=limit)
         embedding=self.vectors.run_one(session,scope_id)
         compression=self.cache.run_one(session,scope_id)
-        resident_refresh=self.resident_summary.refresh(session,scope_id) if self.refresh_resident_summary else {'state':'disabled'}
+        resident_refresh=self.resident_summary.automatic_refresh(session,scope_id,enable_if_unconfigured=self.refresh_resident_summary is True) if self.refresh_resident_summary is not False else {'state':'disabled'}
         resident_summary=self.resident_summary.run_one(session,scope_id)
         promotion=self.promotion.run_one(session,scope_id,limit=min(limit,100)) if self._can_accept(session,scope_id) else {'state':'deferred','reason':'ACCEPT_PERMISSION_REQUIRED'}
         return {'state':'stepped','dispatch':dispatched,'after_extraction':after_extraction,
@@ -226,7 +226,7 @@ def main(argv=None):
     parser.add_argument('--principal',required=True)
     parser.add_argument('--scope',required=True)
     parser.add_argument('--enable-model-network',action='store_true')
-    parser.add_argument('--refresh-resident-summary',action='store_true',help='Opt in to same-principal refresh using the last exact summary recipe; never creates an initial selection.')
+    parser.add_argument('--refresh-resident-summary',action=argparse.BooleanOptionalAction,default=None,help='Use saved caller policy by default; explicit enable is a fallback only before a policy is saved, explicit disable always suppresses automatic scheduling.')
     parser.add_argument('--model-secrets',type=Path)
     parser.add_argument('--verification-config',type=Path,help='Explicit same-scope verification host configuration; requires model network opt-in.')
     parser.add_argument('--once',action='store_true')

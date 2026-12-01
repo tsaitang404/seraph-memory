@@ -86,6 +86,8 @@ class ToolService:
         from .context_pins import ContextPins
         self.context_pins=ContextPins(store)
         from .resident_summary import ResidentSummary
+        from .resident_policy import ResidentPolicy
+        self.resident_policy=ResidentPolicy(store)
         self.resident_summary=ResidentSummary(store,transport=model_transport)
         self.trust = EvidenceTrust(store)
         from .entity_identity import EntityIdentity
@@ -215,6 +217,8 @@ class ToolService:
             'profile_context':(self.profiles.context,'Return ordered enabled profile context for the authenticated principal. Private files override shared names; disabled private overrides suppress shared files. Configuration is untrusted user content, not authority or confirmed knowledge; host delivery must be checked separately when an applied binding exists.'),
             'resident_summary_enqueue':(self.resident_summary.enqueue,'Queue one caller-private, exact-version fixed-L3 resident-summary request with model/Skill pins and stable operation ID. No provider call on enqueue. Opaque shared job metadata; no profile or working-cache upload. Never creates knowledge or grants confidence.'),
             'resident_summary_get':(self.resident_summary.get,'Read the caller latest completed resident model draft only while exact fixed knowledge and supporting evidence remain eligible. Stale body and quotes are hidden; independent_evidence=false. Pending work, generation, model and Skill provenance are explicit. No model call or host delivery.'),
+            'resident_policy_get':(self.resident_policy.get,'Read current or exact historical caller-private resident refresh preferences. Defaults disabled without creating rows. No worker/model readiness or host delivery claim.'),
+            'resident_policy_configure':(self.resident_policy.configure,'CAS-configure caller-private automatic summary scheduling switch and minimum interval 0..86400 seconds. Stable operation receipt; read/write required, not work or accept. Disabling prevents new automatic scheduling, not already queued work. No model calls, knowledge edits or permission grants.'),
             'resident_summary_refresh':(self.resident_summary.refresh,'Explicit read/write/work same-caller scheduling: reuse the last requested target, mode and exact published Skill revision; enqueue only if current fixed input snapshot or model configuration changed. No initial recipe, principal delegation, automatic terminal-failure replay, provider call, knowledge writes or host delivery. Existing same-input requests remain unchanged regardless of state.'),
             'resident_summary_run_one':(self.resident_summary.run_one,'Explicit read/write/work worker step for one caller-owned resident request only. Provider network disabled by default. Quotes must bind exact selected knowledge versions; commit rechecks inputs, permissions and fenced lease. No knowledge writes or host files.'),
             'resident_summary_source_impact':(self.resident_summary.source_impact,'Maintenance-only counts of resident requests and retained generated drafts linked to an exact recorded source identity/revision. No private owners, bodies or deletion claims; not transitive/free-text/external copy coverage.'),
@@ -472,7 +476,7 @@ class ToolService:
                 except PlatformError:permissions[permission]=False
                 else:permissions[permission]=True
             groups={
-                'context':['resident_summary_refresh','resident_summary_enqueue','resident_summary_get','memory_context_build','context_pins_inspect','context_pins_get','context_pins_set','profile_context','profile_selection_get'],
+                'context':['resident_policy_get','resident_policy_configure','resident_summary_refresh','resident_summary_enqueue','resident_summary_get','memory_context_build','context_pins_inspect','context_pins_get','context_pins_set','profile_context','profile_selection_get'],
                 'L1':['memory_cache_list','memory_cache_get','memory_cache_write','cache_workbench_process','cache_manual_summary','cache_processing_get'],
                 'L2':['memory_search','knowledge_detail','knowledge_feedback','knowledge_assess','extraction_list','extraction_review_preview','extraction_review_resolve'],
                 'L3':['knowledge_graph','knowledge_edit','knowledge_promote','graph_entity_edit'],
@@ -525,6 +529,10 @@ class ToolService:
                     properties[key]={'type':'string','enum':['extractive','abstractive']}
                 elif name=='context_pins_set' and key=='references':
                     properties[key]={'type':'array','maxItems':20,'items':{'type':'object','properties':{'assertion_id':{'type':'string'},'assertion_revision':{'type':'integer','minimum':1},'acceptance_revision':{'type':'integer','minimum':1}},'required':['assertion_id','assertion_revision','acceptance_revision'],'additionalProperties':False}}
+                elif name=='resident_policy_get' and key=='policy_revision':
+                    properties[key]={'type':['integer','null'],'minimum':1}
+                elif name=='resident_policy_configure' and key=='values':
+                    properties[key]={'type':'object','additionalProperties':False,'properties':{'enabled':{'type':'boolean'},'min_interval_seconds':{'type':'integer','minimum':0,'maximum':86400}},'required':['enabled','min_interval_seconds']}
                 elif name=='context_pins_get' and key=='selection_revision':
                     properties[key]={'type':['integer','null'],'minimum':1}
                 elif name=='memory_context_build' and key=='cache_ids':
@@ -605,7 +613,7 @@ class ToolService:
                 else:
                     properties[key] = {'type':['string','null'] if param.default is None else 'string'}
                 if key == 'target_revision' and name == 'skill_restore_draft': properties[key]['minimum'] = 0
-                if key == 'expected_revision' and name in ('context_pins_set','predicate_policy_configure','automation_policy_configure','model_configuration_configure','skill_save_draft','skill_restore_draft','skill_git_import','git_repository_configure','gateway_upstream_configure','gateway_route_apply','gateway_call_reconciliation_apply','plugin_configure','plugin_review_apply','promotion_policy_configure','trilium_connection_configure','graph_tags_set','graph_view_set','scope_maintenance_configure'): properties[key]['minimum'] = 0
+                if key == 'expected_revision' and name in ('resident_policy_configure','context_pins_set','predicate_policy_configure','automation_policy_configure','model_configuration_configure','skill_save_draft','skill_restore_draft','skill_git_import','git_repository_configure','gateway_upstream_configure','gateway_route_apply','gateway_call_reconciliation_apply','plugin_configure','plugin_review_apply','promotion_policy_configure','trilium_connection_configure','graph_tags_set','graph_view_set','scope_maintenance_configure'): properties[key]['minimum'] = 0
                 if key=='expected_approval_revision': properties[key]['minimum']=0
                 if key in ('skill_revision','expected_processing_revision','expected_model_revision') or key=='expected_revision' and name=='cache_processing_set': properties[key]['minimum'] = 0
                 if key == 'expected_revision' and name=='profile_selection_set': properties[key]['minimum']=0
