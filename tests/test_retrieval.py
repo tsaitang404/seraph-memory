@@ -175,6 +175,30 @@ class RetrievalTests(unittest.TestCase):
         plan=[row['detail'] for row in self.store.db.execute('EXPLAIN QUERY PLAN '+edge_queries[0])]
         self.assertTrue(any('assertion_id=? AND assertion_revision=?' in detail for detail in plan),plan)
 
+    def test_managed_marker_is_exact_acceptance_and_does_not_duplicate_candidates(self):
+        from unittest.mock import patch
+        auto,_ = self.add('memory managed')
+        manual,_ = self.add('memory manual')
+        for name,fact in [('auto',auto),('manual',manual)]:
+            self.store.accept(self.admin,self.scope,fact['assertion_id'],assertion_revision=1,
+                expected_assertion_revision=1,expected_acceptance_revision=0,
+                reason='Synthetic acceptance',operation_id=name+'-accept')
+            for copy in range(2):
+                self.store.db.execute('INSERT INTO promotion_records VALUES (?,?,?,?,?,?,?,?,?)',
+                    (name+str(copy),self.scope,fact['assertion_id'],1,1,'accepted',1,'{}',1800000000))
+        self.store.accept(self.admin,self.scope,manual['assertion_id'],assertion_revision=1,
+            expected_assertion_revision=1,expected_acceptance_revision=1,
+            reason='Manual replacement of prior acceptance',operation_id='manual-reaccept')
+        with patch('seraph_platform.promotion.Promotion.check',return_value={'ready':False}) as guard:
+            result=self.search(layer='L3')
+            self.assertEqual([r['assertion_id'] for r in result['items']],[manual['assertion_id']])
+            self.assertEqual(guard.call_count,1)
+        with patch('seraph_platform.promotion.Promotion.check',return_value={'ready':True}) as guard:
+            result=self.search(layer='L3')
+            self.assertEqual(result['total'],2)
+            self.assertEqual(len({r['assertion_id'] for r in result['items']}),2)
+            self.assertEqual(guard.call_count,1)
+
     def test_current_revision_only_and_read_has_no_business_writes(self):
         fact, source = self.add('memory old')
         self.store.revise_assertion(self.admin, self.scope, fact['assertion_id'], body={'text':'memory corrected'}, source_id=source['source_id'], source_revision=1, expected_revision=1, reason='Correction', operation_id='revise')

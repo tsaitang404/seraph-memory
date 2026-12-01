@@ -25,7 +25,7 @@ def gate(label):
 try:
  gate('initialized')
  api=Retrieval(s)
- for label,query,layer in [('L2_selective','needle-unique','L2'),('L2_broad','synthetic','L2'),('L3_selective','needle-unique','L3')]:
+ for label,query,layer in [('L2_selective','needle-unique','L2'),('L2_broad','synthetic','L2'),('L3_selective','needle-unique','L3'),('L3_broad','synthetic','L3')]:
   def read():return api.search(principal,scope,query=query,layer=layer,limit=10)
   before=s.db.total_changes
   try:read()

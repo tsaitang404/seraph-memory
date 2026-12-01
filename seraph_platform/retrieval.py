@@ -120,8 +120,11 @@ class Retrieval:
         from .trust import EvidenceTrust
         trust=EvidenceTrust(self.store)
         names = {r['id']: r['name'] for r in self.store.db.execute('SELECT e.id,r.name FROM entities e JOIN entity_revisions r ON r.entity_id=e.id AND r.revision=e.current_revision WHERE e.scope_id=?', (scope_id,))}
-        sql = '''SELECT a.id,a.current_revision,c.accepted_revision,c.revision AS acceptance_revision,c.status,
-                        r.revision,r.body_json,v.assertion_revision AS reviewed_revision,v.status AS review_status,v.confidence,v.revision AS review_revision
+        managed_sql = ('''EXISTS(SELECT 1 FROM promotion_records p WHERE p.scope_id=a.scope_id
+                           AND p.assertion_id=a.id AND p.acceptance_revision=c.revision)'''
+                       if layer=='L3' else '0')
+        sql = f'''SELECT a.id,a.current_revision,c.accepted_revision,c.revision AS acceptance_revision,c.status,
+                        r.revision,r.body_json,v.assertion_revision AS reviewed_revision,v.status AS review_status,v.confidence,v.revision AS review_revision,{managed_sql} AS managed
                  FROM assertions a LEFT JOIN acceptances c ON c.assertion_id=a.id
                  JOIN assertion_revisions r ON r.assertion_id=a.id AND r.revision='''
         sql += ('c.accepted_revision' if layer == 'L3' else 'a.current_revision')
@@ -145,7 +148,7 @@ class Retrieval:
             if row['status']=='retracted' or (row['status']=='disputed' and not pending_challenger) or (layer=='L3' and row['status']!='accepted'):
                 continue
             if layer=='L3':
-                managed=self.store.db.execute('SELECT 1 FROM promotion_records WHERE scope_id=? AND assertion_id=? AND acceptance_revision=?',(scope_id,row['id'],row['acceptance_revision'])).fetchone()
+                managed=bool(row['managed'])
                 if managed and not _promotion_conflicts:
                     from .promotion import Promotion
                     if not Promotion(self.store).check(session,scope_id,row['id'],assertion_revision=row['revision'])['ready']:
