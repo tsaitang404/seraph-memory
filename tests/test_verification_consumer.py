@@ -186,6 +186,65 @@ finally:journal.close()
         path.chmod(0o644)
         with self.assertRaises(ClientError):VerificationDelivery(path,self.f.client)
 
+    def test_reconciliation_reads_saved_report_without_resubmission(self):
+        real=self.f.client;calls=[]
+        class Lost:
+            def call(self,name,args):
+                calls.append(name);result=real.call(name,args)
+                if name=='verification_report':raise ClientError('CLIENT_TRANSPORT_ERROR')
+                return result
+        consumer=VerificationConsumer(Lost(),self.evaluator)
+        with self.assertRaises(ClientError):consumer.run_once()
+        self.assertEqual(consumer.reconcile_report()['state'],'reported')
+        self.assertEqual(calls.count('verification_report'),1)
+        self.assertEqual(consumer.pending_status(),{'state':'no_pending_report'})
+
+    def test_explicit_abandon_only_retires_local_intent_and_is_audited(self):
+        from pathlib import Path
+        import json
+        from seraph_platform.verification_delivery import VerificationDelivery
+        real=self.f.client;f=self.f.fixture
+        class BeforeSendFailure:
+            binding_id=real.binding_id
+            def call(self,name,args):
+                if name=='verification_report':raise ClientError('CLIENT_TRANSPORT_ERROR')
+                return real.call(name,args)
+        client=BeforeSendFailure();journal=VerificationDelivery(Path(f.temp.name)/'abandon.db',client)
+        try:
+            consumer=VerificationConsumer(client,self.evaluator,delivery=journal)
+            with self.assertRaises(ClientError):consumer.run_once()
+            pending=consumer.pending_status()
+            self.assertEqual(consumer.reconcile_report()['state'],'unconfirmed')
+            args=dict(expected_job_id=pending['job_id'],expected_fencing_token=pending['fencing_token'],reason='Explicitly retire local retry')
+            with self.assertRaises(ClientError):consumer.abandon_report(**args)
+            with self.assertRaises(ClientError):consumer.abandon_report(**{**args,'expected_job_id':'different'},confirm_abandon=True)
+            original=journal.pending_report()
+            stale_consumer=VerificationConsumer(client,self.evaluator,delivery=journal)
+            result=consumer.abandon_report(**args,confirm_abandon=True)
+            self.assertFalse(result['remote_task_cancelled']);self.assertIsNone(result['report_saved'])
+            self.assertIsNone(journal.pending_report())
+            with self.assertRaises(ClientError) as retired:stale_consumer.retry_report()
+            self.assertEqual(retired.exception.code,'DELIVERY_REPORT_RETIRED')
+            receipt=json.loads(journal._db.execute('SELECT receipt FROM deliveries').fetchone()[0])
+            self.assertEqual(receipt['reason'],args['reason'])
+            with self.assertRaises(ClientError):journal.acknowledge(original,{'state':'reported','job_id':pending['job_id'],'job_state':'succeeded','assessment_applied':False})
+            self.assertEqual(json.loads(journal._db.execute('SELECT receipt FROM deliveries').fetchone()[0]),receipt)
+            self.assertEqual(real.call('verification_get',{'job_id':pending['job_id']})['state'],'running')
+        finally:journal.close()
+
+    def test_confirmed_remote_report_requires_reconcile_instead_of_abandon(self):
+        real=self.f.client
+        class Lost:
+            def call(self,name,args):
+                result=real.call(name,args)
+                if name=='verification_report':raise ClientError('CLIENT_TRANSPORT_ERROR')
+                return result
+        consumer=VerificationConsumer(Lost(),self.evaluator)
+        with self.assertRaises(ClientError):consumer.run_once()
+        pending=consumer.pending_status()
+        with self.assertRaises(ClientError):consumer.abandon_report(expected_job_id=pending['job_id'],expected_fencing_token=pending['fencing_token'],reason='Must reconcile',confirm_abandon=True)
+        self.assertEqual(consumer.reconcile_report()['state'],'reported')
+
 
 def load_tests(loader,tests,pattern):
     return loader.loadTestsFromTestCase(ConsumerTests)

@@ -27,8 +27,12 @@ class VerificationConsumer:
         # Copy on every attempt so a transport cannot mutate the saved request.
         if self.delivery is not None:self.delivery.enqueue_report(self._pending)
         result=self.client.call('verification_report',copy.deepcopy(self._pending))
+        return self._accept_receipt(result)
+
+    def _accept_receipt(self,result):
         expected={key:value for key,value in self._pending.items() if key not in ('job_id','fencing_token')}
         if (not isinstance(result,dict) or result.get('id')!=self._pending['job_id']
+                or result.get('fencing_token')!=self._pending['fencing_token']
                 or result.get('state') not in ('succeeded','superseded')):
             raise ClientError('CLIENT_RESPONSE_INVALID')
         saved=result.get('result')
@@ -50,6 +54,53 @@ class VerificationConsumer:
         if self._pending is None:return {'state':'no_pending_report'}
         self._busy=True
         try:return self._submit()
+        finally:self._busy=False
+
+    def pending_status(self):
+        if self._busy:raise ClientError('CLIENT_BUSY')
+        if self._pending is None and self.delivery is not None:self._pending=self.delivery.pending_report()
+        if self._pending is None:return {'state':'no_pending_report'}
+        return {'state':'report_retry_required','job_id':self._pending['job_id'],
+                'fencing_token':self._pending['fencing_token'],'durable':self.delivery is not None}
+
+    def reconcile_report(self):
+        """Explicit read-only remote lookup; only exact terminal proof clears local pending."""
+        if self._busy:raise ClientError('CLIENT_BUSY')
+        if self._pending is None and self.delivery is not None:self._pending=self.delivery.pending_report()
+        if self._pending is None:return {'state':'no_pending_report'}
+        self._busy=True
+        try:
+            job=self.client.call('verification_get',{'job_id':self._pending['job_id']})
+            if not isinstance(job,dict) or job.get('id')!=self._pending['job_id']:raise ClientError('CLIENT_RESPONSE_INVALID')
+            if job.get('fencing_token')!=self._pending['fencing_token']:
+                return {'state':'unconfirmed','reason':'LEASE_GENERATION_CHANGED','job_id':self._pending['job_id']}
+            if job.get('state') not in ('succeeded','superseded'):
+                return {'state':'unconfirmed','reason':'NO_TERMINAL_REPORT','job_id':self._pending['job_id'],'job_state':job.get('state')}
+            return self._accept_receipt(job)
+        finally:self._busy=False
+
+    def abandon_report(self, *, expected_job_id, expected_fencing_token, reason, confirm_abandon=False):
+        """Retire only the local retry intent; never cancel or undo remote work."""
+        if (type(expected_fencing_token) is not int or expected_fencing_token<1
+                or not isinstance(expected_job_id,str) or not expected_job_id
+                or confirm_abandon is not True or not isinstance(reason,str) or not reason.strip()
+                or len(reason)>2000 or credential_like(reason)):raise ClientError('CLIENT_CONFIRMATION_REQUIRED')
+        if self._busy:raise ClientError('CLIENT_BUSY')
+        if self._pending is None and self.delivery is not None:self._pending=self.delivery.pending_report()
+        if self._pending is None:return {'state':'no_pending_report'}
+        if self._pending['job_id']!=expected_job_id or self._pending['fencing_token']!=expected_fencing_token:
+            raise ClientError('CLIENT_PENDING_REPORT_CHANGED')
+        self._busy=True
+        try:
+            job=self.client.call('verification_get',{'job_id':expected_job_id})
+            if not isinstance(job,dict) or job.get('id')!=expected_job_id:raise ClientError('CLIENT_RESPONSE_INVALID')
+            if job.get('fencing_token')==expected_fencing_token and job.get('state') in ('succeeded','superseded'):
+                raise ClientError('CLIENT_RECONCILE_REQUIRED')
+            summary={'state':'abandoned','job_id':expected_job_id,'fencing_token':expected_fencing_token,
+                     'observed_job_state':job.get('state'),'remote_task_cancelled':False,'report_saved':None}
+            if self.delivery is not None:self.delivery.abandon(self._pending,reason.strip(),summary)
+            self._pending=None
+            return summary
         finally:self._busy=False
 
     def run_once(self):

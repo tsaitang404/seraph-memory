@@ -47,9 +47,10 @@ class VerificationDelivery(SessionDelivery):
             try:
                 existing=self._db.execute('SELECT operation_id FROM deliveries WHERE receipt IS NULL').fetchall()
                 if any(row[0]!=key for row in existing):raise ClientError('DELIVERY_PENDING_REPORT')
-                row=self._db.execute('SELECT payload_hash,kind FROM deliveries WHERE operation_id=?',(key,)).fetchone()
+                row=self._db.execute('SELECT payload_hash,kind,receipt FROM deliveries WHERE operation_id=?',(key,)).fetchone()
                 digest=hashlib.sha256(payload.encode()).hexdigest()
-                if row and row!=(digest,'verification-report/v1'):raise ClientError('DELIVERY_OPERATION_REUSED')
+                if row and row[:2]!=(digest,'verification-report/v1'):raise ClientError('DELIVERY_OPERATION_REUSED')
+                if row and row[2] is not None:raise ClientError('DELIVERY_REPORT_RETIRED')
                 if not row:self._db.execute("INSERT INTO deliveries(operation_id,payload,payload_hash,kind) VALUES (?,?,?,'verification-report/v1')",(key,payload,digest))
                 self._db.commit()
             except Exception:self._db.rollback();raise
@@ -73,13 +74,30 @@ class VerificationDelivery(SessionDelivery):
                 or receipt.get('job_id')!=arguments.get('job_id') or receipt.get('assessment_applied') is not False
                 or (receipt.get('state'),receipt.get('job_state')) not in (('reported','succeeded'),('superseded','superseded'))):
             raise ClientError('DELIVERY_ARGUMENTS_INVALID')
+        self._record(arguments,receipt)
+
+    def abandon(self,arguments,reason,receipt):
+        if (not isinstance(reason,str) or not reason.strip() or len(reason)>2000 or credential_like(reason)
+                or not isinstance(receipt,dict) or receipt.get('state')!='abandoned'
+                or receipt.get('job_id')!=arguments.get('job_id') or receipt.get('fencing_token')!=arguments.get('fencing_token')
+                or receipt.get('remote_task_cancelled') is not False or receipt.get('report_saved') is not None):
+            raise ClientError('DELIVERY_ARGUMENTS_INVALID')
+        self._record(arguments,{**receipt,'reason':reason})
+
+    def _record(self,arguments,receipt):
         payload=self._payload(arguments);key='verification:'+hashlib.sha256(payload.encode()).hexdigest()
         with self._lock:
-            row=self._db.execute('SELECT payload,receipt FROM deliveries WHERE operation_id=?',(key,)).fetchone()
-            if row is None:raise ClientError('DELIVERY_NOT_FOUND')
-            if row[1] is not None:return
-            if row[0]!=payload:raise ClientError('DELIVERY_OPERATION_REUSED')
-            self._db.execute('UPDATE deliveries SET payload=NULL,receipt=?,error=NULL WHERE operation_id=?',(json.dumps(receipt,sort_keys=True),key))
+            self._db.execute('BEGIN IMMEDIATE')
+            try:
+                row=self._db.execute('SELECT payload,receipt FROM deliveries WHERE operation_id=?',(key,)).fetchone()
+                if row is None:raise ClientError('DELIVERY_NOT_FOUND')
+                if row[1] is not None:
+                    if json.loads(row[1])!=receipt:raise ClientError('DELIVERY_RECEIPT_CONFLICT')
+                else:
+                    if row[0]!=payload:raise ClientError('DELIVERY_OPERATION_REUSED')
+                    self._db.execute('UPDATE deliveries SET payload=NULL,receipt=?,error=NULL WHERE operation_id=?',(json.dumps(receipt,sort_keys=True),key))
+                self._db.commit()
+            except Exception:self._db.rollback();raise
 
     def enqueue(self,*args,**kwargs):raise ClientError('DELIVERY_ARGUMENTS_INVALID')
     def enqueue_snapshot(self,*args,**kwargs):raise ClientError('DELIVERY_ARGUMENTS_INVALID')
