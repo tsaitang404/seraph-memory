@@ -288,3 +288,9 @@ worker 现在接受 `--verification-config /绝对路径/host.json`，配置合�
 --once 返回独立 verification 结果，若流水线此前已提交而查实交付失败则保留 pipeline_effects_committed=true。pending 返回退出 3，忙锁也返回 blocked/VERIFICATION_HOST_BUSY（退出 3）；连续模式遇到 pending 停止，不自动重发、放弃或生成替代报告。查实步骤失败退出 1；已有模型关闭等阻塞继续退出 2。一次执行遇到查实 deferred 返回 3，连续模式仍按既有间隔等待，依赖队列重试计划；没有特殊恢复重试。恢复使用原独立宿主的 status/reconcile-report/retry-report。
 
 43 项宿主/流水线/组合相关测试通过，日志 artifacts/packaging/pipeline-verification-cli-all-tests.txt。四项新增真实子进程测试覆盖无网络显式启用时零数据库/日志变化、同日志竞争及释放后接管、原 pending 阻断流水线并保留精确请求，以及真实本地合成 HTTP 模型完成流水线和普通查实提案、无 L3 采信。设置页进程启动控制、安装服务和真实模型质量仍未完成；75 封存产物保持原样，本增量未封包或部署，Hermes 访问不变。
+
+### 联动连续进程在途停止验收
+
+追加实际连续 worker 子进程验收：本地虚构模型收到查实请求后暂停响应，期间通过原认证 API 排入独立的第二项查实任务，并确认独立宿主 status 因同日志 inode 被占用返回 VERIFICATION_HOST_BUSY。向 worker 发送 SIGTERM，再释放当前模型响应；worker 完成当前提案交付并以 0 退出，没有再次领取。第二项任务仍 queued/attempts=0，模型查实请求恰好一次；原任务 succeeded、交付日志无 pending、独立 status 可重新取得日志锁，无 L3 采信。
+
+五项实际 CLI 集成测试通过，日志 artifacts/packaging/pipeline-verification-drain-tests.txt。新增的是同步在途排空与下一任务边界证据，不承诺即时中断模型或严格墙钟停止，也不等于 SIGKILL/断电场景；后者仍依赖原私有日志与显式恢复。测试子进程和临时监听均已结束；没有真实模型、系统服务或线上变更。75 包未覆盖，本轮仅补源码验收。
