@@ -52,6 +52,9 @@ def main():
     files.append(ROOT/'tests/test_trilium_push_queue.py')
     files.append(ROOT/'tests/trilium_native_queue_fixture.py')
     files+=sorted((ROOT/'tests').glob('test_*.py'))
+    # Explicit synthetic corpus required by test_verification_corpus in makepkg check.
+    # Do not recursively archive arbitrary fixture directories or real snapshots.
+    files.append(ROOT/'tests/fixtures/verification/archived-evidence.json')
     files+=sorted((ROOT/'prototype').glob('*.mjs'))
     files+=sorted((ROOT/'prototype/shared').glob('*.mjs'))
     files += [ROOT/name for name in ('__init__.py','store.py','retrieval.py','holographic.py','llm_extract.py',
