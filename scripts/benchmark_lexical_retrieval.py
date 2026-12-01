@@ -3,13 +3,13 @@
 
 Each version reads the same temporary database in its own isolated interpreter.
 Output records counts/digests only, never SQL text or credentials. Warm local
-samples are not production p95, concurrency or a proof of target capacity.
+samples, including optional multi-process runs, are not production capacity proof.
 """
-import argparse,json,os,subprocess,sys,tempfile
+import argparse,hashlib,json,math,os,selectors,statistics,subprocess,sys,tempfile,time
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
-RUNNER=r'''import hashlib,json,statistics,sys,time
+RUNNER=r'''import hashlib,json,os,statistics,sys,time
 from pathlib import Path
 site=Path(sys.argv[1]).resolve();sys.path.insert(0,str(site))
 from seraph_platform import PlatformStore,Session,PlatformError
@@ -18,7 +18,12 @@ import seraph_platform.retrieval as module
 assert Path(module.__file__).resolve().is_relative_to(site)
 s=PlatformStore(sys.argv[2],clock=lambda:1800000000);principal=Session(sys.argv[3]);scope=sys.argv[4];repeat=int(sys.argv[5])
 report={}
+def gate(label):
+ if os.environ.get('SERAPH_BENCH_GATE')=='1':
+  print('GATE:'+label,flush=True)
+  assert sys.stdin.readline()=='\n'
 try:
+ gate('initialized')
  api=Retrieval(s)
  for label,query,layer in [('L2_selective','needle-unique','L2'),('L2_broad','synthetic','L2'),('L3_selective','needle-unique','L3')]:
   def read():return api.search(principal,scope,query=query,layer=layer,limit=10)
@@ -28,8 +33,10 @@ try:
    assert s.db.total_changes==before
    report[label]={'error_code':error.code,'database_writes':0};continue
   times=[]
+  gate(label+':timed-start')
   for _ in range(repeat):
    begin=time.perf_counter_ns();result=read();times.append((time.perf_counter_ns()-begin)/1e6)
+  gate(label+':timed-end')
   counts={'statements':0,'evidence_queries':0}
   def trace(sql):
    counts['statements']+=1
@@ -43,8 +50,27 @@ try:
 finally:s.close()
 '''
 
+def read_phase(processes, timeout=120):
+ """Observe every child; one failed reader must not strand peers at a gate."""
+ deadline=time.monotonic()+timeout;lines={}
+ with selectors.DefaultSelector() as selector:
+  for index,process in enumerate(processes):selector.register(process.stdout,selectors.EVENT_READ,index)
+  while len(lines)<len(processes):
+   remaining=deadline-time.monotonic()
+   if remaining<=0:raise TimeoutError('Reader phase exceeded its time limit')
+   events=selector.select(remaining)
+   if not events:raise TimeoutError('Reader phase exceeded its time limit')
+   for key,_ in events:
+    line=key.fileobj.readline()
+    if not line:raise RuntimeError('Reader exited before completing its phase')
+    lines[key.data]=line.strip();selector.unregister(key.fileobj)
+ return [lines[index] for index in range(len(processes))]
+
+
 def main():
- parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--baseline',required=True);parser.add_argument('--rows',type=int,default=1000);parser.add_argument('--repeats',type=int,default=5);parser.add_argument('--output',type=Path,required=True);parser.add_argument('--facts-per-source',type=int,default=1);args=parser.parse_args()
+ benchmark_sha=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+ parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--baseline',required=True);parser.add_argument('--rows',type=int,default=1000);parser.add_argument('--repeats',type=int,default=5);parser.add_argument('--output',type=Path,required=True);parser.add_argument('--facts-per-source',type=int,default=1);parser.add_argument('--readers',type=int,default=1);args=parser.parse_args()
+ if not 1<=args.readers<=10:parser.error('Use 1..10 reader processes.')
  if not 1<=args.facts_per_source<=1000:parser.error('Use 1..1000 facts per source.')
  if not 10<=args.rows<=100000 or not 1<=args.repeats<=30:parser.error('Use 10..100000 rows and 1..30 repeats.')
  output=args.output.resolve()
@@ -70,8 +96,41 @@ def main():
    schema=s.SCHEMA_VERSION
   finally:s.close()
   def run(site):
-   result=subprocess.check_output([sys.executable,'-I','-B','-c',RUNNER,str(site),str(db),owner.principal_id,scope,str(args.repeats)],cwd=work,env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1','TMPDIR':str(work)},text=True)
-   parsed=json.loads(result);assert parsed['schema']==schema;return parsed
+   command=[sys.executable,'-I','-B','-c',RUNNER,str(site),str(db),owner.principal_id,scope,str(args.repeats)]
+   env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1','TMPDIR':str(work),'SERAPH_BENCH_GATE':'1'}
+   processes=[]
+   try:
+    for _ in range(args.readers):
+     processes.append(subprocess.Popen(command,cwd=work,env=env,text=True,
+         stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE))
+    while True:
+     lines=read_phase(processes)
+     if all(line.startswith('GATE:') for line in lines):
+      assert len(set(lines))==1,'Reader phases diverged'
+      for process in processes:process.stdin.write('\n');process.stdin.flush()
+     else:
+      assert all(line.startswith('{') for line in lines),'Reader failed before reporting'
+      readers=[json.loads(line) for line in lines];break
+    for process in processes:
+     process.communicate(timeout=60);assert process.returncode==0,'Reader failed'
+    for reader in readers:assert reader['schema']==schema
+    parsed=readers[0]
+    for label,case in parsed['cases'].items():
+     for reader in readers:
+      other=reader['cases'][label]
+      assert other.get('error_code')==case.get('error_code')
+      assert other.get('result_digest')==case.get('result_digest')
+     if 'error_code' not in case:
+      samples=[sample for reader in readers for sample in reader['cases'][label]['samples_ms']]
+      case['concurrent_samples']={'count':len(samples),'median_ms':statistics.median(samples),
+          'sample_p95_ms':sorted(samples)[math.ceil(.95*len(samples))-1],'max_ms':max(samples)}
+    parsed['readers']=readers[1:]  # First reader is represented by cases above.
+    return parsed
+   finally:
+    for process in processes:
+     if process.poll() is None:process.kill()
+     process.wait()
+     for stream in (process.stdin,process.stdout,process.stderr):stream.close()
   before=run(old);after=run(ROOT)
   comparable=[];recovered=[]
   for name,case in before['cases'].items():
@@ -81,7 +140,7 @@ def main():
     else:recovered.append(name)
    else:
     assert case['result_digest']==current['result_digest'];comparable.append(name)
-  report={'synthetic_only':True,'rows':args.rows,'facts_per_source':args.facts_per_source,'repeats':args.repeats,'schema':schema,'baseline_commit':baseline,'current_base_commit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),'working_tree_modified':bool(subprocess.check_output(['git','status','--porcelain'],cwd=ROOT,text=True).strip()),'comparable_result_digests_equal':True,'compared_cases':comparable,'recovered_baseline_errors':recovered,'before':before,'after':after,'real_model_called':False,'production_changed':False,'limitations':['warm local samples only','no p95 or concurrency claim','not a full target capacity acceptance']}
+  report={'benchmark_script_sha256':benchmark_sha,'runner_sha256':hashlib.sha256(RUNNER.encode()).hexdigest(),'synthetic_only':True,'rows':args.rows,'facts_per_source':args.facts_per_source,'repeats':args.repeats,'reader_processes':args.readers,'schema':schema,'baseline_commit':baseline,'current_base_commit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),'working_tree_modified':bool(subprocess.check_output(['git','status','--porcelain'],cwd=ROOT,text=True).strip()),'comparable_result_digests_equal':True,'compared_cases':comparable,'recovered_baseline_errors':recovered,'before':before,'after':after,'real_model_called':False,'production_changed':False,'limitations':['warm local samples only','sample p95 only; not production p95', 'separate process connections; no HTTP or model workload','not a full target capacity acceptance']}
  output.parent.mkdir(parents=True,exist_ok=True)
  with output.open('x') as f:f.write(json.dumps(report,indent=2)+'\n')
  print(json.dumps({'output':str(output),'compared_cases':comparable,'recovered_baseline_errors':recovered,'before':before['cases'],'after':after['cases']},indent=2))

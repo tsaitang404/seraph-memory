@@ -1,0 +1,34 @@
+"""Synthetic child protocol checks; no database, providers or real endpoints."""
+import importlib.util
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+
+spec=importlib.util.spec_from_file_location('retrieval_benchmark',Path(__file__).resolve().parents[1]/'scripts/benchmark_lexical_retrieval.py')
+benchmark=importlib.util.module_from_spec(spec);spec.loader.exec_module(benchmark)
+
+class BenchmarkProtocolTests(unittest.TestCase):
+    def child(self, code):
+        process=subprocess.Popen([sys.executable,'-I','-B','-c',code],stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        def cleanup():
+            if process.poll() is None:process.kill()
+            process.wait()
+            for stream in (process.stdin,process.stdout,process.stderr):stream.close()
+        self.addCleanup(cleanup)
+        return process
+
+    def test_phase_retains_reader_order(self):
+        children=[self.child("print('GATE:'+str("+str(i)+"),flush=True);input()") for i in range(3)]
+        self.assertEqual(benchmark.read_phase(children,timeout=5),['GATE:0','GATE:1','GATE:2'])
+
+    def test_failed_peer_is_observed_while_another_waits_at_gate(self):
+        waiting=self.child("input()")
+        failed=self.child("raise SystemExit(1)")
+        with self.assertRaisesRegex(RuntimeError,'exited'):
+            benchmark.read_phase([waiting,failed],timeout=5)
+
+    def test_silent_peer_has_bounded_wait(self):
+        with self.assertRaises(TimeoutError):
+            benchmark.read_phase([self.child("input()")],timeout=.05)
