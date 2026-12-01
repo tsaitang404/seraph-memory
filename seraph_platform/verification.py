@@ -25,6 +25,22 @@ class Verification:
         with self.store.transaction():
             return self._job(session,scope_id,job_id)
 
+    def context(self, session, scope_id, job_id):
+        """Current bounded inspection, never a lease or an assessment."""
+        from .promotion_conflicts import PromotionConflicts
+        with self.store.transaction():
+            job=self._job(session,scope_id,job_id)
+            payload=job['payload']
+            record=self.store.get_assertion(session,scope_id,payload['assertion_id'])
+            review=self.review.get(session,scope_id,payload['assertion_id'])
+            matches=(record['current_revision']==payload['assertion_revision']
+                     and review['review_revision']==payload['review_revision'])
+            return {'job_id':job_id,'state':job['state'],
+                    'task_versions_current':matches,'assertion':record,'review':review,
+                    'structural_conflicts':PromotionConflicts(self.store).check(session,scope_id,record),
+                    'verified_contradiction':False,
+                    'guidance':'Inspect archived evidence and current counterparts; this snapshot does not claim truth, grant a lease, approve an assessment or resolve conflicts. Report only under the current task lease; stale tasks cannot apply an assessment.'}
+
     def claim(self, session, scope_id, *, stage='verify', lease_seconds=60):
         if stage not in ('verify','adjudicate'):
             fail('INPUT_INVALID','Unknown verification stage.')

@@ -30,6 +30,17 @@ class PromotionConflictTests(unittest.TestCase):
     def two_accepted(self,f):
         f.ready();other=self.counterpart(f,other=True);self.assess(f,other)
         self.assertEqual(f.search('Service',layer='L3')['total'],2);return other
+    def test_verification_context_exposes_current_conflict_without_mutation(self):
+        from seraph_platform.verification import Verification
+        f=self.f;f.ready();other=self.counterpart(f,polarity='negative')
+        pending=KnowledgeReview(f.store).feedback(f.admin,f.scope,f.id,assertion_revision=1,kind='uncertain',reason='Check alternative',operation_id='context-feedback')
+        before=f.store.db.total_changes
+        context=Verification(f.store).context(f.agent,f.scope,pending['verification_job_id'])
+        self.assertTrue(context['task_versions_current'])
+        self.assertEqual(context['structural_conflicts']['conflicts'][0]['assertion_id'],other)
+        self.assertFalse(context['structural_conflicts']['verified_contradiction'])
+        self.assertEqual(f.store.db.total_changes,before)
+
     def test_opposite_candidate_immediately_hides_auto_l3_without_recursion_or_writes(self):
         f=self.f;f.ready();other=self.counterpart(f,polarity='negative');before=f.store.db.total_changes
         report=f.promotion.check(f.agent,f.scope,f.id)

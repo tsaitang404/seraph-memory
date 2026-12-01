@@ -314,6 +314,7 @@ class ToolService:
             'automation_policy_configure': (self.automation.configure, 'Administrator-only complete policy update with expected revision, reason and retry-safe operation ID.'),
             'automation_evaluate': (self.automation.evaluate, 'Page through current knowledge and apply the configured low-confidence verification gate. Never raises confidence or promotes to L3.'),
             'verification_claim': (self.verification.claim, 'Claim a verification lease. Adjudication stage additionally requires accept permission. None means no eligible task.'),
+            'verification_context': (self.verification.context, 'Read current scoped task knowledge, review and bounded structural conflict candidates in one snapshot. Reports stale task versions; candidates are not verified contradictions. Does not claim, report, approve or change knowledge.'),
             'verification_get': (self.verification.get, 'Read verification task state and evidence report. A succeeded proposal is not an approved assessment.'),
             'verification_heartbeat': (self.verification.heartbeat, 'Extend an owned live lease using its fencing token; expired generations cannot report.'),
             'verification_retry': (self.verification.retry, 'Retry an owned task with a safe uppercase error code; never submit provider bodies or credentials.'),

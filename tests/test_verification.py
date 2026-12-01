@@ -13,6 +13,23 @@ class VerificationTests(ReviewTests):
         self.other=Session(self.store.provision_principal(self.admin,'Other worker'))
         self.store.set_grants(self.admin,self.other.principal_id,self.scope,['read','work'])
 
+    def test_context_is_read_only_and_reports_stale_versions(self):
+        job=self.verification.claim(self.agent,self.scope)
+        before=self.store.db.total_changes
+        context=self.verification.context(self.agent,self.scope,job['id'])
+        self.assertTrue(context['task_versions_current'])
+        self.assertEqual(context['assertion']['assertion_id'],self.id)
+        self.assertFalse(context['verified_contradiction'])
+        self.assertTrue(context['structural_conflicts']['complete'])
+        self.assertEqual(self.store.db.total_changes,before)
+        self.store.revise_assertion(self.admin,self.scope,self.id,body={'text':'changed'},source_id=self.source['source_id'],source_revision=1,expected_revision=1,reason='Correction',operation_id='context-correct')
+        context=self.verification.context(self.agent,self.scope,job['id'])
+        self.assertFalse(context['task_versions_current'])
+        self.assertEqual(context['assertion']['current_revision'],2)
+        outsider=Session(self.store.provision_principal(self.admin,'No scope'))
+        with self.assertRaises(PlatformError):
+            self.verification.context(outsider,self.scope,job['id'])
+
     def report(self,session,job,**kwargs):
         values=dict(outcome='verified',confidence=.9,evidence=[{'source_id':self.source['source_id'],'source_revision':1}],reason='Source checked')
         values.update(kwargs)
@@ -94,6 +111,7 @@ class VerificationTests(ReviewTests):
 
 def load_tests(loader,tests,pattern):
     return unittest.TestSuite(VerificationTests(name) for name in (
+        'test_context_is_read_only_and_reports_stale_versions',
         'test_worker_proposal_then_privileged_adjudication',
         'test_expired_generation_and_wrong_owner_cannot_report',
         'test_correction_supersedes_report_without_applying_it',
