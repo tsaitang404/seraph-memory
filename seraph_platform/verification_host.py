@@ -1,5 +1,5 @@
-"""Explicit one-shot verification host. No daemon, discovery or automatic model network."""
-import argparse,json,os,stat,sqlite3
+"""Explicit foreground verification host. No daemon, discovery or automatic model network."""
+import argparse,json,os,stat,sqlite3,signal,threading,math
 from pathlib import Path
 from .client import PlatformClient,ClientError
 from .core import PlatformError
@@ -33,20 +33,36 @@ def load_configuration(path):
     return value
 
 
+def run_consumer(consumer,stop,*,poll_seconds=2.,emit):
+    """Foreground loop; uncertain reports require explicit recovery, never auto-replay."""
+    if type(poll_seconds) not in (int,float) or not math.isfinite(poll_seconds) or not .1<=poll_seconds<=60:raise ClientError('CLIENT_CONFIGURATION')
+    while not stop.is_set():
+        result=consumer.run_once()
+        if not isinstance(result,dict) or result.get('state') not in ('reported','superseded','idle','deferred','report_retry_required','unconfirmed'):raise ClientError('CLIENT_RESPONSE_INVALID')
+        emit(result)
+        if result['state'] in ('report_retry_required','unconfirmed'):return 3
+        stop.wait(poll_seconds)
+    emit({'state':'stopped','model_call_cancelled':False})
+    return 0
+
+
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config',type=Path,required=True)
-    parser.add_argument('command',choices=['run-once','status','retry-report','reconcile-report','abandon-report'])
+    parser.add_argument('command',choices=['run','run-once','status','retry-report','reconcile-report','abandon-report'])
     parser.add_argument('--enable-model-network',action='store_true')
+    parser.add_argument('--poll-seconds',type=float)
     parser.add_argument('--expected-job-id');parser.add_argument('--expected-fencing-token',type=int)
     parser.add_argument('--reason');parser.add_argument('--confirm-abandon',action='store_true')
-    args=parser.parse_args(argv);journal=None
+    args=parser.parse_args(argv);journal=None;handlers={}
     try:
         config=load_configuration(args.config)
+        interval=2. if args.poll_seconds is None else args.poll_seconds
+        if (args.command!='run' and args.poll_seconds is not None) or not math.isfinite(interval) or not .1<=interval<=60:raise ClientError('CLIENT_CONFIGURATION')
         if args.command!='abandon-report' and (args.expected_job_id is not None or args.expected_fencing_token is not None or args.reason is not None or args.confirm_abandon):raise ClientError('CLIENT_CONFIGURATION')
-        if args.command=='run-once' and not args.enable_model_network:
+        if args.command in ('run','run-once') and not args.enable_model_network:
             print(json.dumps({'state':'blocked','reason':'MODEL_DISABLED'}));return 2
-        if args.command!='run-once' and args.enable_model_network:raise ClientError('CLIENT_CONFIGURATION')
+        if args.command not in ('run','run-once') and args.enable_model_network:raise ClientError('CLIENT_CONFIGURATION')
         def resolve(reference):return load_secret_map(config['credential_file'])[reference]
         client=PlatformClient(config['endpoint'],config['scope_id'],config['credential_ref'],resolve,timeout=config.get('timeout',30))
         delivery=Path(config['delivery_path']);parent=delivery.parent.stat()
@@ -54,7 +70,7 @@ def main(argv=None):
                 or delivery in {args.config.absolute(),Path(config['credential_file']),Path(config.get('model_credential_file',config['credential_file']))}):raise ClientError('CLIENT_CONFIGURATION')
         try:delivery.lstat()
         except FileNotFoundError:
-            if args.command!='run-once':
+            if args.command not in ('run','run-once'):
                 print(json.dumps({'state':'no_pending_report'}));return 0
         if delivery.is_symlink():raise ClientError('CLIENT_CONFIGURATION')
         journal=VerificationDelivery(config['delivery_path'],client)
@@ -63,9 +79,15 @@ def main(argv=None):
             return load_secret_map(config['model_credential_file'])[reference]
         evaluator=VerificationModelEvaluator(client,model_revision=config['model_revision'],
             skill_id=config.get('skill_id','memory.verify'),skill_revision=config.get('skill_revision',0),
-            transport=ModelTransport(enabled=args.command=='run-once' and args.enable_model_network,resolve_secret=model_secret))
+            transport=ModelTransport(enabled=args.command in ('run','run-once') and args.enable_model_network,resolve_secret=model_secret))
         consumer=VerificationConsumer(client,evaluator,lease_seconds=config.get('lease_seconds',60),delivery=journal)
-        if args.command=='run-once':result=consumer.run_once()
+        if args.command=='run':
+            stop=threading.Event()
+            def request_stop(*_):stop.set()
+            for signum in (signal.SIGINT,signal.SIGTERM):
+                handlers[signum]=signal.getsignal(signum);signal.signal(signum,request_stop)
+            return run_consumer(consumer,stop,poll_seconds=interval,emit=lambda value:print(json.dumps(value,ensure_ascii=False,allow_nan=False),flush=True))
+        elif args.command=='run-once':result=consumer.run_once()
         elif args.command=='status':result=consumer.pending_status()
         elif args.command=='retry-report':result=consumer.retry_report()
         elif args.command=='reconcile-report':result=consumer.reconcile_report()
@@ -75,6 +97,7 @@ def main(argv=None):
     except (ClientError,PlatformError,OSError,ValueError,TypeError,KeyError,sqlite3.Error):
         print(json.dumps({'state':'failed','reason':'VERIFICATION_HOST_FAILED'}));return 1
     finally:
+        for signum,handler in handlers.items():signal.signal(signum,handler)
         if journal is not None:journal.close()
 
 

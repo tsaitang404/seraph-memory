@@ -91,4 +91,36 @@ class VerificationHostTests(unittest.TestCase):
         self.assertEqual(result.returncode,0);self.assertEqual(data['state'],'reported')
         self.assertFalse(data['assessment_applied'])
 
+    def test_foreground_loop_sigterm_drains_and_exits_without_model_call(self):
+        import select
+        self.fixture.store.db.execute("UPDATE jobs SET state='superseded' WHERE kind='knowledge.verify'")
+        process=subprocess.Popen([sys.executable,'-B','-m','seraph_platform.verification_host','--config',str(self.config),'run','--enable-model-network','--poll-seconds','60'],cwd=Path(__file__).resolve().parents[1],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        try:
+            self.assertTrue(select.select([process.stdout],[],[],10)[0],'Worker did not emit a bounded step')
+            first=json.loads(process.stdout.readline());self.assertEqual(first['state'],'idle')
+            process.terminate();stdout,stderr=process.communicate(timeout=10)
+            self.assertEqual(process.returncode,0,stderr)
+            self.assertEqual(json.loads(stdout.strip())['state'],'stopped')
+            self.assertNotIn(self.fixture.token,stdout+stderr)
+        finally:
+            if process.poll() is None:process.kill();process.communicate()
+            process.stdout.close();process.stderr.close()
+
+    def test_loop_stops_before_replaying_uncertain_report(self):
+        from seraph_platform.verification_host import run_consumer
+        class Consumer:
+            calls=0
+            def run_once(self):self.calls+=1;return {'state':'report_retry_required'}
+        class Stop:
+            def is_set(self):return False
+            def wait(self,*_):raise AssertionError('Must stop before waiting or retrying')
+        consumer=Consumer();events=[]
+        self.assertEqual(run_consumer(consumer,Stop(),emit=events.append),3)
+        self.assertEqual(consumer.calls,1);self.assertEqual(len(events),1)
+
+    def test_invalid_poll_interval_is_rejected_before_creating_journal(self):
+        for value in ('nan','0','61'):
+            result,data=self.run_host('run','--enable-model-network','--poll-seconds',value)
+            self.assertEqual(result.returncode,1);self.assertFalse(self.journal.exists())
+
 def load_tests(loader,tests,pattern):return loader.loadTestsFromTestCase(VerificationHostTests)
