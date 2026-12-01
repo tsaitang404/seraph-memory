@@ -135,3 +135,9 @@ SkillRegistry 增加 verify 用途与内置 memory.verify（archived-verificatio
 VerificationModelEvaluator 显式选择 skill_id/skill_revision，默认内置第 0 版；只读取这一准确发布版，不追踪活动头、不执行草稿。版本化用户说明拼接在不可变证据合同之后，不能绕过原文引用、字段和提案限制。新 model_provenance 可携带 skill 身份/修订/内容摘要，报告提交事务从同空间读取该发布版，验证用途、内容摘要和完整组合提示词摘要。老的无 Skill 元数据报告保持原输入兼容；仍是报告者声明，并非实际调用证明。
 
 78 项 Python 相关测试、221 项前端测试通过，覆盖旧发布版在后续新版发布后仍固定、草稿不进入模型、查实发布不碰 L1 绑定，以及 Skill/提示词摘要伪造被原子拒绝。处理页面新增选项本轮未单独做浏览器视觉验收。此为封存 73 包之后的源码增量，未部署或调用真实模型。
+
+## 查实执行器与 Skill 整仓回归
+
+固定源码提交 `def3f47de2073ad504ce7891203afe0c5269b387` 在起止工作树干净、测试期间不改实现的条件下完成完整离线回归：Python 1432 项中 1420 项通过、12 项按既有宿主条件跳过，资源警告按错误处理；前端 221 项、Trilium 18 项全部通过。日志 verification-consumer-skill-full-tests.txt、verification-consumer-skill-frontend-tests.txt、verification-consumer-skill-trilium-tests.txt；路径和摘要值见 artifacts/packaging/verification-consumer-skill-regression.json。
+
+本次证明这些源码增量与已有功能的本地合成回归通过，不代表旧包已包含增量。已封存 73 包不改；后续仍需查实宿主调度及显式配置入口、真实模型质量、新增 verify 选项浏览器核验、新候选包解包验证，以及线上与容量验收。不因提案回执或测试通过而宣称自动核实、实体/关系纠错已达业务质量目标。未变更线上、系统配置或 Hermes 访问。
