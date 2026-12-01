@@ -99,3 +99,15 @@ extraction_review_resolve 要求 read/write/accept，提供确切预览摘要、
 110 项核心/提取/网关/插件/发布与历史迁移相关回归通过，后续最终 6 项处理专项通过（部分重叠），233 项前端测试通过。日志 extraction-resolution-migration-tests.txt、extraction-resolution-final-tests.txt、extraction-resolution-frontend-tests.txt。覆盖权限、精确幂等、不可变、摘要过期/阻碍拒绝、实际证据关联不建对象、不采信，以及审计失败撤销证据/处理/回执；Core 49 迁移语句中断后仍保留 48 元数据且无半建表，再正常打开完成升级。
 
 实际已封存 75 包生成的 Core 48 合成库由当前源码升级到 49：同 inode、138 张原非元数据业务表的全部行摘要一致，来源/知识/人工采信可读，新增处理表为空，完整性与外键检查通过。platform_meta 的版本和迁移摘要按设计更新，不包含在“不变”业务表结论中。证据 artifacts/packaging/source49-compatibility.json；这是旧包到当前源码的兼容验证，尚不是新包解包验收。75 归档/安装包未覆盖，没有系统安装、线上操作或 Hermes 访问变更。
+
+### 未处理数量与 L2 显式不采用入口
+
+extraction_list 继续保留 needs_review 对“原报告 review 非空”的原始语义，另增 pending_review 布尔筛选、resolved_count 与 pending_review_count。在同一读取事务内按 scope/job 关联不可变决定，原提案数量不减；pending_review=true 只返回剩余提案数大于零的任务。review_resolution_tracked 现在为 true；queued 的零保存提案/零未处理仍不等于批准。只读列表不改写任务、处理记录或知识。
+
+L2 默认查看当前未处理提案，可切换全部原报告；详情同时读取原任务与独立处理记录。已处理项展示决定/理由，不再提供重复处理按钮。未处理项可显式选择“不采用”：先取确切预览，核对任务/ordinal/action/只读标志/摘要和阻碍，再要求理由及单独确认。已有 read/write/accept 权限仍由服务端逐次检查，页面不授予权限。当前仅接入 dismiss；link_existing 仍只提供后端合同，未知实体映射与时间冲突不会一键放行。
+
+首次提交后固定理由、摘要及 operation_id；含糊传输或无效回执只允许原请求重试，不换 ID。输入变化/阻碍/权限拒绝会停止旧确认，要求重新读取。确认回执需匹配同任务、ordinal、dismiss 和 resolution_applied=true/assessment_applied=false/promoted=false，成功后提示刷新统计。离开或切换详情使旧预览和写回响应失效；原报告和来源仍保留，不自动采信、晋升或删除数据。
+
+235 项前端测试、9 项列表/处理/HTTP专项及 1 项实际认证 Web 流程测试通过，日志 extraction-decision-frontend-tests.txt、extraction-decision-count-tests.txt、extraction-decision-web-tests.txt。覆盖先预览后写、必填理由、含糊结果冻结原操作重试、处理后数量/过滤、已处理不重复操作，以及真实 Cookie/CSRF 保护、精确回放与原报告不变/无 L3 采信。
+
+实际浏览器在仅存内存的虚构演示中走通预览、填写理由、确认、刷新退出未处理列表及查看原报告中的已处理记录；截图 artifacts/packaging/extraction-decision-preview.jpg，临时监听已关闭。此浏览器演示不声称写过真实业务数据库，真实认证写入边界由上述 Web 专项独立验证。本轮未做移动视口或生产验收，75 封存包不变，未打包部署或改变 Hermes 访问。

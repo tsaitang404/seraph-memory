@@ -82,10 +82,11 @@ class Extraction:
             if job['kind']!='knowledge.extract': fail('NOT_FOUND','Extraction task is unavailable.')
             return job
 
-    def list(self,session,scope_id,*,needs_review=None,state=None,after=None,limit=25):
+    def list(self,session,scope_id,*,needs_review=None,pending_review=None,state=None,after=None,limit=25):
         """Stored extraction outcomes, including successful tasks with held proposals."""
         from .core import text
         if needs_review is not None and type(needs_review) is not bool:fail('INPUT_INVALID','needs_review must be boolean.')
+        if pending_review is not None and type(pending_review) is not bool:fail('INPUT_INVALID','pending_review must be boolean.')
         if state is not None and state not in ('queued','running','retry_wait','succeeded','failed','cancelled','superseded'):fail('INPUT_INVALID','Unknown extraction state.')
         if type(limit) is not int or not 1<=limit<=100:fail('INPUT_INVALID','List at most 100 extraction tasks.')
         if after is not None:after=text(after,'after')
@@ -95,15 +96,18 @@ class Extraction:
             if state is not None:clauses.append('state=?');args.append(state)
             if needs_review is not None:
                 clauses.append("coalesce(json_array_length(result_json,'$.review'),0)"+('>0' if needs_review else '=0'))
+            review_count="coalesce(json_array_length(result_json,'$.review'),0)"
+            resolved_count='(SELECT count(*) FROM extraction_review_resolutions d WHERE d.scope_id=jobs.scope_id AND d.job_id=jobs.id)'
+            if pending_review is not None:clauses.append(review_count+('>' if pending_review else '=')+resolved_count)
             rows=self.store.db.execute('''SELECT id,state,attempts,created_at,updated_at,
                 json_extract(payload_json,'$.source_id') AS source_id,
                 json_extract(payload_json,'$.source_revision') AS source_revision,
                 coalesce(json_array_length(result_json,'$.review'),0) AS review_count,
-                coalesce(json_array_length(result_json,'$.ingested'),0) AS ingested_count
-                FROM jobs WHERE '''+' AND '.join(clauses)+' ORDER BY id LIMIT ?',(*args,limit+1)).fetchall()
+                coalesce(json_array_length(result_json,'$.ingested'),0) AS ingested_count,
+                '''+resolved_count+' AS resolved_count,'+review_count+'-'+resolved_count+' AS pending_review_count FROM jobs WHERE '+' AND '.join(clauses)+' ORDER BY id LIMIT ?',(*args,limit+1)).fetchall()
             return {'items':[dict(row) for row in rows[:limit]],'has_more':len(rows)>limit,
                 'next_after':rows[limit-1]['id'] if len(rows)>limit else None,'ordering':'id_ascending',
-                'current_inputs_checked':False,'review_resolution_tracked':False}
+                'current_inputs_checked':False,'review_resolution_tracked':True}
 
     def review_preview(self,session,scope_id,*,job_id,ordinal,action,assertion_id=None):
         """Review an exact saved proposal; never resolve, attach evidence or grant trust."""

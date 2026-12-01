@@ -19,6 +19,9 @@ class ExtractionResolutionTests(unittest.TestCase):
         self.assertFalse(result['assessment_applied']);self.assertFalse(result['promoted']);self.assertEqual(result['created_assertions'],0)
         records=f.extraction.review_resolutions(f.agent,f.scope,job_id=self.job['id'])['items'];self.assertEqual(len(records),1)
         self.assertEqual(records[0]['principal_id'],f.admin.principal_id)
+        self.assertEqual(f.extraction.list(f.agent,f.scope,pending_review=True)['items'],[])
+        saved=f.extraction.list(f.agent,f.scope,needs_review=True)['items'][0]
+        self.assertEqual(saved['review_count'],1);self.assertEqual(saved['resolved_count'],1);self.assertEqual(saved['pending_review_count'],0)
         self.assertEqual(f.extraction.get(f.admin,f.scope,self.job['id']),original)
         self.assertIn('PROPOSAL_ALREADY_RESOLVED',self.plan(action='dismiss')['blockers'])
         with self.assertRaises(PlatformError):self.resolve(plan,'another-operation')

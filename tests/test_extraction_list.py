@@ -14,7 +14,7 @@ class ExtractionListTests(unittest.TestCase):
         result=f.extraction.list(f.agent,f.scope,needs_review=True,state='succeeded')
         self.assertEqual(len(result['items']),1);item=result['items'][0]
         self.assertEqual(item['id'],held['id']);self.assertEqual(item['review_count'],1);self.assertEqual(item['ingested_count'],0)
-        self.assertNotIn('proposal',str(result));self.assertNotIn('source content',str(result));self.assertFalse(result['review_resolution_tracked'])
+        self.assertNotIn('proposal',str(result));self.assertNotIn('source content',str(result));self.assertTrue(result['review_resolution_tracked'])
         first=f.extraction.list(f.agent,f.scope,limit=1);self.assertTrue(first['has_more'])
         second=f.extraction.list(f.agent,f.scope,limit=1,after=first['next_after']);self.assertFalse(second['has_more'])
         self.assertEqual({first['items'][0]['id'],second['items'][0]['id']},{held['id'],good['id']})
@@ -27,6 +27,6 @@ class ExtractionListTests(unittest.TestCase):
     def test_queued_jobs_without_saved_reviews_do_not_imply_approval(self):
         f=self.f;job=f.enqueue();r=f.extraction.list(f.agent,f.scope,needs_review=False)
         self.assertEqual(r['items'][0]['id'],job['id']);self.assertEqual(r['items'][0]['state'],'queued')
-        self.assertFalse(r['current_inputs_checked']);self.assertFalse(r['review_resolution_tracked'])
+        self.assertFalse(r['current_inputs_checked']);self.assertTrue(r['review_resolution_tracked'])
         for args in ({'needs_review':1},{'state':'approved'},{'limit':True},{'limit':101}):
             with self.assertRaises(PlatformError):f.extraction.list(f.agent,f.scope,**args)

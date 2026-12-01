@@ -14,6 +14,28 @@ from seraph_platform.web_server import website,COOKIE
 
 
 class WebsiteTests(unittest.TestCase):
+    def test_authenticated_extraction_dismissal_preserves_report_and_updates_pending_list(self):
+        from seraph_platform.extraction import Extraction
+        from seraph_platform.models import ModelConfiguration
+        from test_model_transport import configuration
+        from test_extraction import FixtureLanguage
+        source=self.store.record_source(self.owner,self.scope,system='fixture',external_id='held-web',content='Fictional preserved evidence.',operation_id='held-web-source')
+        ModelConfiguration(self.store).configure(self.owner,self.scope,values=configuration(),expected_revision=0,reason='Synthetic model metadata',operation_id='held-model')
+        transport=FixtureLanguage();transport.mode='unknown-entity';extraction=Extraction(self.store,transport=transport)
+        job=extraction.enqueue(self.owner,self.scope,source_id=source['source_id'],source_revision=1,model_revision=1);extraction.run_one(self.owner,self.scope)
+        original=extraction.get(self.owner,self.scope,job['id']);token,csrf=self.login()
+        def call(name,args,**headers):return self.request('/api/call',{'name':name,'arguments':{'scope_id':self.scope,**args}},token=token,**headers)
+        status,body,_=call('extraction_review_preview',{'job_id':job['id'],'ordinal':0,'action':'dismiss'},csrf=csrf)
+        self.assertEqual(status,200);plan=json.loads(body)['result']
+        args={'job_id':job['id'],'ordinal':0,'action':'dismiss','preview_digest':plan['preview_digest'],'reason':'Explicit synthetic decision','operation_id':'held-web-resolve'}
+        self.assertEqual(call('extraction_review_resolve',args)[0],403)
+        status,body,_=call('extraction_review_resolve',args,csrf=csrf);self.assertEqual(status,200);saved=body
+        self.assertEqual(json.loads(call('extraction_review_resolve',args,csrf=csrf)[1]),json.loads(saved))
+        status,body,_=call('extraction_list',{'needs_review':True,'pending_review':True},csrf=csrf)
+        self.assertEqual(status,200);self.assertEqual(json.loads(body)['result']['items'],[])
+        self.assertEqual(extraction.get(self.owner,self.scope,job['id']),original)
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM acceptances').fetchone()[0],0)
+
     def setUp(self):
         scratch=Path(__file__).resolve().parents[1]/'artifacts/web-tests';scratch.mkdir(parents=True,exist_ok=True)
         self.tmp=tempfile.TemporaryDirectory(dir=scratch);self.root=Path(self.tmp.name)

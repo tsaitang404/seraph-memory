@@ -18,7 +18,7 @@ class ServiceTests(unittest.TestCase):
         before=self.store.db.total_changes
         status,data=self.call('extraction_list',needs_review=True,state='succeeded',limit=1)
         self.assertEqual(status,200);self.assertEqual(data['result']['items'],[])
-        self.assertFalse(data['result']['review_resolution_tracked'])
+        self.assertTrue(data['result']['review_resolution_tracked'])
         self.assertEqual(self.call('extraction_list',scope_id=self.private)[0],404)
         self.assertEqual(self.store.db.total_changes,before)
 
