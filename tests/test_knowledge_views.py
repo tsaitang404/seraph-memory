@@ -11,6 +11,32 @@ from seraph_platform.worker import PipelineWorker
 
 
 class KnowledgeViewsTests(unittest.TestCase):
+    def test_historical_detail_uses_selected_version_review_with_global_cas_preserved(self):
+        evidence=[{'source_id':self.source['source_id'],'source_revision':1}]
+        self.views.review.assess(self.owner,self.scope,self.claim,assertion_revision=1,expected_review_revision=0,status='verified',confidence=.8,evidence=evidence,reason='First version checked',operation_id='review-first')
+        self.store.revise_assertion(self.owner,self.scope,self.claim,body=dict(self.body,text='Changed second version'),source_id=self.source['source_id'],source_revision=1,expected_revision=1,reason='Second version',operation_id='detail-second')
+        self.views.review.assess(self.owner,self.scope,self.claim,assertion_revision=2,expected_review_revision=1,status='rejected',confidence=.2,evidence=evidence,reason='Second version rejected',operation_id='review-second')
+        before=self.store.db.total_changes
+        old=self.views.detail(self.agent,self.scope,assertion_id=self.claim,assertion_revision=1)
+        current=self.views.detail(self.agent,self.scope,assertion_id=self.claim)
+        self.assertEqual(old['review']['assertion_revision'],1);self.assertEqual(old['review']['status'],'verified');self.assertEqual(old['review']['confidence'],.8)
+        self.assertEqual(old['review']['selected_review_revision'],1);self.assertEqual(old['review']['review_revision'],2)
+        self.assertEqual(old['review']['current_assertion_revision'],2)
+        self.assertEqual(current['review']['status'],'rejected');self.assertEqual(current['review']['confidence'],.2)
+        default=self.views.review.get(self.agent,self.scope,self.claim)
+        self.assertEqual(default['assertion_revision'],2);self.assertNotIn('selected_review_revision',default)
+        self.assertEqual(self.store.db.total_changes,before)
+        with self.assertRaises(PlatformError) as error:
+            self.views.review.assess(self.owner,self.scope,self.claim,assertion_revision=1,expected_review_revision=2,status='verified',confidence=1,evidence=evidence,reason='Historical write forbidden',operation_id='historical-write')
+        self.assertEqual(error.exception.code,'REVISION_CONFLICT')
+
+    def test_unreviewed_history_does_not_borrow_current_confidence(self):
+        self.store.revise_assertion(self.owner,self.scope,self.claim,body=dict(self.body,text='Second version'),source_id=self.source['source_id'],source_revision=1,expected_revision=1,reason='Second version',operation_id='review-later')
+        self.views.review.assess(self.owner,self.scope,self.claim,assertion_revision=2,expected_review_revision=0,status='verified',confidence=.9,evidence=[{'source_id':self.source['source_id'],'source_revision':1}],reason='Only current checked',operation_id='only-current')
+        old=self.views.detail(self.agent,self.scope,assertion_id=self.claim,assertion_revision=1)
+        self.assertEqual(old['review']['status'],'unassessed');self.assertIsNone(old['review']['confidence'])
+        self.assertEqual(old['review']['selected_review_revision'],0)
+
     def setUp(self):
         root=Path(__file__).resolve().parents[1]/'artifacts/knowledge-view-tests';root.mkdir(parents=True,exist_ok=True)
         self.temp=tempfile.TemporaryDirectory(dir=root);self.path=Path(self.temp.name)/'db';self.store=PlatformStore(self.path)

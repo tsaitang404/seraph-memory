@@ -29,3 +29,15 @@ JobQueue 新增 review 版本引用，确保审核改变会使旧查实任务失
 后续已补 [Agent 查实与裁决工具](verification-agent-tools.md)：支持领取、续约、重试、回报和特权裁决；本地验证通过，但仍无线上真实消费者或自动模型查实服务。
 
 后续已接 [持久化阈值策略](automation-policy.md)：默认正式分数低于 0.65 时自动暂停并查实；阈值可按 scope 配置。分数本身仍来自具权限的正式审核，尚无自动证据评分或模型自评采信。
+
+## 历史知识修订与审核版本对应
+
+修复 knowledge_detail 的历史正文与当前审核混用：指定 assertion_revision 时，review 状态/置信度现在取该知识修订对应的最新审核记录，而非当前 L2 版本。该版本从未审核则仍为 unassessed/confidence=null，不借用其他版本的置信度。这里是“指定知识修订的最新审核”，不是按过去某时刻还原整个数据库或保证该历史知识当前可靠。
+
+knowledge_review_get 同样支持可选 assertion_revision。不传时保持原当前版本返回结构和行为；显式传入时返回该版 assertion_revision/status/confidence，另给 current_assertion_revision 与 selected_review_revision。原 review_revision 始终保持整个审核流的最新版本，继续作为正式写入的并发令牌，不能拿 selected_review_revision 替代。读取旧版不允许对过期知识修订直接正式审核，原版本/权限/证据检查不变。
+
+提取关联记录可通过“查看关联时的知识版本”传递保存的 target_assertion_id/target_revision，打开确切版本而非最新正文。历史详情明确提示当前 L2 版本与所看归档版本不同，正文和对应审核来自同一知识修订；没有改动事实、分数、接受或提取决定。
+
+38 项知识视图/审核/查实专项、243 项前端测试及 1 项实际认证 Web 专项通过，日志 historical-review-tests.txt、historical-review-frontend-tests.txt、historical-review-web-tests.txt。新增案例覆盖历史 verified/0.8 与当前 rejected/0.2 分离、未审核旧版保持空值、全局 CAS 令牌保留且历史写入拒绝、默认调用结构兼容、纯读无写入，以及确切目标版本传递。真实 Web 读取同样验证所选审核与当前审核不混用。
+
+实际浏览器使用虚构只读数据，从提取关联记录打开第 2 版知识，页面提示当前 L2 第 3 版，并显示第 2 版正文及对应审核；截图 artifacts/packaging/historical-review-preview.jpg。临时监听已关闭。没有真实模型、系统安装、线上或 Hermes 访问变更；76 封存产物保持原样，本源码修复尚未打包。

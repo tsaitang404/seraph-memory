@@ -12,19 +12,21 @@ class KnowledgeReview:
     def _head(self, scope, assertion):
         return self.store.db.execute('SELECT r.* FROM review_heads h JOIN review_revisions r ON r.assertion_id=h.assertion_id AND r.revision=h.revision WHERE h.scope_id=? AND h.assertion_id=?', (scope,assertion)).fetchone()
 
-    def get(self, session, scope_id, assertion_id):
+    def get(self, session, scope_id, assertion_id, *, assertion_revision=None):
         with self.store.transaction():
-            assertion = self.store.get_assertion(session, scope_id, assertion_id)
+            assertion = self.store.get_assertion(session, scope_id, assertion_id,assertion_revision)
             head = self._head(scope_id,assertion_id)
             # The global head is the optimistic concurrency token for the whole
             # audit stream. A hold on historical L3 evidence must not replace
             # the status/confidence of an independently reviewed current L2.
             current=self.store.db.execute('SELECT * FROM review_revisions WHERE scope_id=? AND assertion_id=? AND assertion_revision=? ORDER BY revision DESC LIMIT 1',
-                (scope_id,assertion_id,assertion['current_revision'])).fetchone()
-            return {'assertion_id':assertion_id,'assertion_revision':assertion['current_revision'],
+                (scope_id,assertion_id,assertion['revision'])).fetchone()
+            result={'assertion_id':assertion_id,'assertion_revision':assertion['revision'],
                     'review_revision':head['revision'] if head else 0,
                     'status':current['status'] if current else 'unassessed',
                     'confidence':current['confidence'] if current else None}
+            if assertion_revision is not None:result.update(current_assertion_revision=assertion['current_revision'],selected_review_revision=current['revision'] if current else 0)
+            return result
 
     def _current(self, session, scope, assertion, expected):
         revision(expected)

@@ -138,7 +138,7 @@ class KnowledgeViews:
             from .source_blocks import assertion_blocked
             for item in acceptance_history:item['reason']='[来源已停止使用]' if assertion_blocked(self.store,scope_id,assertion_id,item['accepted_revision']) else mask_credential_lines(item['reason'])
             for item in history:item['reason']='[来源已停止使用]' if assertion_blocked(self.store,scope_id,assertion_id,item['revision']) else mask_credential_lines(item['reason'])
-            return {'record':record,'protected_content':protected,'review':self.review.get(session,scope_id,assertion_id),'acceptance':dict(accepted) if accepted else None,'evidence':evidence,'history':history,'acceptance_history':acceptance_history,'held':self._held(scope_id,record)}
+            return {'record':record,'protected_content':protected,'review':self.review.get(session,scope_id,assertion_id,assertion_revision=record['revision']),'acceptance':dict(accepted) if accepted else None,'evidence':evidence,'history':history,'acceptance_history':acceptance_history,'held':self._held(scope_id,record)}
 
     def edit(self,session,scope_id,*,assertion_id,body,evidence_text,expected_assertion_revision,expected_acceptance_revision,layer,reason,operation_id):
         if layer not in ('L2','L3'):fail('INPUT_INVALID','Choose L2 or L3 explicitly.')

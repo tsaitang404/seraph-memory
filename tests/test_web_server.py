@@ -14,6 +14,23 @@ from seraph_platform.web_server import website,COOKIE
 
 
 class WebsiteTests(unittest.TestCase):
+    def test_historical_knowledge_http_separates_selected_review_from_current_cas(self):
+        from seraph_platform.review import KnowledgeReview
+        source=self.store.record_source(self.owner,self.scope,system='fixture',external_id='history-web',content='Fictional historical evidence.',operation_id='history-source')
+        claim=self.store.create_assertion(self.owner,self.scope,body={'text':'First fictional version'},source_id=source['source_id'],source_revision=1,operation_id='history-claim')['assertion_id'];api=KnowledgeReview(self.store)
+        evidence=[{'source_id':source['source_id'],'source_revision':1}]
+        api.assess(self.owner,self.scope,claim,assertion_revision=1,expected_review_revision=0,status='verified',confidence=.8,evidence=evidence,reason='First reviewed',operation_id='history-review1')
+        self.store.revise_assertion(self.owner,self.scope,claim,body={'text':'Second fictional version'},source_id=source['source_id'],source_revision=1,expected_revision=1,reason='Correction',operation_id='history-revise')
+        api.assess(self.owner,self.scope,claim,assertion_revision=2,expected_review_revision=1,status='rejected',confidence=.2,evidence=evidence,reason='Second rejected',operation_id='history-review2')
+        token,csrf=self.login();before=self.store.db.total_changes
+        def call(name,args):return self.request('/api/call',{'name':name,'arguments':{'scope_id':self.scope,**args}},token=token,csrf=csrf)
+        status,body,_=call('knowledge_detail',{'assertion_id':claim,'assertion_revision':1})
+        self.assertEqual(status,200);old=json.loads(body)['result']['review']
+        self.assertEqual(old['confidence'],.8);self.assertEqual(old['selected_review_revision'],1);self.assertEqual(old['review_revision'],2)
+        status,body,_=call('knowledge_review_get',{'assertion_id':claim})
+        self.assertEqual(status,200);self.assertEqual(json.loads(body)['result']['status'],'rejected')
+        self.assertEqual(self.store.db.total_changes,before)
+
     def test_authenticated_reopen_restores_pending_without_removing_original_decision(self):
         from seraph_platform.extraction import Extraction
         from seraph_platform.models import ModelConfiguration
