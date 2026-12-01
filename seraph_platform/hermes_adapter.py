@@ -12,12 +12,14 @@ class NativeHermesProvider:
     Uses native UUID/revision tools rather than pretending legacy trust and
     integer fact IDs have identical semantics. Construct with a host-owned client.
     """
-    def __init__(self, client, *, archive_sessions=False, producer_id=None, delivery=None, file_bridges=None,legacy_instance_id=None,legacy_retrieval_mode='native-structural'):
+    def __init__(self, client, *, archive_sessions=False, producer_id=None, delivery=None, file_bridges=None,legacy_instance_id=None,legacy_retrieval_mode='native-structural',context_prefetch=False,context_budget_chars=4000):
         if type(archive_sessions) is not bool or (archive_sessions and
                 (not isinstance(producer_id, str) or not producer_id.strip())):
             raise ClientError('CLIENT_CONFIGURATION')
         if delivery is not None and (not archive_sessions or delivery.binding_id != client.binding_id):
             raise ClientError('CLIENT_CONFIGURATION')
+        if type(context_prefetch) is not bool or type(context_budget_chars) is not int or not 64<=context_budget_chars<=100000:raise ClientError('CLIENT_CONFIGURATION')
+        self._context_prefetch=context_prefetch;self._context_budget_chars=context_budget_chars
         self._client = client
         from .hermes_legacy_tools import LegacyHermesTools
         if legacy_instance_id is None and legacy_retrieval_mode!='native-structural':raise ClientError('CLIENT_CONFIGURATION')
@@ -157,6 +159,10 @@ class NativeHermesProvider:
     def prefetch(self, query, *, session_id=''):
         if self._schemas is None or not query:
             return ''
+        if self._context_prefetch:
+            if 'seraph_memory_context_build' not in self._names:return ''
+            from .context_prefetch import prefetch
+            return prefetch(self._client,query,self._context_budget_chars)
         try:
             result = self._client.call('memory_search', {'query':query, 'layer':'L3', 'limit':5})
         except ClientError:

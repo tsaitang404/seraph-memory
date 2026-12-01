@@ -23,9 +23,11 @@ def register(ctx, config=None):
         except Exception:
             raise ClientError('CLIENT_CONFIGURATION') from None
     required = {'endpoint','scope_id','credential_ref','credential_file','archive_sessions'}
-    optional = {'delivery_path','producer_id','timeout','replay_limit','file_bindings','legacy_instance_id','legacy_retrieval_mode'}
+    optional = {'delivery_path','producer_id','timeout','replay_limit','file_bindings','legacy_instance_id','legacy_retrieval_mode','context_prefetch','context_budget_chars'}
     if (not isinstance(config,dict) or not required <= set(config)
             or set(config) - required - optional or type(config['archive_sessions']) is not bool
+            or type(config.get('context_prefetch',False)) is not bool
+            or type(config.get('context_budget_chars',4000)) is not int or not 64<=config.get('context_budget_chars',4000)<=100000
             or type(config.get('replay_limit',20)) is not int or not 1 <= config.get('replay_limit',20) <= 100):
         raise ClientError('CLIENT_CONFIGURATION')
     config = dict(config)
@@ -61,7 +63,7 @@ def register(ctx, config=None):
     class ConfiguredProvider(base):
         def __init__(self):
             super().__init__(client,archive_sessions=config['archive_sessions'],producer_id=config.get('producer_id'),
-                legacy_instance_id=config.get('legacy_instance_id'),legacy_retrieval_mode=config.get('legacy_retrieval_mode','native-structural'))
+                legacy_instance_id=config.get('legacy_instance_id'),legacy_retrieval_mode=config.get('legacy_retrieval_mode','native-structural'),context_prefetch=config.get('context_prefetch',False),context_budget_chars=config.get('context_budget_chars',4000))
             self._owned_delivery = None
             self._closed = False
             self._recovery_status = None
@@ -117,7 +119,7 @@ def register(ctx, config=None):
                     'seraph_configuration':hashlib.sha256(str([
                         config['credential_file'],config.get('delivery_path'),config['archive_sessions'],
                         config.get('legacy_instance_id'),config.get('legacy_retrieval_mode','native-structural'),
-                        json.dumps(bindings,sort_keys=True)]).encode()).hexdigest()}
+                        json.dumps(bindings,sort_keys=True)]+(['context-prefetch/v1',config.get('context_budget_chars',4000)] if config.get('context_prefetch',False) else [])).encode()).hexdigest()}
 
         def recovery_status(self):
             return None if self._recovery_status is None else dict(self._recovery_status)

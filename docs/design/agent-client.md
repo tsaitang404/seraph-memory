@@ -118,3 +118,17 @@ Hermes 继续经原 PlatformClient 和动态工具目录接入，不新建连接
 这次没有改变 prefetch：现有隐式预取仍只读 L3，不把 L1、画像或 L2 自动塞入提示词，也不上传当前会话、写摘要或调用模型。明确组成上下文时，Agent 可先读取能力索引，再用 memory_cache_list 选择现有 cache ID，调用 memory_context_build。组合结果不是宿主文件交付或 Agent 真实加载证明。
 
 47 项客户端/认证 HTTP/MCP/Hermes 适配专项通过，日志 artifacts/packaging/agent-context-capabilities-tests.txt。覆盖实际动态描述、原客户端传输、L1 默认与 L2 显式候选、只读效果、凭据委派上限、授权撤销、旧目录降级及 MCP 能力索引。未运行真实 Hermes 宿主、真实模型或线上连接；未安装、重启服务或更改 Hermes 权限，77 封存包不变。
+
+## Hermes 可选固定上下文预取（Core 53 后续源码）
+
+NativeHermesProvider 新增 context_prefetch=False、context_budget_chars=4000；宿主既有 seraph.platform 配置可显式填写同名键。布尔与 64–100000 字符预算严格校验，既有 endpoint/scope/凭据引用保持原样，不创建新 provider 或连接。默认关闭时仍只进行原 L3 词法预取，原配置身份摘要也保持不变；启用模式和预算计入新的配置身份摘要。
+
+开启后，非空且最多 500 字符的查询只读调用 memory_context_build，明确 include_resident_summary=true / include_pins=true、knowledge_limit=5，画像/L1/L2 均关闭。读取当前私有固定知识、可用模型摘要和任务 L3 召回；摘要未就绪或失效时由核心回退当前有效原文。每次预取重新读取，不保留旧成功正文作为错误回退。不截断超限查询、不上传会话全文、不入队生成、不调用模型、不写宿主文件。
+
+仅接受同 scope 的 memory-context/2、准确只读/无生成标记、合法 L3 或 model_candidate 摘要、准确版本/引用和字符预算总和。拒绝跨空间、画像/L1/L2、矛盾摘要状态、重复摘要引用、错误预算或超 1 MiB UTF-8 JSON 包，不将旧 schema/不支持接口静默降级为另一预取模式。正文预算是内容字符数，不是整体 JSON 或模型 token；超出包大小时不交付不完整片段。
+
+返回包明确标记 non-instruction / untrusted；模型草稿不是独立证据，引用不证明语义正确或完整，并保留未装入和检索范围信息。此处“预取返回”仅证明数据到达 MemoryManager 钩子，不证明模型实际读取、产生正确回答或宿主文件交付；agent_load_confirmed 仍为 false。
+
+本地 43 项客户端/适配/上下文/文件与会话投递回归通过。实际本地 Hermes 源码 /data/code/My/hermes-agent-gateway-protocol 及既有 /opt/hermes-agent/venv/bin/python，通过临时合成资料和独立身份，验证 MemoryManager.prefetch_all 返回固定知识；未修改现有宿主配置或服务。
+
+完整宿主测试初次 8 项中 7 项通过，隔离退出断言失败；单项复查和固定改动前 fec414fde00612e7b33f5247452311022944ec2c 源码均在同一断言复现。检查本地 Hermes 接口后确认：新版 transient_plugin_host 返回独立 manager，load_memory_provider 支持显式 manager 参数；旧测试忽略返回值，实际加载到共享 manager，却要求临时退出清理共享宿主。现修正测试为明确传入并断言同一个 owner，旧接口分支仍保留。没有放宽“实际调用成功且所属宿主已退出”的断言，也未修改 Hermes 源码。修正后完整 8 项全部通过、无跳过，日志 context-prefetch-host-corrected-tests.txt；初次失败、单项复查和基线失败证据全部保留，不计入通过。新增钩子和真实入口收集器另有两项通过记录。进程盘点未发现 hermes_cli.plugin_host 残留。所有资料合成、网络仅环回，没有真实模型调用、线上/Hermes 权限变更；80 封存产物不变，此增量未打包。

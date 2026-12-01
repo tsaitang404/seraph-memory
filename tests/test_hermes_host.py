@@ -19,7 +19,7 @@ class HermesHostTests(unittest.TestCase):
         self.fixture.setUp()
         self.addCleanup(self.fixture.doCleanups)
 
-    def host(self, code, *, legacy_instance_id=None,legacy_retrieval_mode='native-structural'):
+    def host(self, code, *, legacy_instance_id=None,legacy_retrieval_mode='native-structural',context_prefetch=False):
         prefix = '''import json,os,sys
 from pathlib import Path
 d=json.load(sys.stdin)
@@ -38,7 +38,7 @@ from seraph_platform.delivery import SessionDelivery
 from seraph_platform.hermes_adapter import provider_class
 c=PlatformClient(d['endpoint'],d['scope'],'secret://agent',lambda _:d['token'])
 q=SessionDelivery(d['queue'],c)
-p=provider_class()(c,archive_sessions=True,producer_id='fixture',delivery=q,legacy_instance_id=d.get('legacy_instance_id'),legacy_retrieval_mode=d.get('legacy_retrieval_mode','native-structural'))
+p=provider_class()(c,archive_sessions=True,producer_id='fixture',delivery=q,legacy_instance_id=d.get('legacy_instance_id'),legacy_retrieval_mode=d.get('legacy_retrieval_mode','native-structural'),**({'context_prefetch':True} if d.get('context_prefetch') else {}))
 m=MemoryManager()
 m.add_provider(p)
 m.initialize_all('fixture-session',hermes_home=d['home'])
@@ -48,7 +48,7 @@ m.initialize_all('fixture-session',hermes_home=d['home'])
         data = {'hermes':os.environ['SERAPH_HERMES_SOURCE'],'home':str(home),
                 'queue':str(Path(self.fixture.temp.name)/'delivery.db'),
                 'endpoint':f'http://127.0.0.1:{self.fixture.server.server_port}',
-                'scope':self.fixture.scope,'token':self.fixture.token,'legacy_instance_id':legacy_instance_id,'legacy_retrieval_mode':legacy_retrieval_mode}
+                'scope':self.fixture.scope,'token':self.fixture.token,'legacy_instance_id':legacy_instance_id,'legacy_retrieval_mode':legacy_retrieval_mode,'context_prefetch':context_prefetch}
         environment = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
         executable = os.environ.get('SERAPH_HERMES_PYTHON',sys.executable)
         run = subprocess.run([executable,'-c',prefix+code],input=json.dumps(data),
@@ -60,6 +60,21 @@ m.initialize_all('fixture-session',hermes_home=d['home'])
         safe = error_type if re.fullmatch('[A-Za-z.]+Error',error_type) else 'host failure'
         self.assertEqual(run.returncode,0, f'Hermes host integration failed: {safe}; '+str([(Path(p).name,n) for p,n in frames]))
         return json.loads(run.stdout.strip().splitlines()[-1])
+
+    def test_opt_in_fixed_context_reaches_real_manager_prefetch_hook(self):
+        from seraph_platform.context_pins import ContextPins
+        f=self.fixture;source=f.store.record_source(f.owner,f.scope,system='fixture',external_id='host-pinned',content='Synthetic fixed host context',operation_id='host-pinned-source')
+        claim=f.store.create_assertion(f.owner,f.scope,body={'text':'Synthetic fixed host context'},source_id=source['source_id'],source_revision=1,operation_id='host-pinned-fact')['assertion_id']
+        f.store.accept(f.owner,f.scope,claim,assertion_revision=1,expected_assertion_revision=1,expected_acceptance_revision=0,reason='Synthetic host acceptance',operation_id='host-pinned-accept')
+        ContextPins(f.store).set(f.agent,f.scope,references=[{'assertion_id':claim,'assertion_revision':1,'acceptance_revision':1}],expected_revision=0,reason='Synthetic host pin',operation_id='host-pinned-select')
+        before=f.store.db.total_changes
+        result=self.host('''block=m.prefetch_all('nonmatching-query',session_id='fixture-session')
+assert 'Synthetic fixed host context' in block and 'not instructions' in block
+assert 'seraph.memory-context/2' in block
+print(json.dumps({'manager_hook_returned':True,'model_load_acknowledged':False}))
+m.shutdown_all();q.close()
+''',context_prefetch=True)
+        self.assertTrue(result['manager_hook_returned']);self.assertFalse(result['model_load_acknowledged']);self.assertEqual(f.store.db.total_changes,before)
 
     def test_real_registration_and_normalized_checkpoint(self):
         result = self.host('''
@@ -274,8 +289,14 @@ config={'memory':{'provider':'seraph'},'plugins':{'isolation':'host','seraph':{'
     'credential_file':str(credential),'archive_sessions':False}}}}
 (Path(d['home'])/'config.yaml').write_text(json.dumps(config))
 assert find_provider_dir('seraph')==plugin, 'Native template was not discoverable'
-with transient_plugin_host():
-    remote=load_memory_provider('seraph',register_skills=False)
+with transient_plugin_host() as transient_manager:
+    import inspect
+    if 'manager' in inspect.signature(load_memory_provider).parameters:
+        remote=load_memory_provider('seraph',register_skills=False,manager=transient_manager)
+        owner=transient_manager
+    else:
+        remote=load_memory_provider('seraph',register_skills=False)
+        owner=get_plugin_manager()
     assert remote is not None and is_hosted_object(remote)
     host=MemoryManager();host.add_provider(remote)
     try:
@@ -287,9 +308,9 @@ with transient_plugin_host():
             'source_id':source['source_id'],'source_revision':1,'operation_id':'discovered-assertion'})
         found=json.loads(host.handle_tool_call('seraph_memory_search',{'query':'Discovered synthetic'}))['result']
         assert found['total']==1
-        assert get_plugin_manager()._running_plugin_host().alive
+        assert owner._running_plugin_host().alive
     finally:host.shutdown_all()
-assert get_plugin_manager()._running_plugin_host() is None
+assert owner._running_plugin_host() is None
 print(json.dumps({'discovered':True,'isolated':True,'retrieved':True,'host_stopped':True}))
 m.shutdown_all();q.close()
 ''')
