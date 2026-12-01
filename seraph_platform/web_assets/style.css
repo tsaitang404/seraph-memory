@@ -20,3 +20,5 @@ fieldset{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}fie
 .recovery-diagnostics{border-top:1px solid #e3e8eb;margin-top:22px;padding-top:10px}.recovery-diagnostics code{overflow-wrap:anywhere;white-space:pre-wrap;font-size:12px}.recovery-diagnostics details{margin:16px 0}.recovery-diagnostics li{margin:8px 0;line-height:1.7}
 
 .predicate-rule-row{display:grid;grid-template-columns:minmax(150px,1fr) minmax(230px,1.3fr) auto;gap:12px;align-items:end;margin:12px 0}.predicate-rule-row label{margin:0}.predicate-rule-row select{display:block;width:100%;margin-top:8px}.predicate-rule-row button{margin-bottom:1px}.predicate-review-table{border-collapse:collapse;width:100%;margin:12px 0}.predicate-review-table th,.predicate-review-table td{text-align:left;padding:10px;border-bottom:1px solid #e3e8eb;overflow-wrap:anywhere}@media(max-width:650px){.predicate-rule-row{grid-template-columns:1fr}.predicate-rule-row button{justify-self:start}}
+
+.verification-provenance code{display:block;overflow-wrap:anywhere}
