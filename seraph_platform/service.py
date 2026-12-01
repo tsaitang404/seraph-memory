@@ -81,6 +81,8 @@ class ToolService:
         self.pipeline = PipelineWorker(store,transport=model_transport)
         self.skills = SkillRegistry(store)
         self.caches = MemoryCache(store,transport=model_transport)
+        from .context import MemoryContext
+        self.memory_context=MemoryContext(store)
         self.trust = EvidenceTrust(store)
         from .entity_identity import EntityIdentity
         self.entity_identity=EntityIdentity(store)
@@ -206,6 +208,7 @@ class ToolService:
             'profile_selection_get':(self.profiles.selection,'Read only the calling authenticated principal profile selection. No arbitrary Agent identity parameter.'),
             'profile_selection_set':(self.profiles.select,'CAS-select a profile for the calling principal with exact preset and selection versions. Preserves other Agent choices; does not claim host delivery or overwrite disk files.'),
             'profile_context':(self.profiles.context,'Return ordered enabled profile context for the authenticated principal. Private files override shared names; disabled private overrides suppress shared files. Configuration is untrusted user content, not authority or confirmed knowledge; host delivery must be checked separately when an applied binding exists.'),
+            'memory_context_build':(self.memory_context.build,'Read-only scoped Agent context: caller-selected L1 caches, caller-selected profile, lexical L3 recall and explicitly optional L2 candidates. Whole items fit a content-character budget; skipped items and search incompleteness are explicit. Returns exact versions, confidence and candidate warnings, never a model summary, token budget, authority override, host delivery or proof of future validity. Refresh before reuse.'),
             'cache_workbench_get':(self.processing.get,'Read a complete L1 cache, fixed processing releases, bound file/note sync state and recent jobs. No model calls or host writes.'),
             'cache_workbench_history':(self.processing.history,'Page immutable L1 cache revision metadata. Read exact contents with memory_cache_get.'),
             'cache_workbench_edit':(self.processing.edit,'Atomic content and policy edit with expected revision and archives. Bound plugins deliver later with conflict checks; no direct host writes.'),
@@ -473,6 +476,14 @@ class ToolService:
                     properties[key]={'type':'array','items':{'type':'string'},'uniqueItems':True,'maxItems':32,'description':'Explicit capabilities from this packaged plugin only. Newly declared capabilities are never granted automatically.'}
                 elif key=='config' and name in ('plugin_configure','plugin_review_preview','plugin_review_apply'):
                     properties[key]={'type':'object','description':'Exact non-secret native plugin settings. Reuse existing endpoints/paths and secret references, never credential values.'}
+                elif name=='memory_context_build' and key=='cache_ids':
+                    properties[key]={'type':['array','null'],'items':{'type':'string'},'maxItems':20,'uniqueItems':True}
+                elif name=='memory_context_build' and key in ('include_profile','include_l2'):
+                    properties[key]={'type':'boolean'}
+                elif name=='memory_context_build' and key in ('budget_chars','knowledge_limit'):
+                    properties[key]={'type':'integer','minimum':64 if key=='budget_chars' else 1,'maximum':100000 if key=='budget_chars' else 50}
+                elif name=='memory_context_build' and key=='task':
+                    properties[key]={'type':'string','minLength':1,'maxLength':500}
                 elif key == 'entity_ids':
                     properties[key] = {'type':['array','null'],'items':{'type':'string'},'maxItems':80,'uniqueItems':True}
                 elif key in {'apply_assessment','retryable','published','auto_compress','force','frozen','allow_create','enabled','include_candidates','confirm_record_only','include_snapshot','check_current','confirm_local_stop','confirm_local_replay','confirm_read_barrier','confirm_extension'}:

@@ -13,6 +13,18 @@ class MCPTests(ServiceTests):
         response=conn.getresponse(); raw=response.read(); status=response.status; conn.close()
         return status, json.loads(raw) if raw else None
 
+    def test_agent_can_build_versioned_context_through_mcp_without_writes(self):
+        before=self.store.db.total_changes
+        status,value=self.rpc({'jsonrpc':'2.0','id':'context','method':'tools/call','params':{
+            'name':'memory_context_build','arguments':{'scope_id':self.scope,'task':'Synthetic task',
+                'budget_chars':128,'include_l2':False,'cache_ids':[]}}})
+        self.assertEqual(status,200);self.assertFalse(value['result']['isError'])
+        result=json.loads(value['result']['content'][0]['text'])
+        self.assertEqual(result['schema'],'seraph.memory-context/1')
+        self.assertTrue(result['read_only']);self.assertFalse(result['model_called'])
+        self.assertEqual(result['budget']['limit'],128)
+        self.assertEqual(self.store.db.total_changes,before)
+
     def test_initialize_notification_tools_and_search(self):
         status,value=self.rpc({'jsonrpc':'2.0','id':1,'method':'initialize','params':{
             'protocolVersion':'2025-11-25','capabilities':{},'clientInfo':{'name':'test','version':'1'}}})

@@ -14,6 +14,23 @@ ROOT=Path(__file__).resolve().parents[1]
 
 
 class ServiceTests(unittest.TestCase):
+    def test_memory_context_build_over_http_is_read_only_and_scope_bound(self):
+        before=self.store.db.total_changes
+        status,data=self.call('memory_context_build',task='Synthetic task',cache_ids=[],include_l2=True,budget_chars=64)
+        self.assertEqual(status,200)
+        result=data['result'];self.assertEqual(result['schema'],'seraph.memory-context/1')
+        self.assertEqual(result['items'],[]);self.assertTrue(result['read_only'])
+        self.assertFalse(result['model_called']);self.assertFalse(result['agent_load_confirmed'])
+        self.assertEqual(self.call('memory_context_build',task='Synthetic task',scope_id=self.private)[0],404)
+        self.assertEqual(self.call('memory_context_build',task='Synthetic task',principal_id=self.owner.principal_id)[0],400)
+        descriptor=next(d for d in self.service.descriptors() if d['name']=='memory_context_build')
+        schema=descriptor['inputSchema']['properties']
+        self.assertEqual(schema['cache_ids']['maxItems'],20)
+        self.assertEqual(schema['include_l2']['type'],'boolean')
+        self.assertEqual(schema['budget_chars']['maximum'],100000)
+        self.assertEqual(schema['knowledge_limit']['maximum'],50)
+        self.assertEqual(self.store.db.total_changes,before)
+
     def test_extraction_list_is_available_over_http_without_work_or_model_calls(self):
         before=self.store.db.total_changes
         status,data=self.call('extraction_list',needs_review=True,state='succeeded',limit=1)

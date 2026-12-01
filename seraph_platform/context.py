@@ -1,0 +1,71 @@
+"""Read-only, versioned Agent context composition; no model or host delivery."""
+from .core import fail, text, digest
+from .cache import MemoryCache
+from .profiles import Profiles
+from .retrieval import Retrieval
+from .privacy import mask_credential_lines
+
+
+class MemoryContext:
+    def __init__(self,store):self.store=store
+
+    def build(self,session,scope_id,*,task,cache_ids=None,budget_chars=8000,include_profile=True,include_l2=False,knowledge_limit=20):
+        task=text(task,'task',500)
+        if type(budget_chars) is not int or not 64<=budget_chars<=100000:fail('INPUT_INVALID','Use a character budget from 64 to 100000.')
+        if type(include_profile) is not bool or type(include_l2) is not bool:fail('INPUT_INVALID','Context switches must be boolean.')
+        if type(knowledge_limit) is not int or not 1<=knowledge_limit<=50:fail('INPUT_INVALID','Use at most 50 knowledge candidates per layer.')
+        cache_ids=[] if cache_ids is None else cache_ids
+        if not isinstance(cache_ids,list) or len(cache_ids)>20:fail('INPUT_INVALID','Select at most 20 existing caches.')
+        cache_ids=[text(key,'cache_id') for key in cache_ids]
+        if len(set(cache_ids))!=len(cache_ids):fail('INPUT_INVALID','Select each cache once.')
+        with self.store.transaction():
+            self.store._authorize(session,scope_id,'read')
+            items=[];omitted=[];used=0;searches=[];seen=set()
+            def append(section,content,ref,**metadata):
+                nonlocal used
+                safe=mask_credential_lines(content)
+                if used+len(safe)>budget_chars:
+                    omitted.append({'section':section,'ref':ref,'reason':'CHARACTER_BUDGET'})
+                    return
+                used+=len(safe)
+                items.append({'section':section,'ref':ref,'content':safe,'characters':len(safe),
+                    'credential_lines_masked':safe!=content,'untrusted_content':True,**metadata})
+            profile=None
+            if include_profile:
+                selected=Profiles(self.store).context(session,scope_id)
+                profile={'selection':selected['selection'],'preset':None if selected['preset'] is None else
+                    {k:selected['preset'][k] for k in ('preset_id','revision')}}
+                for file in selected['files']:
+                    append('profile',file['content'],{'file_id':file['file_id'],'revision':file['revision']},
+                        path=file['path'],authority='user_configuration',truth_assessed=False)
+            caches=MemoryCache(self.store)
+            for key in cache_ids:
+                cache=caches.get(session,scope_id,key)
+                ref={'cache_id':key,'revision':cache['revision'],'source_id':cache['source_id'],'source_revision':cache['source_revision']}
+                if cache['configuration_managed']:
+                    omitted.append({'section':'L1','ref':ref,'reason':'PROFILE_CONFIGURATION'});continue
+                append('L1',cache['content'],ref,name=cache['name'],authority='working_memory',
+                    content_origin=cache['content_origin'],truth_assessed=False)
+            retrieval=Retrieval(self.store)
+            for layer in (['L3','L2'] if include_l2 else ['L3']):
+                result=retrieval.search(session,scope_id,query=task,layer=layer,limit=knowledge_limit)
+                searches.append({'layer':layer,'method':result['method'],'total':result['total'],
+                    'selected_candidates':len(result['items']),'more_available':result['next_cursor'] is not None})
+                for record in result['items']:
+                    key=(record['assertion_id'],record['revision'])
+                    if key in seen:continue
+                    seen.add(key)
+                    append(layer,record['body']['text'],{'assertion_id':key[0],'revision':key[1]},
+                        authority='accepted_knowledge' if layer=='L3' else 'candidate_knowledge',
+                        acceptance_revision=record['acceptance_revision'] if layer=='L3' else None,
+                        current_revision=record['current_revision'],review_status=record['review_status'],
+                        confidence=record['confidence'],evidence=record['evidence'][:20],
+                        evidence_count=len(record['evidence']),evidence_refs_truncated=len(record['evidence'])>20,
+                        needs_verification=layer=='L2')
+            snapshot={'schema':'seraph.memory-context/1','scope_id':scope_id,'task_digest':digest(task),
+                'budget':{'unit':'unicode_characters','limit':budget_chars,'used':used,'content_only':True},
+                'profile':profile,'items':items,'omitted':omitted,'searches':searches,
+                'read_only':True,'model_called':False,'agent_load_confirmed':False,'host_files_changed':False,
+                'generated_summary':False,'budget_selection_complete':not omitted and not any(s['more_available'] for s in searches),'selection_order':['profile','L1','L3','L2'],
+                'valid_at':self.store.clock(),'requires_refresh_before_reuse':True}
+            return {**snapshot,'context_digest':digest(snapshot)}

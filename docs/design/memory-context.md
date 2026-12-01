@@ -1,0 +1,21 @@
+# Agent 上下文组合
+
+`memory_context_build` 是设计目录中同名接口的第一版实现。它在一个 Core 读事务中组合已有资料，不创建第二份知识、调用模型或交付宿主文件。HTTP 和 MCP 共用 ToolService 认证、凭据范围及当前 read 授权。
+
+输入为任务文本（1–500 字符）、明确选择的最多 20 个 L1 cache ID、内容字符预算（64–100000，默认 8000）、是否包含当前调用者选中的画像（默认 true）、是否显式包含 L2 候选（默认 false），以及每层最多 1–50 个检索候选（默认 20）。不能指定其他 principal，也不隐式选择所有缓存或其他 Agent 的画像。task 用于已有词法检索，不是模型任务路由或语义向量查询。
+
+组合顺序为画像、按输入顺序的 L1、检索排序后的 L3、显式启用时的 L2。画像复用当前调用者的选择、私有覆盖和禁用规则，与工作记忆和知识独立分区。已由画像交付管理的缓存不再作为普通 L1 重复加载，返回 PROFILE_CONFIGURATION。画像文件是用户配置，不成为平台权限或已验证事实。
+
+L3 和 L2 共用当前 Retrieval 的来源、可信度、隔离、有效期、撤回和结构冲突保护。L2 仅在 include_l2=true 时返回，标记 needs_verification；未知置信度仍为 null。相同 assertion_id/revision 只放一份，优先 L3；同一 ID 的 L3 已接受旧版与 L2 新草稿必须独立保留，不按 ID 混成一条。
+
+每个条目包含正文、分区、用途、准确版本引用和 credential_lines_masked。知识返回当前 L2 版本、接受版本、审核状态、分数及最多 20 条证据引用；evidence_count/evidence_refs_truncated 明确引用是否完整。全部正文仍标记 untrusted_content，不能据此提升为系统指令。凭据样式行复用统一掩蔽器；不把 task 原文复制到结果，只保留摘要。
+
+预算是所有实际返回 content 的 Python Unicode 字符总数，**不是模型 token 数或整个 JSON 响应大小**。完整条目放不下时保留引用到 omitted 并注明 CHARACTER_BUDGET，继续尝试较小条目；不截断正文或模型输出来冒充摘要。每层检索候选数、匹配总数和 more_available 单独返回。budget_selection_complete 只表示本次已加载候选和所选资料是否全部放入，不能证明已扫描全部真实世界知识或任务上下文完整。
+
+响应 schema 为 seraph.memory-context/1。context_digest 绑定本次组合、版本和 valid_at，只是完整性摘要，不是签名、长期有效期或 Agent 已加载证明。requires_refresh_before_reuse=true：来源、版本、画像选择、知识采信或有效时间变化后，应重新调用。输出 read_only=true、model_called=false、generated_summary=false、host_files_changed=false、agent_load_confirmed=false。只读查询不创建 operation、任务、摘要来源或审计事件。
+
+这版不生成常驻摘要，不将合成结果写回 L1，也不自动合并或晋升知识；模型摘要、持久化依据跟踪与宿主加载确认仍需后续实现。首次只接 Agent 工具，L1 页面预览入口尚未接入。
+
+本地验收覆盖完整预算与跳过项、精确版本和同 ID 双层版本、显式 L2、未知分数、私有画像隔离、凭据掩蔽、缓存刷新、范围拒绝及真实认证 HTTP/MCP 调用。日志：artifacts/packaging/memory-context-tests.txt。没有真实模型调用、系统安装、线上或 Hermes 访问变更。
+
+本次专项 40 项与画像/缓存/检索依赖回归 46 项全部通过，包含来源更新后旧证据不再进入新上下文。未运行整仓全量回归；未生成或替换安装包。
