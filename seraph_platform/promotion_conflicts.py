@@ -7,7 +7,11 @@ REASON='STRUCTURAL_CONFLICT'
 
 
 class PromotionConflicts:
-    def __init__(self,store):self.store=store
+    def __init__(self,store,*,candidate_index=None):
+        self.store=store
+        if candidate_index is not None and getattr(candidate_index,'store',None) is not store:
+            raise ValueError('Candidate index must use the same store and transaction.')
+        self.candidate_index=candidate_index
     def check(self,session,scope,record):
         policy=PredicatePolicy(self.store)._read(scope);body=record['body']
         cardinality=policy['values']['predicates'].get(body.get('predicate'),'unspecified')
@@ -19,7 +23,7 @@ class PromotionConflicts:
         rows={}
         try:
             for layer in ('L2','L3'):
-                found=Retrieval(self.store)._eligible(session,scope,layer,None,_promotion_conflicts=True,_subject_id=body['subject_id'])
+                found=Retrieval(self.store,candidate_index=self.candidate_index)._eligible(session,scope,layer,None,_promotion_conflicts=True,_subject_id=body['subject_id'])
                 for row in found:
                     if row['assertion_id']==record['assertion_id']:continue
                     key=(row['assertion_id'],row['revision']);rows[key]=row

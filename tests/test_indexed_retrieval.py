@@ -138,6 +138,37 @@ class IndexedRetrievalTests(unittest.TestCase):
             with self.store.transaction(read_only=True):
                 self.assertEqual(len(self.fast._eligible(self.agent,self.scope,'L2',None)),1)
 
+    def test_structural_counterpart_need_not_match_lexical_query(self):
+        host=self.store.create_entity(self.admin,self.scope,namespace='test',external_key='structural',
+            type_key='host',name='structural host',operation_id='structural-host')['entity_id']
+        fields={'subject_id':host,'predicate':'online','object_value':{'type':'boolean','value':True}}
+        positive,_=self.add('positive-only',**fields)
+        self.add('negative-only',polarity='negative',**fields)
+        self.store.accept(self.admin,self.scope,positive['assertion_id'],assertion_revision=1,
+            expected_assertion_revision=1,expected_acceptance_revision=0,reason='Synthetic',operation_id='positive-accept')
+        self.index.rebuild()
+        result=self.compare('positive-only',layer='L3')
+        self.assertTrue(result['items'][0]['requires_conflict_review'])
+        report=result['items'][0]['structural_conflicts']
+        self.assertTrue(report['complete']);self.assertEqual(report['conflicting_counterpart_count'],1)
+        self.assertEqual(report['conflicts'][0]['reason'],'opposite_polarity_same_structured_claim')
+
+    def test_subject_index_preserves_scan_limit_and_full_fallback(self):
+        host=self.store.create_entity(self.admin,self.scope,namespace='test',external_key='budget-host',
+            type_key='host',name='budget host',operation_id='budget-host')['entity_id']
+        for i in range(501):
+            fact,_=self.add('cap-target' if i==0 else 'counterpart '+str(i),subject_id=host,
+                predicate='value',object_value={'type':'number','value':i})
+            if i==0:target=fact['assertion_id']
+        self.store.accept(self.admin,self.scope,target,assertion_revision=1,expected_assertion_revision=1,
+            expected_acceptance_revision=0,reason='Synthetic',operation_id='cap-accept')
+        self.index.rebuild()
+        result=self.compare('cap-target',layer='L3')
+        report=result['items'][0]['structural_conflicts']
+        self.assertFalse(report['complete']);self.assertEqual(report['blocker'],'PROMOTION_CONFLICT_SCAN_LIMIT')
+        self.fast=Retrieval(self.store,candidate_index=CanonicalLexicalIndex(self.store,candidate_budget=1))
+        self.assertEqual(self.compare('cap-target',layer='L3'),result)
+
     def test_index_from_another_store_is_rejected(self):
         class Wrong:
             store=object()

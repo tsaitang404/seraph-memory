@@ -138,20 +138,23 @@ class Retrieval:
         sql += ('c.accepted_revision' if layer == 'L3' else 'a.current_revision')
         sql += ' LEFT JOIN review_revisions v ON v.assertion_id=a.id AND v.assertion_revision=r.revision AND v.revision=(SELECT MAX(rv.revision) FROM review_revisions rv WHERE rv.assertion_id=a.id AND rv.assertion_revision=r.revision) WHERE a.scope_id=?'
         params=(scope_id,)
-        if self.candidate_index is not None and terms is not None and not _promotion_conflicts:
+        candidates=None
+        if self.candidate_index is not None and _promotion_conflicts and _subject_id is not None:
+            candidates=self.candidate_index.subject_candidates(scope_id,_subject_id)
+        elif self.candidate_index is not None and terms is not None and not _promotion_conflicts:
             query=' '.join(terms)
             # NFKC/casefold may expand a valid 500-character input. Such queries
             # remain valid canonical searches, without a candidate fast path.
             candidates=self.candidate_index.candidates(scope_id,query) if len(query)<=500 else None
-            if candidates is not None:
-                # One bound JSON argument preserves all candidates, avoiding
-                # SQLite's variable limit without silently applying a top-k.
-                sql+=' AND (a.id,r.revision) IN (SELECT json_extract(value,\'$[0]\'),json_extract(value,\'$[1]\') FROM json_each(?))'
-                params+=(json.dumps(sorted(candidates),ensure_ascii=False,separators=(',',':'),allow_nan=False),)
+        if candidates is not None:
+            # One bound JSON argument preserves all candidates, avoiding
+            # SQLite's variable limit without silently applying a top-k.
+            sql+=' AND (a.id,r.revision) IN (SELECT json_extract(value,\'$[0]\'),json_extract(value,\'$[1]\') FROM json_each(?))'
+            params+=(json.dumps(sorted(candidates),ensure_ascii=False,separators=(',',':'),allow_nan=False),)
         if _assertion_id is not None:
             sql+=' AND a.id=?';params+=( _assertion_id,)
         if _promotion_conflicts:
-            sql+=" AND json_extract(r.body_json,'$.subject_id')=? LIMIT 501";params=(scope_id,_subject_id)
+            sql+=" AND json_extract(r.body_json,'$.subject_id')=? LIMIT 501";params+=(_subject_id,)
         now = datetime.fromtimestamp(self.store.clock(), timezone.utc)
         found = [];examined=0
         # Reuse only within this transaction snapshot, never across searches.
@@ -208,7 +211,7 @@ class Retrieval:
                           'score': sum(searchable.count(term) for term in (terms or []))})
             if layer=='L3' and not managed and not _promotion_conflicts:
                 from .promotion_conflicts import PromotionConflicts
-                structural=PromotionConflicts(self.store).check(session,scope_id,found[-1])
+                structural=PromotionConflicts(self.store,candidate_index=self.candidate_index).check(session,scope_id,found[-1])
                 if not structural['complete'] or structural['conflicting_counterpart_count']:
                     found[-1].update(requires_conflict_review=True,structural_conflicts=structural)
         return found

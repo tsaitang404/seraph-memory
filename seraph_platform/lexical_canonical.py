@@ -101,6 +101,17 @@ class CanonicalLexicalIndex:
                 fail('LEXICAL_INDEX_COVERAGE','Rebuilt index does not cover canonical data.')
             return {**report,'read_only':False,'fts_postings_checked':True}
 
+    def subject_candidates(self, scope, subject_id):
+        self.index._transaction()
+        try:
+            if not self._tracking_intact():return None
+            return self.index.subject_candidates(scope,subject_id,expected_watermark=self._generation(),max_candidates=self.candidate_budget)
+        except sqlite3.DatabaseError:
+            return None
+        except PlatformError as error:
+            if error.code in ('LEXICAL_INDEX_STALE','LEXICAL_INDEX_FORMAT','LEXICAL_INDEX_UNAVAILABLE'):return None
+            raise
+
     def candidates(self, scope, query):
         """Internal safe fallback: None means canonical scanning, never no hits.
 

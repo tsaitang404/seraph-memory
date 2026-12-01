@@ -87,6 +87,16 @@ class LexicalIndexTests(unittest.TestCase):
         self.load([('s',str(i),1,{'text':'common '+('selected' if i==9 else 'ordinary')}) for i in range(10)])
         self.assertEqual(self.index.candidates('s','common selected',expected_watermark=7,max_candidates=1),{('9',1)})
 
+    def test_subject_lookup_preserves_scope_revisions_and_memory_fallback(self):
+        self.load([('s','a',1,{'text':'old','subject_id':'host'}),
+            ('s','a',2,{'text':'new','subject_id':'host'}),
+            ('s','b',1,{'text':'other','subject_id':'other','object_entity_id':'host'}),
+            ('private','c',1,{'text':'private','subject_id':'host'})])
+        self.assertEqual(self.index.subject_candidates('s','host',expected_watermark=7),{('a',1),('a',2)})
+        self.assertIsNone(self.index.subject_candidates('s','host',expected_watermark=7,max_candidates=1))
+        self.assertEqual(self.index.subject_candidates('s','absent',expected_watermark=7),set())
+        with self.assertRaises(PlatformError):self.index.subject_candidates('s','host',expected_watermark=6)
+
     def test_successful_rebuild_removes_old_fts_postings(self):
         self.load([('s','a',1,{'text':'previous text'})])
         self.index.rebuild([('s','b',1,{'text':'replacement text'})],[],watermark=8)

@@ -115,6 +115,31 @@ class LexicalIndex:
         for record in entities:self.put_entity(*record)
         self.seal(watermark)
 
+    def _checkpoint(self, expected_watermark):
+        self._transaction()
+        if type(expected_watermark) is not int or expected_watermark<0:fail('INPUT_INVALID','Invalid index watermark.')
+        try:
+            head=self.db.execute('SELECT format,state,watermark,normalization FROM lexical_index_meta WHERE id=1').fetchone()
+        except sqlite3.DatabaseError:
+            fail('LEXICAL_INDEX_UNAVAILABLE','Candidate index is unavailable; use canonical retrieval.')
+        if not head or tuple(head)!=(1,'ready',expected_watermark,NORMALIZATION_VERSION):
+            fail('LEXICAL_INDEX_STALE','Candidate index is incomplete or stale; use canonical retrieval.')
+
+    def subject_candidates(self, scope, subject_id, *, expected_watermark, max_candidates=None):
+        """Exact subject revisions only; canonical structural gates still apply."""
+        self._identity(scope,subject_id,1)
+        self._checkpoint(expected_watermark)
+        if max_candidates is not None and (type(max_candidates) is not int or not 1<=max_candidates<=1000000):
+            fail('INPUT_INVALID','Invalid candidate memory budget.')
+        sql="SELECT object_id,revision FROM lexical_documents WHERE scope_id=? AND kind='assertion' AND subject_id=?"
+        arguments=[scope,subject_id]
+        if max_candidates is not None:sql+=' LIMIT ?';arguments.append(max_candidates+1)
+        try:
+            result={(row[0],row[1]) for row in self.db.execute(sql,arguments)}
+            return None if max_candidates is not None and len(result)>max_candidates else result
+        except sqlite3.DatabaseError:
+            fail('LEXICAL_INDEX_UNAVAILABLE','Subject candidate index cannot be read; use canonical retrieval.')
+
     def candidates(self, scope, query, *, expected_watermark, max_candidates=None):
         """Return a superset of exact (assertion_id,revision), or None for scan.
 
@@ -129,12 +154,7 @@ class LexicalIndex:
         if type(expected_watermark) is not int or expected_watermark<0:fail('INPUT_INVALID','Invalid index watermark.')
         if max_candidates is not None and (type(max_candidates) is not int or not 1<=max_candidates<=1000000):
             fail('INPUT_INVALID','Invalid candidate memory budget.')
-        try:
-            head=self.db.execute('SELECT format,state,watermark,normalization FROM lexical_index_meta WHERE id=1').fetchone()
-        except sqlite3.DatabaseError:
-            fail('LEXICAL_INDEX_UNAVAILABLE','Candidate index is unavailable; use canonical retrieval.')
-        if not head or tuple(head)!=(1,'ready',expected_watermark,NORMALIZATION_VERSION):
-            fail('LEXICAL_INDEX_STALE','Candidate index is incomplete or stale; use canonical retrieval.')
+        self._checkpoint(expected_watermark)
         terms=list(dict.fromkeys(normalized(query).split()))
         usable=[term for term in terms if len(term)>=3 and all(c.isprintable() for c in term)]
         if not usable:return None
