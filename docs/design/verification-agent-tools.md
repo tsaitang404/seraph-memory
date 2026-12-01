@@ -169,3 +169,12 @@ verification_host 新增 run 命令，仍须 --enable-model-network；未启用�
 SIGINT/SIGTERM 请求停止：空闲等待可立即唤醒，当前步骤结束后输出 stopped 并退出，关闭日志、恢复原信号处理器。stopped 中 model_call_cancelled=false 明确没有取消在途模型调用；实际停止仍受提供方 socket/SSE 时间界限、租约和提交约束，不承诺严格墙钟取消或信号到达前未开始下一步。
 
 45 项宿主/模型/消费者/客户端测试通过，含独立前台进程在实际本地 API 空队列上发出 idle、60 秒等待被 SIGTERM 唤醒正常退出、待确认报告仅调用一步且不等待/重放、非法轮询值无新日志。测试未启动常驻线上任务；源码未封包，73 包和 Hermes 访问未改。
+
+## 在途停止与实际断连验收
+
+运行时代码固定为 `a6e9417d36b409d84083b3e847da69828bf65f4b`，补入两类真实子进程/环回 HTTP 测试，47 项相关测试全部通过，无跳过或资源警告。
+
+- 本地模型请求确已进入后向连续宿主发送 SIGTERM，再释放假模型响应；子进程按 reported → stopped 输出并以 0 退出。平台报告 succeeded/applied=false，本地日志无 pending，仅一个裁决任务且无 L3 接受。此证据支持本场景的当前步骤排空，不证明超时提供方可立即取消或 SIGKILL 恢复。
+- 通过本地代理将原报告完整发送给真实记忆 API，确认收到服务端结果后直接关闭 TCP 而不返回 HTTP 响应。首个宿主进程安全失败且留下 pending；新 CLI reconcile-report 读取原任务精确回执并清日志。记录的模型请求=1、报告发送=1、裁决任务=1，无 L3 接受；不是靠再次生成提案获得成功。
+
+摘要：artifacts/packaging/verification-host-drain-acceptance.json；日志 verification-host-drain-tests.txt。所有凭据和来源为临时合成数据，测试监听及子进程均关闭。没有真实模型、线上调用、服务安装或 Hermes 权限变更；73 包保持封存，源码增量仍待新候选包验收。
