@@ -59,3 +59,11 @@ memory.archive/1 沿 l1_archives 追溯原始来源，不因复制为归档而�
 仍接受旧格式严格 start/end/quote 的有效结果，便于模型协议兼容；旧任务 recipe
 不会被静默替换。失败任务保留原记录，按新 recipe 显式入队产生新的可追溯任务。
 Skill 的原有核心证据契约不因附加提示词放宽。
+
+## 已保存待审核提案的分页入口
+
+新增 extraction_list(scope_id, needs_review?, state?, after?, limit=25)，按任务 ID 升序列出同空间 knowledge.extract 的保存状态、来源 ID/修订、入库数量和审核提案数量。单页最多 100 项；needs_review=true 筛选 result.review 非空的原任务，包含 succeeded 但有 ENTITY_ID_UNRESOLVED、NEAR_DUPLICATE 或 IDENTITY_AMBIGUOUS 提案的情况。读取原始理由、提案和引用继续用 extraction_get，不在列表输出原文或完整模型结果。
+
+needs_review=false 仅表示没有已保存审核项，也包括尚未执行的 queued 任务，绝不等于知识已批准。返回 current_inputs_checked=false、review_resolution_tracked=false：这是原报告内容的筛选，没有新建“审核已解决”状态；后续人工修改不会悄悄改写原任务报告。接口只需原 scope read 权限，不领取任务、调用模型、核对当前输入、改变置信度或创建新对象。任何范围外来源仍受原权限约束。
+
+17 项提取/列表专项及 1 项实际认证环回 HTTP 专项通过，日志 extraction-list-tests.txt、extraction-list-http-tests.txt。覆盖成功任务仍含保留提案、入库/待审核数量区分、分页不漏不重、空与私有范围、纯读取无写入、queued 不冒充批准以及非法筛选拒绝。当前仅完成后端 Agent/HTTP 接口，L2 页面展示和正式审核解决流程尚待接入。未打包、部署或调用真实模型，75 已封存产物与 Hermes 访问不变。

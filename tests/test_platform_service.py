@@ -14,6 +14,14 @@ ROOT=Path(__file__).resolve().parents[1]
 
 
 class ServiceTests(unittest.TestCase):
+    def test_extraction_list_is_available_over_http_without_work_or_model_calls(self):
+        before=self.store.db.total_changes
+        status,data=self.call('extraction_list',needs_review=True,state='succeeded',limit=1)
+        self.assertEqual(status,200);self.assertEqual(data['result']['items'],[])
+        self.assertFalse(data['result']['review_resolution_tracked'])
+        self.assertEqual(self.call('extraction_list',scope_id=self.private)[0],404)
+        self.assertEqual(self.store.db.total_changes,before)
+
     def test_source_domain_candidates_over_authenticated_http_reuse_existing_identity(self):
         entity=self.store.create_entity(self.owner,self.scope,namespace='domain',external_key='service.example',type_key='domain',name='Fictional service',operation_id='domain-candidate')
         status,source=self.call('source_record',system='fixture',external_id='candidate-source',content='SERVICE.EXAMPLE is mentioned.',operation_id='candidate-source')

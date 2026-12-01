@@ -82,6 +82,29 @@ class Extraction:
             if job['kind']!='knowledge.extract': fail('NOT_FOUND','Extraction task is unavailable.')
             return job
 
+    def list(self,session,scope_id,*,needs_review=None,state=None,after=None,limit=25):
+        """Stored extraction outcomes, including successful tasks with held proposals."""
+        from .core import text
+        if needs_review is not None and type(needs_review) is not bool:fail('INPUT_INVALID','needs_review must be boolean.')
+        if state is not None and state not in ('queued','running','retry_wait','succeeded','failed','cancelled','superseded'):fail('INPUT_INVALID','Unknown extraction state.')
+        if type(limit) is not int or not 1<=limit<=100:fail('INPUT_INVALID','List at most 100 extraction tasks.')
+        if after is not None:after=text(after,'after')
+        with self.store.transaction():
+            self.store._authorize(session,scope_id,'read')
+            clauses=["scope_id=?","kind='knowledge.extract'","id>?"];args=[scope_id,after or '']
+            if state is not None:clauses.append('state=?');args.append(state)
+            if needs_review is not None:
+                clauses.append("coalesce(json_array_length(result_json,'$.review'),0)"+('>0' if needs_review else '=0'))
+            rows=self.store.db.execute('''SELECT id,state,attempts,created_at,updated_at,
+                json_extract(payload_json,'$.source_id') AS source_id,
+                json_extract(payload_json,'$.source_revision') AS source_revision,
+                coalesce(json_array_length(result_json,'$.review'),0) AS review_count,
+                coalesce(json_array_length(result_json,'$.ingested'),0) AS ingested_count
+                FROM jobs WHERE '''+' AND '.join(clauses)+' ORDER BY id LIMIT ?',(*args,limit+1)).fetchall()
+            return {'items':[dict(row) for row in rows[:limit]],'has_more':len(rows)>limit,
+                'next_after':rows[limit-1]['id'] if len(rows)>limit else None,'ordering':'id_ascending',
+                'current_inputs_checked':False,'review_resolution_tracked':False}
+
     def _validate(self, output, content, *, segments=None):
         try: data=strict_json(output)
         except (ValueError,UnicodeError): fail('MODEL_SCHEMA_INVALID','Extraction output is not strict JSON.')
