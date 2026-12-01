@@ -1,0 +1,117 @@
+"""Explicit local index maintenance prototype; no automatic schema installation.
+
+Trusted maintenance code only, not an authenticated tool or migration. All
+canonical revisions remain authoritative. Integration into normal store/schema
+startup and retrieval is deliberately not enabled by importing this module.
+"""
+from itertools import zip_longest
+import json
+import sqlite3
+from .core import fail, PlatformError
+from .lexical_index import LexicalIndex, NORMALIZATION_VERSION
+from .retrieval import normalized
+
+
+def tracking_triggers():
+    for table in ('assertion_revisions','entities','entity_revisions'):
+        for operation in ('INSERT','UPDATE','DELETE'):
+            name=f'lexical_canonical_{table}_{operation.lower()}'
+            yield name, f'''CREATE TRIGGER {name} AFTER {operation} ON {table} BEGIN
+                UPDATE lexical_canonical_generation SET generation=generation+1 WHERE id=1;
+                UPDATE lexical_index_meta SET state='building' WHERE id=1;
+                END'''
+
+
+class CanonicalLexicalIndex:
+    def __init__(self, store):
+        self.store=store
+        self.db=store.db
+        self.index=LexicalIndex(self.db)
+
+    def initialize(self):
+        """Explicit experiment setup, atomic even when a caller catches failure."""
+        with self.store.transaction():
+            self.index.initialize()
+            self.db.execute('CREATE TABLE lexical_canonical_generation (id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL CHECK(generation>=0))')
+            self.db.execute('INSERT INTO lexical_canonical_generation VALUES(1,0)')
+            for _,statement in tracking_triggers():self.db.execute(statement)
+
+    def _tracking_intact(self):
+        expected=dict(tracking_triggers())
+        actual={row[0]:row[1] for row in self.db.execute("SELECT name,sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'lexical_canonical_%'")}
+        return actual==expected
+
+    def _generation(self):
+        row=self.db.execute('SELECT generation FROM lexical_canonical_generation WHERE id=1').fetchone()
+        if not row or type(row[0]) is not int or row[0]<0:
+            fail('LEXICAL_INDEX_UNAVAILABLE','Canonical index tracking is unavailable.')
+        return row[0]
+
+    def _expected_documents(self):
+        sql='''SELECT scope_id,'assertion' AS kind,assertion_id,revision,body_json,NULL AS name FROM assertion_revisions
+            UNION ALL SELECT e.scope_id,'entity',e.id,e.current_revision,NULL,r.name
+                FROM entities e JOIN entity_revisions r ON r.entity_id=e.id AND r.revision=e.current_revision
+            ORDER BY 1,2,3,4'''
+        for scope,kind,key,revision,body_json,name in self.db.execute(sql):
+            if kind=='assertion':
+                body=json.loads(body_json)
+                yield (scope,kind,key,revision,body.get('subject_id'),body.get('object_entity_id'),
+                       normalized(body['text']+' '+body.get('predicate','')).replace('\0',' '))
+            else:
+                yield (scope,kind,key,revision,None,None,normalized(name).replace('\0',' '))
+
+    def audit(self):
+        """Read-only exact coverage check; FTS posting integrity is separate."""
+        with self.store.transaction(read_only=True):
+            generation=self._generation()
+            head=self.db.execute('SELECT format,state,watermark,normalization FROM lexical_index_meta WHERE id=1').fetchone()
+            documents=self.db.execute('SELECT scope_id,kind,object_id,revision,subject_id,object_entity_id,text FROM lexical_documents ORDER BY scope_id,kind,object_id,revision')
+            sentinel=object();mismatches=0;expected_count=0;indexed_count=0
+            for expected,indexed in zip_longest(self._expected_documents(),documents,fillvalue=sentinel):
+                expected_count+=expected is not sentinel
+                indexed_count+=indexed is not sentinel
+                if expected is sentinel or indexed is sentinel or expected!=tuple(indexed):mismatches+=1
+            tracking=self._tracking_intact()
+            checkpoint=bool(head and tuple(head)==(1,'ready',generation,NORMALIZATION_VERSION))
+            return {'schema':'seraph.lexical-index-audit/1','read_only':True,
+                    'canonical_generation':generation,'expected_documents':expected_count,
+                    'indexed_documents':indexed_count,'mismatched_rows':mismatches,
+                    'tracking_intact':tracking,'checkpoint_current':checkpoint,
+                    'coverage_matches':mismatches==0,'fts_postings_checked':False}
+
+    def rebuild(self):
+        """Rebuild and certify canonical coverage + FTS postings in one transaction."""
+        with self.store.transaction():
+            if not self._tracking_intact():
+                fail('LEXICAL_INDEX_TRACKING','Canonical invalidation tracking is incomplete.')
+            generation=self._generation()
+            assertions=((row[0],row[1],row[2],json.loads(row[3])) for row in self.db.execute(
+                'SELECT scope_id,assertion_id,revision,body_json FROM assertion_revisions ORDER BY scope_id,assertion_id,revision'))
+            entities=((row[0],row[1],row[2],row[3]) for row in self.db.execute('''SELECT e.scope_id,e.id,e.current_revision,r.name
+                FROM entities e JOIN entity_revisions r ON r.entity_id=e.id AND r.revision=e.current_revision
+                ORDER BY e.scope_id,e.id'''))
+            self.index.rebuild(assertions,entities,watermark=generation)
+            # rank=1 compares FTS postings with the external content table.
+            self.db.execute("INSERT INTO lexical_fts(lexical_fts,rank) VALUES('integrity-check',1)")
+            report=self.audit()
+            if not report['tracking_intact'] or not report['checkpoint_current'] or not report['coverage_matches']:
+                fail('LEXICAL_INDEX_COVERAGE','Rebuilt index does not cover canonical data.')
+            return {**report,'read_only':False,'fts_postings_checked':True}
+
+    def candidates(self, scope, query):
+        """Internal safe fallback: None means canonical scanning, never no hits.
+
+        Must be called after authorization, within the retrieval transaction.
+        Does not certify silent physical corruption on every read; explicit
+        maintenance checks external-content postings during each full rebuild.
+        """
+        self.index._transaction()
+        try:
+            if not self._tracking_intact():return None
+            return self.index.candidates(scope,query,expected_watermark=self._generation())
+        except sqlite3.DatabaseError:
+            return None
+        except PlatformError as error:
+            if error.code in ('LEXICAL_INDEX_STALE','LEXICAL_INDEX_FORMAT','LEXICAL_INDEX_UNAVAILABLE'):
+                return None
+            raise

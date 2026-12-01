@@ -1,4 +1,4 @@
-"""Experimental derived candidate index; not yet connected to PlatformStore.
+"""Experimental derived candidate index; not automatically installed by PlatformStore.
 
 No authorization or truth decisions live here. Callers must own a transaction,
 provide the current watermark and recheck all candidates against canonical data.
