@@ -38,8 +38,15 @@ class CanonicalLexicalIndex:
         self.index=LexicalIndex(self.db)
 
     def initialize(self):
-        """Explicit experiment setup, atomic even when a caller catches failure."""
+        """Explicit setup or validation of installed derived structures, atomically."""
         with self.store.transaction():
+            if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='lexical_index_meta'").fetchone():
+                if not self._tracking_intact():fail('LEXICAL_INDEX_TRACKING','Installed index tracking is incomplete.')
+                head=self.db.execute('SELECT format,state,normalization FROM lexical_index_meta WHERE id=1').fetchone()
+                if not head or head[0]!=1:fail('LEXICAL_INDEX_FORMAT','Installed index format is unavailable.')
+                if head[1]=='building' and head[2]=='' and not self.db.execute('SELECT 1 FROM lexical_documents LIMIT 1').fetchone():
+                    self.db.execute('UPDATE lexical_index_meta SET normalization=? WHERE id=1',(NORMALIZATION_VERSION,))
+                return
             self.index.initialize()
             for statement in CANONICAL_SCHEMA:self.db.execute(statement)
             for _,statement in tracking_triggers():self.db.execute(statement)

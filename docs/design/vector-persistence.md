@@ -357,3 +357,17 @@ step 的 schedule 默认 False，只消费已有明确批准的维护任务。�
 证据 index-schema-package82.json，候选 SHA-256 `a3c291edfc1d39273392349f52c0439515b75f8c194120a457656147c898c6ef`；本地合成支架 artifacts/plugin-migration/private/validate-lexical-schema-candidate.py。候选结构/索引/队列/核心/检索/Web/MCP 等 323 项 ResourceWarning 严格回归通过（index-schema-candidate-final-regression.txt）。
 
 这只是保持 Core53 的候选结构兼容试验，不是已实施 Core54 升级，也不能证明未来旧包可以打开真正的 Core54。正式接入还需版本/digest 注册、已有原型结构的明确升级路径、非空备份/恢复与旧版本拒绝新 schema 等完整门槛；FTS 不支持时的正式启动策略也待确定。没有正式 migration、默认启用或线上操作，82 封存包和 Hermes 访问保持不变。
+
+## Core54 正式本地迁移（尚未打包或部署）
+
+现在将已评审的派生索引 DDL 注册为 migration_v54.sql，通过标准版本与摘要校验执行。非空 Core53 首次由新代码打开时，在同一事务内添加索引结构和失效触发器、写入 migration_54_digest、升级版本54；原业务表不重写。初始索引为空、building、normalization 为空、generation=0、queue_scope_id=NULL。检索默认仍不注入索引，维护调度默认关闭；只有显式完整重建和认证后才能使用候选索引。显式 initialize 对正式空结构只验证并设置运行时规范化版本，不重复建表。
+
+若旧53库已有实验索引结构，报 LEXICAL_INDEX_PROTOTYPE_MIGRATION，完整回滚，不静默接管或删除。完整的实验结构采用流程仍未实现。FTS5/trigram 不可用时 SQLite 建表失败，整个升级事务回滚，保留53库；不降级为伪完整索引。旧版本包不能再访问真正的54库，恢复旧程序必须使用升级前备份，不能只改版本号。
+
+新增5项专项涵盖非空升级、精确 L2 revision2/L3 revision1、失败/缺失FTS原子回滚、实验结构拒绝、候选正文一致性，以及 ready 索引随冻结导出/受保护恢复后的覆盖、读取屏障和解冻读取。历史 schema 测试支架先移除54派生结构，再构造对应历史版本，避免把当前结构冒充旧库。
+
+另以实际封存82包在隔离子进程创建 Core53 数据，再由当前代码真实升级：148张非元数据原表逐表行摘要一致，文件 inode 不变，显式认证后准确修订可读；实际82解包模块重新打开54库报 SCHEMA_VERSION，未改变业务数据。证据 artifacts/retrieval-capacity/core54-package82.json，支架 artifacts/plugin-migration/private/validate-core54-package82.py；82包摘要前后保持原值。此前候选报告中的149表包含 platform_meta，本次148表明确排除合法变更的版本元数据，不能直接比较计数。
+
+此阶段未更新封存82包、未部署或启用线上索引、未改 Hermes。跨版本检索性能脚本若基线仍是53，会被54版本保护拒绝，需改用兼容基线或独立等价数据副本，不能降写版本号绕过保护。启动时索引完整性认证、实验结构明确采用、持久启用/节流策略和线上发布验收仍待推进。
+
+本轮全量 Python 回归1796项通过，其中13项为既有可选环境跳过（artifacts/packaging/core54-full-python-tests.txt）；新增迁移专项另跑5项全部通过，无跳过、无 ResourceWarning（core54-migration-tests.txt）。两组测试并非同一发现时刻，不合并宣称全量1801项。

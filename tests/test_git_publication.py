@@ -163,7 +163,7 @@ class PublicationTests(unittest.TestCase):
         without_forgetting_schema(db);db.execute("DELETE FROM platform_meta WHERE key='migration_43_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_42_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_41_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_40_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_39_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_38_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_37_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_36_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_35_digest'");db.execute("UPDATE platform_meta SET value='34' WHERE key='schema_version'");db.commit();db.close()
         upgraded=PlatformStore(legacy)
         try:
-            self.assertEqual(upgraded.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()[0],'53')
+            self.assertEqual(upgraded.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()[0],'54')
             api=GitPublication(upgraded)
             self.assertEqual(api.skills.export(self.owner,self.scope,skill_id='memory.extract',skill_revision=2),self.f.export)
             self.assertIsNotNone(upgraded.db.execute('SELECT 1 FROM git_repository_observations WHERE job_id=?',(self.base_job,)).fetchone())

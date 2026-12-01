@@ -93,7 +93,7 @@ class ExtractionResolutionTests(unittest.TestCase):
         finally:db.close()
         upgraded=PlatformStore(path)
         try:
-            self.assertEqual(upgraded.SCHEMA_VERSION,'53')
+            self.assertEqual(upgraded.SCHEMA_VERSION,'54')
             self.assertEqual(upgraded.db.execute('SELECT count(*) FROM extraction_review_resolutions').fetchone()[0],0)
             self.assertTrue(upgraded.db.execute('SELECT 1 FROM jobs WHERE id=?',(self.job['id'],)).fetchone())
         finally:upgraded.close()

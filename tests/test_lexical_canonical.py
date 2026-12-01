@@ -31,11 +31,11 @@ class CanonicalLexicalIndexTests(unittest.TestCase):
     def candidates(self, query):
         with self.store.transaction(read_only=True):return self.api.candidates(self.scope,query)
 
-    def test_missing_index_falls_back_without_installation_or_writes(self):
+    def test_unready_index_falls_back_without_initialization_or_writes(self):
         self.add('original phrase');before=self.store.db.total_changes
         self.assertIsNone(self.candidates('original'))
         self.assertEqual(self.store.db.total_changes,before)
-        self.assertFalse(self.store.db.execute("SELECT name FROM sqlite_master WHERE name='lexical_index_meta'").fetchone())
+        self.assertEqual(self.store.db.execute('SELECT normalization FROM lexical_index_meta').fetchone()[0],'')
 
     def test_invalid_memory_budget_is_rejected_without_maintenance_writes(self):
         before=self.store.db.total_changes
@@ -45,9 +45,10 @@ class CanonicalLexicalIndexTests(unittest.TestCase):
 
     def test_failed_initialization_leaves_no_partial_derived_schema(self):
         fact,_=self.add('original phrase')
+        before=[tuple(r) for r in self.store.db.execute("SELECT name,sql FROM sqlite_master WHERE name LIKE 'lexical_%' ORDER BY name")]
         with patch('seraph_platform.lexical_canonical.tracking_triggers',side_effect=RuntimeError('synthetic failure')):
             with self.assertRaises(RuntimeError):self.api.initialize()
-        self.assertFalse(self.store.db.execute("SELECT name FROM sqlite_master WHERE name LIKE 'lexical_%'").fetchall())
+        self.assertEqual([tuple(r) for r in self.store.db.execute("SELECT name,sql FROM sqlite_master WHERE name LIKE 'lexical_%' ORDER BY name")],before)
         self.assertEqual(self.store.get_assertion(self.owner,self.scope,fact['assertion_id'])['body']['text'],'original phrase')
 
     def test_persistent_tracking_and_checkpoint_are_visible_to_another_store(self):

@@ -1,5 +1,16 @@
 """Remove newer extension tables when constructing historical synthetic schemas."""
+LEXICAL_TABLES={'lexical_documents','lexical_fts','lexical_fts_data','lexical_fts_idx','lexical_fts_docsize','lexical_fts_config','lexical_index_meta','lexical_canonical_generation'}
+
+def without_lexical_schema(connection):
+    for (name,) in connection.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'lexical_%'").fetchall():
+        connection.execute('DROP TRIGGER "'+name.replace('"','""')+'"')
+    connection.execute('DROP TABLE IF EXISTS lexical_fts')
+    for table in ('lexical_documents','lexical_index_meta','lexical_canonical_generation'):
+        connection.execute('DROP TABLE IF EXISTS '+table)
+    connection.execute("DELETE FROM platform_meta WHERE key='migration_54_digest'")
+
 def without_resident_policy_schema(connection):
+    without_lexical_schema(connection)
     for table in ('resident_policy_heads','resident_policy_revisions'):
         connection.execute('DROP TABLE IF EXISTS '+table)
     connection.execute("DELETE FROM platform_meta WHERE key='migration_53_digest'")

@@ -14,6 +14,10 @@ class LexicalSchemaCandidateTests(unittest.TestCase):
     add=fixtures.CanonicalLexicalIndexTests.add
     def setUp(self):
         fixtures.CanonicalLexicalIndexTests.setUp(self)
+        from test_schema_fixture import without_lexical_schema
+        with self.store.transaction():
+            without_lexical_schema(self.store.db)
+            self.store.db.execute("UPDATE platform_meta SET value='53' WHERE key='schema_version'")
         host=self.store.create_entity(self.owner,self.scope,namespace='synthetic',external_key='host',type_key='host',
             name='previous-host',operation_id='host')['entity_id']
         body={'subject_id':host,'predicate':'online','object_value':{'type':'boolean','value':True}}
