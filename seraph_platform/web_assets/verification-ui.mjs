@@ -1,4 +1,20 @@
 /* Read-only task inspection. No claim, heartbeat, report or assessment commands. */
+export async function renderVerificationSummary({body,call,element:e,button,active}){
+ const box=e('section',undefined,'card'),result=e('div');let serial=0;
+ box.append(e('h3','查实队列概况'),e('p','以下是保存的队列状态，不代表执行器在线。宿主本地待确认报告未被观察；任务完成不等于已采信。'),button('刷新查实队列概况',load),result);body.append(box);
+ const labels={queued:'待领取',running:'租约运行中',retry_wait:'等待重试',succeeded:'任务完成',failed:'失败',cancelled:'已取消',superseded:'输入已失效'};
+ async function load(){if(!active())return;const token=++serial;result.replaceChildren(e('p','正在读取查实队列概况。'));
+  try{const value=await call('verification_summary',{});if(!active()||token!==serial)return;
+   const integer=n=>Number.isSafeInteger(n)&&n>=0;
+   if(!value||value.stored_counts_only!==true||value.current_inputs_checked!==false||value.executor_observed!==false||value.local_delivery_status!=='not_observed'||!Number.isFinite(value.observed_at))throw Error('Invalid summary');
+   for(const stage of ['verify','adjudicate']){const row=value.stages?.[stage];if(!row||!integer(row.total)||!integer(row.due_waiting)||!integer(row.expired_leases)||Object.keys(row.counts??{}).length!==7||Object.keys(labels).some(k=>!integer(row.counts[k]))||Object.values(row.counts).reduce((a,b)=>a+b,0)!==row.total||row.due_waiting>row.counts.queued+row.counts.retry_wait||row.expired_leases>row.counts.running)throw Error('Invalid counts');}
+   result.replaceChildren(e('p','读取时间：'+new Date(value.observed_at*1000).toLocaleString()));
+   for(const [stage,title] of [['verify','Agent 查实'],['adjudicate','特权裁决']]){const row=value.stages[stage],section=e('article');section.append(e('h4',`${title} · 共 ${row.total} 项`));section.append(e('p',Object.entries(labels).map(([state,label])=>`${label}：${row.counts[state]}`).join(' · ')));section.append(e('p',`已到期等待：${row.due_waiting}；仍需核对输入与领取权限。`));if(row.expired_leases)section.append(e('p',`过期租约：${row.expired_leases}；未在本次读取中回收，不能据此判断宿主在线。`));result.append(section);}
+  }catch{if(active()&&token===serial)result.replaceChildren(e('p','查实队列概况读取失败，请重试；不代表没有任务。'));}
+ }
+ await load();
+}
+
 export async function renderVerificationTasks({body,call,element:e,button,active,assertionId,openKnowledge}){
  const states={queued:'待领取',running:'处理中',retry_wait:'等待重试',succeeded:'任务完成',failed:'任务失败',superseded:'输入已失效'};
  const reviewNames={unassessed:'未评估',verified:'已核实',needs_review:'待复核',rejected:'已否决'},outcomes={verified:'报告已核实',rejected:'报告否决',uncertain:'证据不足，尚待查实'},reasons={opposite_polarity_same_structured_claim:'同一主张存在正反说法',different_values_explicit_single_predicate:'单值关系出现不同取值'};

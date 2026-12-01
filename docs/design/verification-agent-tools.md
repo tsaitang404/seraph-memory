@@ -260,3 +260,11 @@ preflight_passed 仅证明检查时的配置与凭据解析条件满足；返回
 observed_at 是数据库读取时刻；due_waiting 只代表 queued/retry_wait 的 run_after 已到，不证明输入仍有效或执行者能领取。expired_leases 只是 running 的 lease_until 已过期，读取不回收、不改状态，更不推断宿主在线。返回 stored_counts_only=true、current_inputs_checked=false、executor_observed=false、local_delivery_status=not_observed，明确 API 不能观察宿主私有交付日志。需要当前有效性时继续使用 verification_context；本地待确认报告继续使用显式宿主 status，不能从 succeeded 数量推断全部报告已确认。接口已供后续设置页/调度状态面板使用，页面尚未接入。
 
 同时修复 verification_list 漏接受 cancelled 筛选的问题，使其与原队列状态一致；不改变取消操作或权限。11 项查实专项及 1 项真实认证环回 HTTP 专项通过，日志 verification-summary-tests.txt、verification-summary-http-tests.txt。覆盖到期数、过期租约保留 running、读取无数据库写入、空/其他 scope、无权限范围隐藏、已取消筛选与统计，以及 HTTP 工具实际调用。已封存 75 不覆盖，未打包、部署或改变 Hermes 访问。
+
+### 设置页查实队列概况
+
+设置页在原“L2 置信度与 Agent 查实”区域接入 verification_summary，分别展示查实与特权裁决的七种存储状态、到期等待及过期租约；不会启动宿主、领取任务或改变策略。说明明确不代表执行器在线，也未观察宿主本地待确认报告。每次刷新先清除旧统计，失败显示读取失败而非零任务；读取结果需满足原合同标记及非负整数计数/总数一致性，不接受把宿主在线声明混入此合同。设置页离开或后发刷新使旧响应失效。
+
+229 项前端测试通过，新增覆盖唯读调用、取消状态、过期租约解释、刷新失败清空、旧失败不覆盖新结果、关闭后的迟到响应和畸形统计拒绝。现有 OAuth 测试的简化节点补齐真实 DOM 已有的 replaceChildren 方法，不修改授权流程或预期。日志 artifacts/packaging/verification-summary-frontend-tests.txt。
+
+实际浏览器通过现有静态资源和虚构只读会话核验设置页展示与刷新；截图 artifacts/packaging/verification-summary-preview.jpg，未保存任何配置。临时环回监听已关闭。本轮未另做移动视口、真实后台调度或真实凭据验收；75 封存包不变，本增量尚未打包、部署。
