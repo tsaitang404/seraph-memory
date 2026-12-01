@@ -82,6 +82,39 @@ class Retrieval:
             WHERE n.scope_id=? AND n.source_id=? AND e.action IN ('historical','retract') LIMIT 1''', (scope_id, source_id)).fetchone()
         return not bool(suppressed)
 
+    def _candidate_evidence(self, sql, params, scope_id):
+        """Lazily prefetch edges for at most 128 candidate revisions per batch.
+
+        No matched row means no edge query. Cache is local to one batch/snapshot;
+        callers without a transaction retain single-row reads.
+        """
+        cursor = self.store.db.execute(sql, params)
+        size = 128 if self.store.db.in_transaction else 1
+        try:
+            while batch := cursor.fetchmany(size):
+                edges = None
+                def sources(key):
+                    nonlocal edges
+                    if edges is None:
+                        edges = {}
+                        values = ','.join('(?,?)' for _ in batch)
+                        arguments = [value for row in batch for value in (row['id'],row['revision'])]
+                        # Keep requested revisions outermost: the scope index
+                        # otherwise invites scanning every edge once per batch.
+                        query = f'''WITH requested(assertion_id,assertion_revision) AS (VALUES {values})
+                            SELECT v.assertion_id,v.assertion_revision,v.source_id,v.source_revision,s.current_revision
+                            FROM requested r CROSS JOIN assertion_evidence v
+                            JOIN sources s ON s.id=v.source_id AND s.scope_id=v.scope_id
+                            WHERE v.assertion_id=r.assertion_id AND v.assertion_revision=r.assertion_revision
+                              AND v.scope_id=?'''
+                        for edge in self.store.db.execute(query, (*arguments,scope_id)):
+                            edges.setdefault((edge['assertion_id'],edge['assertion_revision']),[]).append(edge)
+                    return edges.get(key, ())
+                for row in batch:
+                    yield row, sources
+        finally:
+            cursor.close()
+
     def _eligible(self, session, scope_id, layer, min_confidence, terms=None, *, _promotion_conflicts=False, _subject_id=None, _assertion_id=None):
         self.store._authorize(session,scope_id,'read')
         from .trust import EvidenceTrust
@@ -103,7 +136,7 @@ class Retrieval:
         # Reuse only within this transaction snapshot, never across searches.
         # Bound memory even when every assertion has a distinct source.
         source_checks = {} if self.store.db.in_transaction else None
-        for row in self.store.db.execute(sql, params):
+        for row, sources in self._candidate_evidence(sql, params, scope_id):
             examined+=1
             if _promotion_conflicts and examined>500:fail('PROMOTION_CONFLICT_SCAN_LIMIT','Structural counterpart scan exceeds its budget; do not infer absence')
             # A dispute is unresolved, not proof of falsity. Only the private
@@ -133,9 +166,7 @@ class Retrieval:
             if terms is not None and not all(term in searchable for term in terms):
                 continue
             evidence = []
-            for source in self.store.db.execute('''SELECT v.source_id,v.source_revision,s.current_revision
-                    FROM assertion_evidence v JOIN sources s ON s.id=v.source_id AND s.scope_id=v.scope_id
-                    WHERE v.assertion_id=? AND v.assertion_revision=?''', (row['id'], row['revision'])):
+            for source in sources((row['id'],row['revision'])):
                 key = (source['source_id'], source['source_revision'], source['current_revision'])
                 if source_checks is not None and key in source_checks:
                     eligible = source_checks[key]

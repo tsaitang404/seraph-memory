@@ -153,6 +153,28 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual(results, [results[0]]*10)
         self.assertEqual(results[0]['total'],1)
 
+    def test_evidence_batches_cross_boundary_without_mixing_sources_or_dropping_gates(self):
+        facts = [self.add('memory batch '+str(i)) for i in range(130)]
+        self.store.record_source(self.admin,self.scope,system='test',external_id='130',
+            content='changed last source',expected_revision=1,operation_id='batch-stale')
+        statements=[];self.store.db.set_trace_callback(statements.append)
+        try:
+            first=self.search(limit=100)
+            second=self.search(limit=100,cursor=first['next_cursor'])
+            absent=self.search('not-present-anywhere')
+        finally:self.store.db.set_trace_callback(None)
+        self.assertEqual(first['total'],129)
+        self.assertEqual(absent['total'],0)
+        expected={fact['assertion_id']:source['source_id'] for fact,source in facts[:-1]}
+        items=first['items']+second['items']
+        self.assertEqual({item['assertion_id'] for item in items},set(expected))
+        for item in items:
+            self.assertEqual(item['evidence'],[{'source_id':expected[item['assertion_id']],'source_revision':1}])
+        edge_queries=[sql for sql in statements if 'FROM assertion_evidence v JOIN sources s' in sql or 'CROSS JOIN assertion_evidence v' in sql]
+        self.assertEqual(len(edge_queries),4)  # Two batches per matched query, zero for absent.
+        plan=[row['detail'] for row in self.store.db.execute('EXPLAIN QUERY PLAN '+edge_queries[0])]
+        self.assertTrue(any('assertion_id=? AND assertion_revision=?' in detail for detail in plan),plan)
+
     def test_current_revision_only_and_read_has_no_business_writes(self):
         fact, source = self.add('memory old')
         self.store.revise_assertion(self.admin, self.scope, fact['assertion_id'], body={'text':'memory corrected'}, source_id=source['source_id'], source_revision=1, expected_revision=1, reason='Correction', operation_id='revise')

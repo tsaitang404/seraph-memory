@@ -40,7 +40,7 @@ try:
   counts={'statements':0,'evidence_queries':0}
   def trace(sql):
    counts['statements']+=1
-   if 'FROM assertion_evidence v JOIN sources s' in sql:counts['evidence_queries']+=1
+   if 'FROM assertion_evidence v JOIN sources s' in sql or 'CROSS JOIN assertion_evidence v' in sql:counts['evidence_queries']+=1
   s.db.set_trace_callback(trace)
   try:counted=read()
   finally:s.db.set_trace_callback(None)
