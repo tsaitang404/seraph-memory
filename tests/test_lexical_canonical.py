@@ -97,7 +97,7 @@ class CanonicalLexicalIndexTests(unittest.TestCase):
             self.store.db.execute('INSERT INTO assertion_revisions VALUES (?,?,?,?,?,?,?,?,?)',row)
             self.store.db.execute('UPDATE assertions SET current_revision=2 WHERE id=?',(fact['assertion_id'],))
         self.assertIsNone(self.candidates('replacement'))
-        self.api.rebuild()
+        report=self.api.refresh();self.assertEqual(report['added_assertion_revisions'],1)
         self.assertEqual(self.candidates('original'),{(fact['assertion_id'],1)})
         self.assertEqual(self.candidates('replacement'),{(fact['assertion_id'],2)})
 
@@ -156,3 +156,86 @@ class CanonicalLexicalIndexTests(unittest.TestCase):
         with self.store.transaction():self.store.db.execute('DELETE FROM lexical_documents')
         self.assertFalse(self.api.audit()['coverage_matches'])
         self.api.rebuild();self.assertEqual(self.candidates('original'),{(fact['assertion_id'],1)})
+
+    def test_refresh_indexes_only_new_revisions_and_is_idempotent(self):
+        old,_=self.add('original phrase');self.api.initialize();self.api.rebuild()
+        before=tuple(self.store.db.execute('SELECT * FROM lexical_documents').fetchone())
+        new,_=self.add('newly confirmed phrase')
+        with patch.object(self.api.index,'rebuild',side_effect=AssertionError('must not full rebuild')):
+            with patch.object(self.api.index,'put_assertion',wraps=self.api.index.put_assertion) as put:
+                report=self.api.refresh();self.assertEqual(put.call_count,1)
+        self.assertEqual(report['added_assertion_revisions'],1)
+        self.assertEqual(report['updated_entity_heads'],0)
+        self.assertTrue(report['coverage_matches']);self.assertTrue(report['fts_postings_checked'])
+        self.assertEqual(tuple(self.store.db.execute('SELECT * FROM lexical_documents WHERE object_id=?',(old['assertion_id'],)).fetchone()),before)
+        self.assertEqual(self.candidates('newly'),{(new['assertion_id'],1)})
+        repeated=self.api.refresh()
+        self.assertEqual(repeated['added_assertion_revisions'],0)
+        self.assertEqual(repeated['updated_entity_heads'],0)
+        self.assertEqual(repeated['removed_documents'],0)
+
+    def test_refresh_updates_entity_head_and_preserves_old_assertion_revision(self):
+        host=self.store.create_entity(self.owner,self.scope,namespace='synthetic',external_key='host',
+            type_key='host',name='previous hostname',operation_id='host')['entity_id']
+        fact,_=self.add('host property',subject_id=host,predicate='online',object_value={'type':'boolean','value':True})
+        self.api.initialize();self.api.rebuild()
+        self.store.revise_entity(self.owner,self.scope,host,name='current hostname',description='',expected_revision=1,
+            reason='Synthetic rename',operation_id='rename')
+        report=self.api.refresh()
+        self.assertEqual(report['added_assertion_revisions'],0);self.assertEqual(report['updated_entity_heads'],1)
+        self.assertEqual(self.candidates('current'),{(fact['assertion_id'],1)})
+        self.assertEqual(self.candidates('previous'),set())
+
+    def test_failed_refresh_rolls_back_derived_writes_not_new_canonical_data(self):
+        self.add('original phrase');self.api.initialize();self.api.rebuild()
+        new,_=self.add('newly confirmed phrase')
+        with patch.object(self.api.index,'put_assertion',return_value=None):
+            with self.assertRaises(PlatformError) as caught:self.api.refresh()
+        self.assertEqual(caught.exception.code,'LEXICAL_INDEX_COVERAGE')
+        self.assertEqual(self.store.get_assertion(self.owner,self.scope,new['assertion_id'])['body']['text'],'newly confirmed phrase')
+        self.assertIsNone(self.candidates('newly'))
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM lexical_documents').fetchone()[0],1)
+        self.api.refresh();self.assertEqual(self.candidates('newly'),{(new['assertion_id'],1)})
+
+    def test_refresh_removes_orphan_derived_document_without_deleting_canonical_data(self):
+        fact,_=self.add('original phrase');self.api.initialize();self.api.rebuild()
+        with self.store.transaction():
+            self.api.index.put_assertion(self.scope,'orphan',1,{'text':'orphan phrase'})
+            self.api.index.seal(self.api._generation())
+        report=self.api.refresh();self.assertEqual(report['removed_documents'],1)
+        self.assertEqual(self.candidates('original'),{(fact['assertion_id'],1)})
+        self.assertEqual(self.candidates('orphan'),set())
+
+    def test_refresh_does_not_reindex_documents_after_source_only_change(self):
+        self.add('original phrase');self.api.initialize();self.api.rebuild()
+        self.store.record_source(self.owner,self.scope,system='synthetic',external_id='1',content='new source revision',
+            expected_revision=1,operation_id='source-update')
+        with patch.object(self.api.index,'put_assertion',side_effect=AssertionError('no changed body')):
+            report=self.api.refresh()
+        self.assertEqual(report['added_assertion_revisions'],0)
+        self.assertEqual(Retrieval(self.store).search(self.owner,self.scope,query='original')['total'],0)
+
+    def test_refresh_refuses_old_normalization_until_full_rebuild(self):
+        self.add('original phrase');self.api.initialize();self.api.rebuild()
+        with self.store.transaction():self.store.db.execute("UPDATE lexical_index_meta SET normalization='old-format'")
+        with self.assertRaises(PlatformError) as caught:self.api.refresh()
+        self.assertEqual(caught.exception.code,'LEXICAL_INDEX_FORMAT')
+        self.api.rebuild();self.assertTrue(self.api.audit()['checkpoint_current'])
+
+    def test_posting_check_failure_rolls_back_refresh_with_safe_error(self):
+        import sqlite3
+        self.add('original phrase');self.api.initialize();self.api.rebuild()
+        new,_=self.add('newly confirmed phrase')
+        connection=self.store.db
+        class FailedCheck:
+            def execute(self,sql,*arguments):
+                if "VALUES('integrity-check',1)" in sql:
+                    raise sqlite3.DatabaseError('synthetic private diagnostic')
+                return connection.execute(sql,*arguments)
+        with patch.object(self.api,'db',FailedCheck()):
+            with self.assertRaises(PlatformError) as caught:self.api.refresh()
+        self.assertEqual(caught.exception.code,'LEXICAL_INDEX_INTEGRITY')
+        self.assertNotIn('private diagnostic',str(caught.exception))
+        self.assertIsNone(self.candidates('newly'))
+        self.assertEqual(self.store.get_assertion(self.owner,self.scope,new['assertion_id'])['body']['text'],'newly confirmed phrase')
+        self.api.refresh();self.assertEqual(self.candidates('newly'),{(new['assertion_id'],1)})

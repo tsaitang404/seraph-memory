@@ -94,12 +94,57 @@ class CanonicalLexicalIndex:
                 FROM entities e JOIN entity_revisions r ON r.entity_id=e.id AND r.revision=e.current_revision
                 ORDER BY e.scope_id,e.id'''))
             self.index.rebuild(assertions,entities,watermark=generation)
-            # rank=1 compares FTS postings with the external content table.
+            return self._certify()
+
+    def _certify(self):
+        # rank=1 compares postings with the external content table. This is
+        # explicit maintenance, not a hidden write during a normal query.
+        try:
             self.db.execute("INSERT INTO lexical_fts(lexical_fts,rank) VALUES('integrity-check',1)")
-            report=self.audit()
-            if not report['tracking_intact'] or not report['checkpoint_current'] or not report['coverage_matches']:
-                fail('LEXICAL_INDEX_COVERAGE','Rebuilt index does not cover canonical data.')
-            return {**report,'read_only':False,'fts_postings_checked':True}
+        except sqlite3.DatabaseError:
+            fail('LEXICAL_INDEX_INTEGRITY','Candidate postings failed integrity validation.')
+        report=self.audit()
+        if not report['tracking_intact'] or not report['checkpoint_current'] or not report['coverage_matches']:
+            fail('LEXICAL_INDEX_COVERAGE','Maintained index does not cover canonical data.')
+        return {**report,'read_only':False,'fts_postings_checked':True}
+
+    def refresh(self):
+        """Update missing revisions/current entity heads, then certify everything.
+
+        Pending keys are materialized before writes so scans never mutate their
+        own join inputs. This still scans/audits canonical coverage; it is not
+        an O(changes) queue and is never invoked as a read side effect.
+        """
+        with self.store.transaction():
+            if not self._tracking_intact():
+                fail('LEXICAL_INDEX_TRACKING','Canonical invalidation tracking is incomplete.')
+            generation=self._generation()
+            self.index._dirty()
+            removed=self.db.execute('''DELETE FROM lexical_documents WHERE
+                (kind='assertion' AND NOT EXISTS (SELECT 1 FROM assertion_revisions r
+                    WHERE r.scope_id=lexical_documents.scope_id AND r.assertion_id=lexical_documents.object_id
+                    AND r.revision=lexical_documents.revision))
+                OR (kind='entity' AND NOT EXISTS (SELECT 1 FROM entities e
+                    WHERE e.scope_id=lexical_documents.scope_id AND e.id=lexical_documents.object_id))''').rowcount
+            assertions=self.db.execute('''SELECT r.scope_id,r.assertion_id,r.revision FROM assertion_revisions r
+                WHERE NOT EXISTS (SELECT 1 FROM lexical_documents d WHERE d.scope_id=r.scope_id
+                    AND d.kind='assertion' AND d.object_id=r.assertion_id AND d.revision=r.revision)
+                ORDER BY r.scope_id,r.assertion_id,r.revision''').fetchall()
+            entities=self.db.execute('''SELECT e.scope_id,e.id,e.current_revision FROM entities e
+                WHERE NOT EXISTS (SELECT 1 FROM lexical_documents d WHERE d.scope_id=e.scope_id
+                    AND d.kind='entity' AND d.object_id=e.id AND d.revision=e.current_revision)
+                ORDER BY e.scope_id,e.id''').fetchall()
+            for scope,key,revision in assertions:
+                row=self.db.execute('SELECT body_json FROM assertion_revisions WHERE scope_id=? AND assertion_id=? AND revision=?',
+                                    (scope,key,revision)).fetchone()
+                self.index.put_assertion(scope,key,revision,json.loads(row[0]))
+            for scope,key,revision in entities:
+                row=self.db.execute('SELECT name FROM entity_revisions WHERE scope_id=? AND entity_id=? AND revision=?',
+                                    (scope,key,revision)).fetchone()
+                self.index.put_entity(scope,key,revision,row[0])
+            self.index.seal(generation)
+            return {**self._certify(),'added_assertion_revisions':len(assertions),
+                    'updated_entity_heads':len(entities),'removed_documents':removed}
 
     def subject_candidates(self, scope, subject_id):
         self.index._transaction()
