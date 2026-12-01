@@ -77,3 +77,13 @@ L2 新增“提取保留提案”入口，默认按 needs_review=true/state=succ
 233 项前端测试通过，新增四项覆盖只读筛选、文本提案显示、归档按需精确读取/错配拒绝、刷新失败清空，以及详情竞争与关闭后丢弃；1 项真实 Web 服务静态资源与认证工作台专项通过，新 extraction-ui.mjs 已加入明确静态白名单。日志 extraction-review-frontend-tests.txt、extraction-review-web-tests.txt。
 
 实际浏览器通过虚构只读会话验证 L2 入口、保留提案、时间冲突理由及来源原文；截图 artifacts/packaging/extraction-review-preview.jpg。临时监听已关闭，没有保存配置或修改知识。本轮未另做移动视口验收，75 包不覆盖，源码未打包、部署或访问真实模型，Hermes 访问不变。
+
+## 保留提案处理的只读预览合同
+
+extraction_review_preview 接受已完成原任务的 job_id、确切 ordinal 和拟议 action（dismiss/link_existing）。link_existing 必须提供同空间既有 assertion_id，dismiss 不允许混入目标。预览只读返回原提案、准确来源修订/内容摘要、来源谱系摘要、目标当前 ID/修订/正文、阻碍和 preview_digest；不会改写任务结果、关联证据、关闭审核或创建实体。
+
+link_existing 重新核对归档可读性及谱系失效状态，以原核心断言身份规则比较主体/谓词/目标/极性/条件；未解析实体返回 ENTITY_ID_UNRESOLVED，身份不同返回 ASSERTION_IDENTITY_MISMATCH，kind 或有效时间不一致返回 ASSERTION_CONDITIONS_MISMATCH。不会凭相似文本、用户指定目标或模型结论绕过这些条件。目标修订、原提案、谱系状态和拟议动作进入摘要。摘要只作为后续精确审阅绑定，不是签名、现实身份核实、写入权限或自动采信授权。
+
+当前显式返回 resolution_applied=false、resolution_write_available=false、identity_changes=false、assessment_applied=false、promoted=false。尚未实现正式处理写入器：原 operations 只有操作回执，不能将其或迁移审核表冒充逐条提案的处理账本。后续需要独立的追加式处理记录、权限/版本检查及同事务写入，再接界面；在那之前即使预览无阻碍也不表示处理已完成。
+
+20 项预览/列表/提取测试通过，日志 artifacts/packaging/extraction-review-preview-tests.txt。新增覆盖 dismiss 重读稳定且零数据库变化/原报告不变、未知实体不能关联、目标版本变化改变摘要，以及错误 ordinal/action/目标拒绝。没有模型调用、处理写入、打包或部署；75 封存产物与 Hermes 访问不变。

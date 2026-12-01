@@ -105,6 +105,37 @@ class Extraction:
                 'next_after':rows[limit-1]['id'] if len(rows)>limit else None,'ordering':'id_ascending',
                 'current_inputs_checked':False,'review_resolution_tracked':False}
 
+    def review_preview(self,session,scope_id,*,job_id,ordinal,action,assertion_id=None):
+        """Review an exact saved proposal; never resolve, attach evidence or grant trust."""
+        if type(ordinal) is not int or not 0<=ordinal<100:fail('INPUT_INVALID','Select a preserved proposal ordinal.')
+        if action not in ('dismiss','link_existing'):fail('INPUT_INVALID','Unknown proposal review action.')
+        if (action=='link_existing')!=(assertion_id is not None):fail('INPUT_INVALID','Only link_existing requires an existing assertion.')
+        with self.store.transaction():
+            job=self.get(session,scope_id,job_id)
+            if job['state']!='succeeded':fail('REVIEW_REQUIRED','Only a completed preserved extraction report can be reviewed.')
+            matches=[p for p in (job['result'] or {}).get('review',[]) if p['ordinal']==ordinal]
+            if len(matches)!=1:fail('NOT_FOUND','Preserved proposal is unavailable.')
+            item=matches[0];payload=job['payload'];blockers=[];target=None
+            source=self.store.get_source(session,scope_id,payload['source_id'],payload['source_revision'])
+            lineage=EvidenceTrust(self.store).lineage(scope_id,payload['source_id'],payload['source_revision'])
+            if action=='link_existing':
+                if lineage['invalid_ancestor']:blockers.append('SOURCE_REVIEW_REQUIRED')
+                target=self.store.get_assertion(session,scope_id,assertion_id)
+                try:
+                    body,key=self.store._body(scope_id,item['proposal']['body'])
+                    current,current_key=self.store._body(scope_id,target['body'])
+                    if key!=current_key:blockers.append('ASSERTION_IDENTITY_MISMATCH')
+                    if any(body.get(k)!=current.get(k) for k in ('kind','valid_from','valid_until')):blockers.append('ASSERTION_CONDITIONS_MISMATCH')
+                except PlatformError as error:
+                    if error.code!='NOT_FOUND':raise
+                    blockers.append('ENTITY_ID_UNRESOLVED')
+            snapshot={'schema':'seraph.extraction-review-preview/1','job_id':job['id'],'ordinal':ordinal,'action':action,
+                'proposal':item,'source':{'source_id':payload['source_id'],'source_revision':payload['source_revision'],'content_hash':source['content_hash']},
+                'target':None if target is None else {'assertion_id':target['assertion_id'],'revision':target['revision'],'body':target['body']},
+                'blockers':blockers,'lineage_digest':digest({k:sorted(v) if isinstance(v,set) else v for k,v in lineage.items()})}
+            return {**snapshot,'preview_digest':digest(snapshot),'read_only':True,'resolution_applied':False,
+                'resolution_write_available':False,'identity_changes':False,'assessment_applied':False,'promoted':False}
+
     def _validate(self, output, content, *, segments=None):
         try: data=strict_json(output)
         except (ValueError,UnicodeError): fail('MODEL_SCHEMA_INVALID','Extraction output is not strict JSON.')
