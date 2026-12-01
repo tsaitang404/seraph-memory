@@ -86,7 +86,7 @@ def website(service,accounts,*,origin,port=0,oauth=None,upstream_authorization=N
             try:
                 self.check_host();path=urlsplit(self.path).path
                 assets={'/':'index.html','/login':'index.html','/app.js':'app.js','/style.css':'style.css'}
-                assets.update({ '/'+name:name for name in ('gateway-ui.mjs','git-publications-ui.mjs','plugins-ui.mjs','profiles-ui.mjs','settings-ui.mjs','processing-ui.mjs','knowledge-ui.mjs','graph-view.mjs','graph-scope.mjs','tag-regions.mjs','layout-storage.mjs','oauth-management.mjs','upstream-authorization.mjs')})
+                assets.update({ '/'+name:name for name in ('scope-session.mjs','gateway-ui.mjs','git-publications-ui.mjs','plugins-ui.mjs','profiles-ui.mjs','settings-ui.mjs','processing-ui.mjs','knowledge-ui.mjs','graph-view.mjs','graph-scope.mjs','tag-regions.mjs','layout-storage.mjs','oauth-management.mjs','upstream-authorization.mjs')})
                 if path in assets:
                     asset=assets[path]
                     kind='text/javascript; charset=utf-8' if asset.endswith(('.js','.mjs')) else 'text/css; charset=utf-8' if asset.endswith('.css') else 'text/html; charset=utf-8'
@@ -95,6 +95,15 @@ def website(service,accounts,*,origin,port=0,oauth=None,upstream_authorization=N
                 if path=='/api/upstream-oauth/status':return self.reply(200,{'enabled':False})
                 if path=='/api/oauth/status':return self.reply(200,{'enabled':False})
                 if path=='/api/session':return self.reply(200,{k:identity[k] for k in ('username','scope_ids','expires_at','csrf')})
+                if path=='/api/scopes':
+                    items=[]
+                    for scope in identity['scope_ids']:
+                        try:service.store._authorize(Session(identity['principal_id']),scope,'read')
+                        except PlatformError:continue
+                        row=service.store.db.execute('SELECT id,name FROM scopes WHERE id=?',(scope,)).fetchone()
+                        if row is not None:items.append(dict(row))
+                    items.sort(key=lambda item:(item['name'].casefold(),item['id']))
+                    return self.reply(200,{'username':identity['username'],'items':items})
                 if path=='/api/tools':return self.reply(200,{'tools':service.descriptors()})
                 if path=='/api/overview':
                     scopes=[]

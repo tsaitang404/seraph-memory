@@ -1,0 +1,45 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import vm from 'node:vm';
+import {createScopeSession,savedScope,saveScope} from '../seraph_platform/web_assets/scope-session.mjs';
+class Node {
+ constructor(tag='div',text){this.tagName=tag.toUpperCase();this.textContent=text??'';this.children=[];this.listeners={};this.dataset={};this.classList={toggle(){}};this.value='';}
+ append(...items){for(const item of items){item.parent=this;this.children.push(item);}}
+ replaceChildren(...items){this.children=[];this.append(...items);}
+ remove(){if(this.parent)this.parent.children=this.parent.children.filter(n=>n!==this);}
+ addEventListener(type,fn){this.listeners[type]=fn;}
+ querySelector(selector){return this.children.find(n=>selector==='[data-page="plugins"]'?n.dataset.page==='plugins':selector.includes('data-plugin-page=')?n.dataset.pluginPage===selector.split('"')[1]:false);}
+ insertBefore(item,other){item.parent=this;this.children.splice(this.children.indexOf(other),0,item);}
+}
+const walk=n=>[n,...n.children.flatMap(walk)];
+const flush=()=>new Promise(setImmediate);
+async function until(predicate){for(let i=0;i<30&&!predicate();i++)await flush();assert.ok(predicate(),'application did not reach the expected state');}
+function harness({saved=null,empty=false,deferA=false,blockedStorage=false,reverseList=false}={}){
+ const elements=new Map(),get=selector=>{if(!elements.has(selector))elements.set(selector,new Node());return elements.get(selector);};
+ const nav=get('nav');for(const page of ['overview','profiles','caches','memories','graph','skills','documents','plugins']){const n=new Node('button');n.dataset.page=page;nav.append(n);}
+ const storage=new Map(saved?[['seraph.selected-scope/fixture',saved]]:[]),bindings=[],sent=[];let resolveA;
+ const window={addEventListener(){}};Object.defineProperty(window,'sessionStorage',{get(){if(blockedStorage)throw Error('blocked');return {getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)};}});
+ function factory(type){return deps=>{bindings.push({type,deps});return {clear(){},deactivate(){},async renderCaches(){const value=await deps.call('memory_cache_list');for(const row of value.items)deps.view.append(new Node('p',row.name));},async render(){},async renderSkills(){}};};}
+ const globals={document:{querySelector:get,querySelectorAll:selector=>selector==='[data-page]'?walk(nav).filter(n=>n.dataset.page):walk(nav).filter(n=>n.dataset.pluginPage),createElement:(tag)=>new Node(tag)},window,location:{hash:'#caches'},crypto:{randomUUID:()=> 'fixture-operation'},createScopeSession,savedScope,saveScope,
+  fetch:async(path,options={})=>{const body=options.body?JSON.parse(options.body):undefined;sent.push({path,body});let value;
+   if(path==='/api/session')value={username:'fixture',scope_ids:['a','b'],csrf:'synthetic-csrf'};
+   else if(path==='/api/scopes')value={username:'fixture',items:empty?[]:(reverseList?[{id:'b',name:'空间 B'},{id:'a',name:'空间 A'}]:[{id:'a',name:'空间 A'},{id:'b',name:'空间 B'}])};
+   else if(path==='/api/call'){
+    if(body.name==='memory_cache_list'&&body.arguments.scope_id==='a'&&deferA)value=await new Promise(resolve=>resolveA=resolve);
+    else value={result:body.name==='plugin_list'?{items:body.arguments.scope_id==='a'?[{manifest:{contributions:['settings.gateway']}}]:[]}:{items:[{name:'cache:'+body.arguments.scope_id}]}};
+   }else if(path==='/auth/logout')value={ok:true};else throw Error('Unexpected request '+path);
+   return {ok:!value?.__status,status:value?.__status??200,json:async()=>structuredClone(value?.__status?value.body:value)};
+  }};
+ for(const [name,type] of Object.entries({createKnowledgeUI:'knowledge',createProcessingUI:'processing',createSettingsUI:'settings',createProfilesUI:'profiles',createPluginsUI:'plugins',createGatewayUI:'gateway',createGitPublicationsUI:'git'}))globals[name]=factory(type);
+ const source=readFileSync(new URL('../seraph_platform/web_assets/app.js',import.meta.url),'utf8').replace(/^import .*;\n/gm,'');vm.runInNewContext(source,globals,{filename:'app.js'});
+ return {get,nav,sent,storage,bindings,resolveA:value=>resolveA(value),hasDeferred:()=>!!resolveA,current:type=>bindings.filter(v=>v.type===type).at(-1)?.deps,async select(id){const select=get('#scope-selector');select.value=id;select.listeners.change({currentTarget:select});await flush();}};
+}
+test('actual app wiring replaces scoped controllers, old buttons and plugin navigation',async()=>{const h=harness();await until(()=>h.get('#scope-selector').value==='a'&&h.current('processing')&&h.nav.children.some(n=>n.dataset.pluginPage));const old=h.current('processing');const oldButton=old.button('stale action',()=>old.call('plugin_configure',{}));await h.select('b');await until(()=>h.get('#view').children.some(n=>n.textContent==='cache:b'));const count=h.sent.length;await oldButton.listeners.click();await assert.rejects(old.call('plugin_configure',{}));await assert.rejects(old.request('/api/upstream-oauth/begin',{}));assert.equal(h.sent.length,count);assert.equal(h.nav.children.some(n=>n.dataset.pluginPage),false);assert.equal(h.storage.get('seraph.selected-scope/fixture'),'b');assert.equal(h.sent.filter(v=>v.body?.name==='memory_cache_list').at(-1).body.arguments.scope_id,'b');});
+test('late first-space render cannot redraw or log out the selected second space',async()=>{const h=harness({deferA:true});await until(h.hasDeferred);await h.select('b');await until(()=>h.get('#view').children.some(n=>n.textContent==='cache:b'));h.resolveA({result:{items:[{name:'old-a-should-not-return'}]}});await flush();assert.equal(h.get('#scope-selector').value,'b');assert.equal(h.get('#app').hidden,false);assert.equal(h.get('#message').textContent,'');assert.equal(h.get('#view').children.some(n=>n.textContent==='old-a-should-not-return'),false);});
+test('refresh preference selects a permitted space and blocked storage falls back safely',async()=>{const saved=harness({saved:'b'});await until(()=>saved.get('#view').children.some(n=>n.textContent==='cache:b'));assert.equal(saved.sent.some(v=>v.body?.arguments?.scope_id==='a'),false);const blocked=harness({blockedStorage:true});await until(()=>blocked.get('#view').children.some(n=>n.textContent==='cache:a'));assert.equal(blocked.get('#app').hidden,false);});
+test('no readable spaces displays an empty state without making scoped calls',async()=>{const h=harness({empty:true});await until(()=>h.get('#message').textContent.includes('没有可访问'));assert.equal(h.get('#scope-selector').disabled,true);assert.equal(h.sent.some(v=>v.path==='/api/call'),false);});
+
+test('late unauthorized reply from a discarded space cannot log out the current space',async()=>{const h=harness({deferA:true});await until(h.hasDeferred);await h.select('b');await until(()=>h.get('#view').children.some(n=>n.textContent==='cache:b'));h.resolveA({__status:401,body:{error:'LOGIN_REQUIRED'}});await flush();assert.equal(h.get('#app').hidden,false);assert.equal(h.get('#login').hidden,true);assert.equal(h.get('#scope-selector').value,'b');assert.equal(h.get('#view').children.some(n=>n.textContent==='cache:b'),true);});
+
+test('new display sorting preserves the previous account default when no preference exists',async()=>{const h=harness({reverseList:true});await until(()=>h.get('#view').children.some(n=>n.textContent==='cache:a'));assert.equal(h.get('#scope-selector').value,'a');assert.equal(h.get('#scope-selector').children[0].value,'b');});

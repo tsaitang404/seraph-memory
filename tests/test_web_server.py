@@ -43,7 +43,7 @@ class WebsiteTests(unittest.TestCase):
     def test_anonymous_assets_do_not_include_knowledge(self):
         status,body,headers=self.request('/');self.assertEqual(status,200);self.assertIn(b'login-form',body)
         self.assertEqual(headers['Cache-Control'],'no-store');self.assertIn("frame-ancestors 'none'",headers['Content-Security-Policy'])
-        for path in ('/api/session','/api/tools','/api/overview','/api/entities?scope='+self.scope):self.assertEqual(self.request(path)[0],401)
+        for path in ('/api/session','/api/scopes','/api/tools','/api/overview','/api/entities?scope='+self.scope):self.assertEqual(self.request(path)[0],401)
     def test_l1_processing_assets_and_authenticated_full_workbench(self):
         for path in ('/plugins-ui.mjs','/profiles-ui.mjs','/settings-ui.mjs','/processing-ui.mjs','/app.js'):
             status,body,_=self.request(path);self.assertEqual(status,200);self.assertNotIn(b'fictional-cache-content',body)
@@ -61,6 +61,44 @@ class WebsiteTests(unittest.TestCase):
         self.assertEqual(self.request('/api/entities?scope='+self.other,token=token)[0],401)
         self.assertEqual(self.request('/auth/logout',{},token=token,csrf=csrf)[0],200)
         self.assertEqual(self.request('/api/session',token=token)[0],401)
+    def test_scope_names_respect_account_ceiling_and_never_create_scopes(self):
+        token,_=self.login();before=self.store.db.execute('SELECT count(*) FROM scopes').fetchone()[0]
+        status,body,_=self.request('/api/scopes?scope='+self.other,token=token)
+        self.assertEqual(status,200);self.assertEqual(json.loads(body),{'username':'admin','items':[{'id':self.scope,'name':'Allowed'}]})
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM scopes').fetchone()[0],before)
+        self.assertEqual(self.request('/scope-session.mjs')[0],200)
+    def test_scope_listing_checks_live_core_grants_and_remains_available_when_frozen(self):
+        from seraph_platform.maintenance import ScopeMaintenance
+        principal=self.store.provision_principal(self.owner,'Scoped reader')
+        self.store.set_grants(self.owner,principal,self.scope,['read'])
+        self.accounts.create('reader','fictional-reader-password',principal_id=principal,scope_ids=[self.scope,self.other])
+        cookie=self.accounts.login('reader','fictional-reader-password')
+        ScopeMaintenance(self.store).configure(self.owner,self.scope,frozen=True,expected_revision=0,reason='Read-only scope fixture',operation_id='freeze-list')
+        status,body,_=self.request('/api/scopes',token=cookie);self.assertEqual(status,200)
+        self.assertEqual(json.loads(body)['items'],[{'id':self.scope,'name':'Allowed'}])
+        self.store.set_grants(self.owner,principal,self.scope,[])
+        self.assertEqual(json.loads(self.request('/api/scopes',token=cookie)[1])['items'],[])
+    def test_two_authorized_spaces_keep_l1_reads_and_edits_separate(self):
+        from seraph_platform.cache import MemoryCache
+        caches=MemoryCache(self.store)
+        a=caches.create(self.owner,self.scope,name='fixture-a.md',content='Space A only',auto_compress=False,operation_id='scope-a-cache')
+        b=caches.create(self.owner,self.other,name='fixture-b.md',content='Space B only',auto_compress=False,operation_id='scope-b-cache')
+        self.accounts.create('wide','fictional-wide-password',principal_id=self.owner.principal_id,scope_ids=[self.scope,self.other])
+        token=self.accounts.login('wide','fictional-wide-password');csrf=self.accounts.session(token)['csrf']
+        listed=json.loads(self.request('/api/scopes',token=token)[1])['items'];self.assertEqual({v['id'] for v in listed},{self.scope,self.other})
+        for scope,cache,expected in ((self.scope,a,'Space A only'),(self.other,b,'Space B only')):
+            payload={'name':'cache_workbench_get','arguments':{'scope_id':scope,'cache_id':cache['cache_id']}}
+            status,body,_=self.request('/api/call',payload,token=token,csrf=csrf);self.assertEqual(status,200)
+            self.assertEqual(json.loads(body)['result']['cache']['content'],expected)
+        payload={'name':'cache_workbench_get','arguments':{'scope_id':self.other,'cache_id':a['cache_id']}}
+        self.assertNotEqual(self.request('/api/call',payload,token=token,csrf=csrf)[0],200)
+        head=caches.get(self.owner,self.other,b['cache_id'])
+        values={'scope_id':self.other,'cache_id':b['cache_id'],'content':'Only B changed','expected_revision':head['revision'],'reason':'Scoped HTTP fixture','operation_id':'scope-b-edit',**{key:head[key] for key in ('capacity_chars','auto_compress','compress_at','compression_mode')}}
+        status,_,_=self.request('/api/call',{'name':'cache_workbench_edit','arguments':values},token=token,csrf=csrf)
+        self.assertEqual(status,200)
+        self.assertEqual(caches.get(self.owner,self.other,b['cache_id'])['content'],'Only B changed')
+        self.assertEqual(caches.get(self.owner,self.scope,a['cache_id'])['content'],'Space A only')
+        self.assertEqual(caches.get(self.owner,self.scope,a['cache_id'])['revision'],1)
     def test_csrf_origin_host_and_injected_identity(self):
         token,csrf=self.login()
         self.assertEqual(self.request('/auth/logout',{},token=token)[0],403)

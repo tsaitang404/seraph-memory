@@ -14,3 +14,5 @@ fieldset{border:1px solid #e3e8eb;border-radius:8px;margin:20px 0;padding:18px}l
 fieldset{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}fieldset label{margin:5px 0}@media(max-width:800px){fieldset{grid-template-columns:1fr}}
 
 .oauth-page{padding:32px 20px}.oauth-page main{margin:0 auto;max-width:680px}.oauth-page #callback{overflow-wrap:anywhere}.oauth-page fieldset label{display:flex;align-items:center;gap:8px}.oauth-page input[type=checkbox]{display:inline;width:auto;margin:0}.oauth-page button{margin:12px 8px 0 0}.oauth-page #allow{background:var(--green);color:white}
+
+.scope-picker{display:flex;align-items:center;gap:12px;margin:0;color:#74818d;min-width:0}.scope-picker select{font:inherit;color:#23313c;border:1px solid #dce3e7;background:white;border-radius:7px;padding:7px 10px;max-width:320px;min-width:140px}header{align-items:center}.scope-picker select:disabled{color:#74818d}@media(max-width:700px){header{height:auto;min-height:72px;gap:12px;flex-wrap:wrap}.scope-picker select{max-width:230px}}
