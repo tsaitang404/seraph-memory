@@ -13,12 +13,14 @@ class ExtractionResolutionRestoreTests(unittest.TestCase):
     def setUp(self):
         self.h=fixtures.ExtractionResolutionTests();self.h.setUp();self.addCleanup(self.h.doCleanups)
         self.f=self.h.f
-    def roundtrip(self,plan):
+    def roundtrip(self,plan,after_decision=None):
         f=self.f;receipt=self.h.resolve(plan);key=self.h.job['id']
+        if after_decision is not None:after_decision()
         original=f.extraction.get(f.admin,f.scope,key)
         decisions=f.extraction.review_resolutions(f.admin,f.scope,job_id=key)
         pending=f.extraction.list(f.admin,f.scope,pending_review=True)
         source_rows=[tuple(r) for r in f.store.db.execute('SELECT * FROM assertion_evidence ORDER BY assertion_id,assertion_revision,source_id,source_revision')]
+        event_rows=[tuple(r) for r in f.store.db.execute('SELECT * FROM extraction_review_events ORDER BY job_id,ordinal,revision')]
         scopes=[r[0] for r in f.store.db.execute('SELECT id FROM scopes ORDER BY id')]
         expected={};catalogs=[]
         for scope in scopes:
@@ -41,6 +43,7 @@ class ExtractionResolutionRestoreTests(unittest.TestCase):
             self.assertEqual(api.review_resolutions(f.admin,f.scope,job_id=key),decisions)
             self.assertEqual(api.list(f.admin,f.scope,pending_review=True),pending)
             self.assertEqual([tuple(r) for r in restored.db.execute('SELECT * FROM assertion_evidence ORDER BY assertion_id,assertion_revision,source_id,source_revision')],source_rows)
+            self.assertEqual([tuple(r) for r in restored.db.execute('SELECT * FROM extraction_review_events ORDER BY job_id,ordinal,revision')],event_rows)
             replay=api.review_resolve(f.admin,f.scope,job_id=key,ordinal=0,action=plan['action'],assertion_id=None if plan['target'] is None else plan['target']['assertion_id'],preview_digest=plan['preview_digest'],reason='Explicit synthetic decision',operation_id='resolve')
             self.assertEqual(replay,receipt)
             self.assertEqual(restored.db.execute('SELECT count(*) FROM extraction_review_resolutions').fetchone()[0],1)
@@ -51,6 +54,12 @@ class ExtractionResolutionRestoreTests(unittest.TestCase):
         self.assertEqual(file_sha(bundle/DB),fingerprint)
     def test_dismissed_proposal_does_not_reappear_after_protected_restore(self):
         self.roundtrip(self.h.plan(action='dismiss'))
+    def test_reopened_history_and_pending_status_survive_protected_restore(self):
+        f=self.f
+        def reopen():
+            plan=f.extraction.review_reopen_preview(f.admin,f.scope,job_id=self.h.job['id'],ordinal=0)
+            f.extraction.review_reopen(f.admin,f.scope,job_id=self.h.job['id'],ordinal=0,preview_digest=plan['preview_digest'],reason='Synthetic restoration audit',operation_id='reopen-before-export',confirm_reopen=True)
+        self.roundtrip(self.h.plan(action='dismiss'),reopen)
     def test_linked_evidence_and_original_receipt_survive_protected_restore(self):
         f=self.f;old='Fictional service uses storage on the primary host.';quote='Fictional service uses storage on the primary hosts.'
         f.store.create_assertion(f.admin,f.scope,body={'text':old},source_id=f.source['source_id'],source_revision=1,operation_id='near-old')

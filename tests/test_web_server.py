@@ -14,6 +14,31 @@ from seraph_platform.web_server import website,COOKIE
 
 
 class WebsiteTests(unittest.TestCase):
+    def test_authenticated_reopen_restores_pending_without_removing_original_decision(self):
+        from seraph_platform.extraction import Extraction
+        from seraph_platform.models import ModelConfiguration
+        from test_model_transport import configuration
+        from test_extraction import FixtureLanguage
+        source=self.store.record_source(self.owner,self.scope,system='fixture',external_id='reopen-web',content='Fictional preserved evidence.',operation_id='reopen-web-source')
+        ModelConfiguration(self.store).configure(self.owner,self.scope,values=configuration(),expected_revision=0,reason='Synthetic metadata',operation_id='reopen-model')
+        transport=FixtureLanguage();transport.mode='unknown-entity';api=Extraction(self.store,transport=transport)
+        job=api.enqueue(self.owner,self.scope,source_id=source['source_id'],source_revision=1,model_revision=1);api.run_one(self.owner,self.scope)
+        plan=api.review_preview(self.owner,self.scope,job_id=job['id'],ordinal=0,action='dismiss')
+        api.review_resolve(self.owner,self.scope,job_id=job['id'],ordinal=0,action='dismiss',preview_digest=plan['preview_digest'],reason='Initial synthetic decision',operation_id='initial-decision')
+        token,csrf=self.login()
+        def call(name,args):return self.request('/api/call',{'name':name,'arguments':{'scope_id':self.scope,**args}},token=token,csrf=csrf)
+        status,body,_=call('extraction_review_reopen_preview',{'job_id':job['id'],'ordinal':0})
+        self.assertEqual(status,200);plan=json.loads(body)['result']
+        args={'job_id':job['id'],'ordinal':0,'preview_digest':plan['preview_digest'],'reason':'Correct mistaken dismissal','operation_id':'web-reopen'}
+        self.assertEqual(call('extraction_review_reopen',args)[0],400)
+        args['confirm_reopen']=True;status,body,_=call('extraction_review_reopen',args)
+        self.assertEqual(status,200);self.assertTrue(json.loads(body)['result']['resolution_reopened'])
+        self.assertEqual(json.loads(call('extraction_review_reopen',args)[1]),json.loads(body))
+        state=api.review_resolutions(self.owner,self.scope,job_id=job['id'])
+        self.assertEqual([r['action'] for r in state['history']],['dismiss','reopen']);self.assertEqual(state['items'],[])
+        self.assertEqual(api.list(self.owner,self.scope,pending_review=True)['items'][0]['pending_review_count'],1)
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM acceptances').fetchone()[0],0)
+
     def test_authenticated_extraction_link_reuses_existing_target_without_acceptance(self):
         from seraph_platform.extraction import Extraction
         from seraph_platform.models import ModelConfiguration

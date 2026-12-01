@@ -73,6 +73,8 @@ class ExtractionResolutionTests(unittest.TestCase):
         from seraph_platform import PlatformStore
         f=self.f;path=f.store.path.parent/'schema48-review.db'
         db=sqlite3.connect(path);f.store.db.backup(db)
+        db.execute('DROP TABLE extraction_review_events')
+        db.execute("DELETE FROM platform_meta WHERE key='migration_50_digest'")
         db.execute('DROP TABLE extraction_review_resolutions')
         db.execute("DELETE FROM platform_meta WHERE key='migration_49_digest'")
         db.execute("UPDATE platform_meta SET value='48' WHERE key='schema_version'");db.commit();db.close()
@@ -89,7 +91,7 @@ class ExtractionResolutionTests(unittest.TestCase):
         finally:db.close()
         upgraded=PlatformStore(path)
         try:
-            self.assertEqual(upgraded.SCHEMA_VERSION,'49')
+            self.assertEqual(upgraded.SCHEMA_VERSION,'50')
             self.assertEqual(upgraded.db.execute('SELECT count(*) FROM extraction_review_resolutions').fetchone()[0],0)
             self.assertTrue(upgraded.db.execute('SELECT 1 FROM jobs WHERE id=?',(self.job['id'],)).fetchone())
         finally:upgraded.close()

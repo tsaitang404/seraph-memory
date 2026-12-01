@@ -82,6 +82,22 @@ class Extraction:
             if job['kind']!='knowledge.extract': fail('NOT_FOUND','Extraction task is unavailable.')
             return job
 
+    def _decision(self,scope,job,ordinal):
+        row=self.store.db.execute('SELECT * FROM extraction_review_events WHERE scope_id=? AND job_id=? AND ordinal=? ORDER BY revision DESC LIMIT 1',(scope,job,ordinal)).fetchone()
+        if row is not None:return dict(row)
+        row=self.store.db.execute('SELECT * FROM extraction_review_resolutions WHERE scope_id=? AND job_id=? AND ordinal=?',(scope,job,ordinal)).fetchone()
+        return None if row is None else {**dict(row),'revision':1}
+
+    def _append_review(self,session,scope,plan,action,result,reason,operation):
+        source=plan['source'];target=plan.get('target');version=plan['decision_revision']+1
+        values=(scope,plan['job_id'],plan['ordinal'],action,plan['preview_digest'],session.principal_id,reason,
+            source['source_id'],source['source_revision'],None if target is None else target['assertion_id'],
+            None if target is None else target['revision'],encode(result),operation,self.store.clock())
+        table='extraction_review_resolutions'
+        if version>1:table='extraction_review_events';values=values[:3]+(version,)+values[3:]
+        self.store.db.execute('INSERT INTO '+table+' VALUES ('+','.join('?' for _ in values)+')',values)
+        self.store._event(scope,'extraction_review',f"{plan['job_id']}:{plan['ordinal']}",version,'extraction.review_'+('reopened' if action=='reopen' else 'resolved'),operation)
+
     def list(self,session,scope_id,*,needs_review=None,pending_review=None,state=None,after=None,limit=25):
         """Stored extraction outcomes, including successful tasks with held proposals."""
         from .core import text
@@ -97,7 +113,7 @@ class Extraction:
             if needs_review is not None:
                 clauses.append("coalesce(json_array_length(result_json,'$.review'),0)"+('>0' if needs_review else '=0'))
             review_count="coalesce(json_array_length(result_json,'$.review'),0)"
-            resolved_count='(SELECT count(*) FROM extraction_review_resolutions d WHERE d.scope_id=jobs.scope_id AND d.job_id=jobs.id)'
+            resolved_count="(SELECT count(*) FROM extraction_review_resolutions d WHERE d.scope_id=jobs.scope_id AND d.job_id=jobs.id AND coalesce((SELECT e.action FROM extraction_review_events e WHERE e.scope_id=d.scope_id AND e.job_id=d.job_id AND e.ordinal=d.ordinal ORDER BY e.revision DESC LIMIT 1),d.action)!='reopen')"
             if pending_review is not None:clauses.append(review_count+('>' if pending_review else '=')+resolved_count)
             rows=self.store.db.execute('''SELECT id,state,attempts,created_at,updated_at,
                 json_extract(payload_json,'$.source_id') AS source_id,
@@ -120,7 +136,8 @@ class Extraction:
             matches=[p for p in (job['result'] or {}).get('review',[]) if p['ordinal']==ordinal]
             if len(matches)!=1:fail('NOT_FOUND','Preserved proposal is unavailable.')
             item=matches[0];payload=job['payload'];blockers=[];target=None
-            if self.store.db.execute('SELECT 1 FROM extraction_review_resolutions WHERE scope_id=? AND job_id=? AND ordinal=?',(scope_id,job_id,ordinal)).fetchone():blockers.append('PROPOSAL_ALREADY_RESOLVED')
+            decision=self._decision(scope_id,job_id,ordinal)
+            if decision is not None and decision['action']!='reopen':blockers.append('PROPOSAL_ALREADY_RESOLVED')
             source=self.store.get_source(session,scope_id,payload['source_id'],payload['source_revision'])
             lineage=EvidenceTrust(self.store).lineage(scope_id,payload['source_id'],payload['source_revision'])
             if action=='link_existing':
@@ -138,18 +155,35 @@ class Extraction:
                 except PlatformError as error:
                     if error.code!='NOT_FOUND':raise
                     blockers.append('ENTITY_ID_UNRESOLVED')
-            snapshot={'schema':'seraph.extraction-review-preview/1','job_id':job['id'],'ordinal':ordinal,'action':action,
+            snapshot={'schema':'seraph.extraction-review-preview/2','decision_revision':0 if decision is None else decision['revision'],'job_id':job['id'],'ordinal':ordinal,'action':action,
                 'proposal':item,'source':{'source_id':payload['source_id'],'source_revision':payload['source_revision'],'content_hash':source['content_hash']},
                 'target':None if target is None else {'assertion_id':target['assertion_id'],'revision':target['revision'],'body':target['body']},
                 'blockers':blockers,'lineage_digest':digest({k:sorted(v) if isinstance(v,set) else v for k,v in lineage.items()})}
             return {**snapshot,'preview_digest':digest(snapshot),'read_only':True,'resolution_applied':False,
                 'resolution_write_available':True,'identity_changes':False,'assessment_applied':False,'promoted':False}
 
-    def review_resolutions(self,session,scope_id,*,job_id):
+    def review_resolutions(self,session,scope_id,*,job_id,history_after=None,history_limit=100):
+        import re
+        if type(history_limit) is not int or not 1<=history_limit<=100:fail('INPUT_INVALID','Read at most 100 history entries.')
+        cursor=(-1,0)
+        if history_after is not None:
+            if not isinstance(history_after,str) or not re.fullmatch(r'[0-9]{1,2}:[0-9]{1,19}',history_after):fail('INPUT_INVALID','Use the supplied history cursor.')
+            cursor=tuple(map(int,history_after.split(':')))
+            if not 0<=cursor[0]<100 or not 1<=cursor[1]<2**63:fail('INPUT_INVALID','Invalid history cursor.')
         with self.store.transaction():
             self.get(session,scope_id,job_id)
-            rows=self.store.db.execute('SELECT * FROM extraction_review_resolutions WHERE scope_id=? AND job_id=? ORDER BY ordinal',(scope_id,job_id)).fetchall()
-            return {'items':[{**{k:r[k] for k in r.keys() if k!='result_json'},'result':json.loads(r['result_json'])} for r in rows]}
+            base=self.store.db.execute('SELECT ordinal FROM extraction_review_resolutions WHERE scope_id=? AND job_id=? ORDER BY ordinal',(scope_id,job_id)).fetchall()
+            current=[self._decision(scope_id,job_id,r['ordinal']) for r in base]
+            fields='scope_id,job_id,ordinal,action,preview_digest,principal_id,reason,source_id,source_revision,target_assertion_id,target_revision,result_json,operation_id,created_at'
+            union='SELECT '+fields+',1 AS revision FROM extraction_review_resolutions WHERE scope_id=? AND job_id=? UNION ALL SELECT '+fields+',revision FROM extraction_review_events WHERE scope_id=? AND job_id=?'
+            history=self.store.db.execute('SELECT * FROM ('+union+') WHERE ordinal>? OR (ordinal=? AND revision>?) ORDER BY ordinal,revision LIMIT ?',
+                (scope_id,job_id,scope_id,job_id,cursor[0],cursor[0],cursor[1],history_limit+1)).fetchall()
+            def public(r):return {**{k:r[k] for k in r.keys() if k!='result_json'},'result':json.loads(r['result_json'])}
+            more=len(history)>history_limit;page=history[:history_limit]
+            return {'items':[public(r) for r in current if r['action']!='reopen'],
+                'history':[public(r) for r in page],'reopened_ordinals':[r['ordinal'] for r in current if r['action']=='reopen'],
+                'history_has_more':more,'history_next_after':f"{page[-1]['ordinal']}:{page[-1]['revision']}" if more else None,
+                'history_ordering':'ordinal_revision_ascending'}
 
     def review_resolve(self,session,scope_id,*,job_id,ordinal,action,preview_digest,reason,operation_id,assertion_id=None):
         """Privileged final review, separate from original task and confidence."""
@@ -167,16 +201,45 @@ class Extraction:
                 if plan['blockers']:fail('REVIEW_REQUIRED','Resolve the explicit preview blockers first.')
                 source=plan['source'];target=plan['target'];linked=None
                 if action=='link_existing':
-                    linked=self.store.create_assertion(session,scope_id,body=target['body'],source_id=source['source_id'],source_revision=source['source_revision'],operation_id=f'extraction-review:{job_id}:{ordinal}')
+                    linked=self.store.create_assertion(session,scope_id,body=target['body'],source_id=source['source_id'],source_revision=source['source_revision'],operation_id=f"extraction-review:{job_id}:{ordinal}:{plan['decision_revision']+1}")
                     if linked!={'assertion_id':target['assertion_id'],'revision':target['revision']}:fail('REVISION_CONFLICT','Existing target identity changed.')
                 result={'job_id':job_id,'ordinal':ordinal,'action':action,'resolution_applied':True,'linked_assertion':linked,
                     'created_entities':0,'created_assertions':0,'assessment_applied':False,'promoted':False}
-                self.store.db.execute('INSERT INTO extraction_review_resolutions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                    (scope_id,job_id,ordinal,action,preview_digest,session.principal_id,reason,source['source_id'],source['source_revision'],
-                     None if target is None else target['assertion_id'],None if target is None else target['revision'],encode(result),operation_id,self.store.clock()))
-                self.store._event(scope_id,'extraction_review',f'{job_id}:{ordinal}',1,'extraction.review_resolved',operation_id)
+                self._append_review(session,scope_id,plan,action,result,reason,operation_id)
                 return result
             return self.store._command(session,scope_id,'accept',operation_id,'extraction.review_resolve',payload,effect)
+
+    def review_reopen_preview(self,session,scope_id,*,job_id,ordinal):
+        with self.store.transaction():
+            original=self.review_preview(session,scope_id,job_id=job_id,ordinal=ordinal,action='dismiss')
+            current=self._decision(scope_id,job_id,ordinal);blockers=[]
+            if current is None or current['action']=='reopen':blockers.append('PROPOSAL_NOT_RESOLVED')
+            elif current['action']!='dismiss':blockers.append('LINKED_EVIDENCE_REQUIRES_SEPARATE_REVIEW')
+            snapshot={'schema':'seraph.extraction-review-reopen/1','job_id':job_id,'ordinal':ordinal,
+                'decision_revision':original['decision_revision'],'decision':None if current is None else {**{k:v for k,v in current.items() if k!='result_json'},'result':json.loads(current['result_json'])},'source':original['source'],
+                'source_lineage_digest':original['lineage_digest'],'blockers':blockers}
+            return {**snapshot,'preview_digest':digest(snapshot),'read_only':True,'resolution_reopened':False,
+                'linked_evidence_removed':False,'assessment_applied':False,'promoted':False}
+
+    def review_reopen(self,session,scope_id,*,job_id,ordinal,preview_digest,reason,operation_id,confirm_reopen=False):
+        from .privacy import credential_like
+        import re
+        if confirm_reopen is not True:fail('REVIEW_CONFIRMATION_REQUIRED','Explicitly confirm reopening the dismissed proposal.')
+        reason=text(reason,'reason',2000)
+        if credential_like(reason):fail('CREDENTIAL_CONTENT','Do not store credentials in review reasons.')
+        if not isinstance(preview_digest,str) or not re.fullmatch('[0-9a-f]{64}',preview_digest):fail('INPUT_INVALID','Use the exact reopen preview digest.')
+        payload=dict(job_id=job_id,ordinal=ordinal,preview_digest=preview_digest,reason=reason,confirm_reopen=True)
+        with self.store.transaction():
+            for permission in ('read','write','accept'):self.store._authorize(session,scope_id,permission)
+            def effect():
+                plan=self.review_reopen_preview(session,scope_id,job_id=job_id,ordinal=ordinal)
+                if plan['preview_digest']!=preview_digest:fail('REVISION_CONFLICT','The saved decision changed; inspect a fresh preview.')
+                if plan['blockers']:fail('REVIEW_REQUIRED','Only a currently dismissed proposal can be reopened here.')
+                result={'job_id':job_id,'ordinal':ordinal,'decision_revision':plan['decision_revision']+1,
+                    'resolution_reopened':True,'linked_evidence_removed':False,'assessment_applied':False,'promoted':False}
+                self._append_review(session,scope_id,plan,'reopen',result,reason,operation_id)
+                return result
+            return self.store._command(session,scope_id,'accept',operation_id,'extraction.review_reopen',payload,effect)
 
     def _validate(self, output, content, *, segments=None):
         try: data=strict_json(output)

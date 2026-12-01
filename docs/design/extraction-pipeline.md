@@ -129,3 +129,17 @@ L2 默认查看当前未处理提案，可切换全部原报告；详情同时�
 238 项前端测试通过，新增覆盖目标版本展示及确认前零写入、身份/时间阻碍拒绝、错配目标或回执不成功，以及迟到预览不覆盖新来源；1 项真实认证 Web 专项通过，实际调用预览/正式处理并核对已有断言数量不变、目标增加原证据、无 L3 采信。日志 extraction-link-frontend-tests.txt、extraction-link-web-tests.txt。
 
 实际浏览器在虚构内存演示中验证 L2 入口、显式目标 ID、目标修订/正文预览、理由确认及成功回执；本轮未另存浏览器截图。演示没有写真实业务数据，真实认证写入由 Web 专项独立验证；临时监听已关闭。没有实际模型调用、系统安装、线上变更或 Hermes 权限调整；76 封存源码/安装包不覆盖，本源码增量尚未打包。
+
+## Core 50：追加历史的“不采用”重开
+
+保留 Core 49 的首条 extraction_review_resolutions 原样作为第 1 版；新增 extraction_review_events 存放第 2 版起的追加事件，不复制或覆盖原决定。SQL 外键、连续版本及转移触发器限定 dismiss → reopen → 新决定；当前 link_existing 决定不能 reopen。事件更新/删除均拒绝，追加失败同事务撤销事件、outbox 和操作回执。新 Core 50 标记拒绝旧代码新打开；旧宿主既有连接仍须在升级前停完。
+
+extraction_review_reopen_preview 只读绑定原任务/ordinal、当前决定及修订、确切来源与谱系摘要，返回阻碍及预览摘要。extraction_review_reopen 要求 read/write/accept、理由、原样 operation_id、精确新预览摘要及 confirm_reopen=true；只允许重新打开当前“不采用”的决定。不删除关联证据、修改知识/置信度或晋升。源读取停止和范围读取闸门继续生效，不能借重开读取被停止来源。误关联证据需要另行核对与纠错，不能用该入口假装已撤销证据。
+
+重开后 list 的 pending_review_count 恢复为待处理；再次决定写入下一版历史。普通处理预览升级为 seraph.extraction-review-preview/2，摘要包括 decision_revision，避免相同动作经过重开后复用旧预览。旧请求幂等重放只返回历史回执，不再次打开当前已决定状态；要判断当前结果必须重新读取当前决定。新操作使用过期摘要拒绝。
+
+extraction_review_resolutions 返回当前已决定 items、reopened_ordinals 和独立 history；历史按 ordinal/revision 升序，以 history_after 游标、history_limit（1–100）分页，附 history_has_more/history_next_after/history_ordering。当前状态从全部提案各自最新事件读取，不依赖当前历史页，不把“本页没有决定”当成未处理。原报告保持不变，当前 L2 页面仍未提供重开按钮或完整历史翻页。
+
+118 项核心/提取/历史迁移相关回归、后续 18 项处理与恢复专项及 1 项实际认证 Web 专项通过，另最终 4 项重开/转移测试通过（存在重叠，不相加为独立总数）。日志 core50-review-regression-tests.txt、core50-review-final-tests.txt、core50-reopen-web-tests.txt、core50-review-transition-tests.txt。覆盖三版历史、原回执不重新改变状态、旧预览拒绝、权限与确认、事件/回执回滚、SQL 非法转移与不可变、分页与当前状态分离、linked 决定阻止重开、50 迁移失败保留非空 49 账本，以及真实受保护导出/恢复后重开历史和待处理状态一致。
+
+实际已封存 76 包创建带首条“不采用”记录的 Core 49 合成库，由当前源码升级到 50。原 inode、139 张原非元数据业务表的所有行摘要一致；原决定保留并作为第 1 版可读，新事件表为空，来源/知识/人工采信及完整性/外键检查正常。证据 artifacts/packaging/source50-compatibility.json；这是旧包到当前源码兼容验收，未构建或验收 Core 50 新包。76 源码及安装包未覆盖，没有真实模型、系统安装、线上或 Hermes 访问变更。
