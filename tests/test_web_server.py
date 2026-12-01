@@ -98,6 +98,25 @@ class WebsiteTests(unittest.TestCase):
         self.assertTrue(body['result']['current']['local_source_use_blocked']);self.assertFalse(body['result']['receipt']['physical_deletion_performed'])
         status,replay=call('forgetting_local_stop_apply',args);self.assertEqual(status,200);self.assertEqual(replay['result'],body['result'])
         self.assertEqual(call('source_get',{'source_id':source['source_id'],'source_revision':1})[0],400)
+    def test_authenticated_frozen_journal_review_and_identical_replay(self):
+        from seraph_platform.maintenance import ScopeMaintenance
+        source=self.store.record_source(self.owner,self.scope,system='fixture',external_id='journal',content='Fictional journal evidence',operation_id='journal-source')
+        token,csrf=self.login()
+        def call(name,args):
+            status,body,_=self.request('/api/call',{'name':name,'arguments':{'scope_id':self.scope,**args}},token=token,csrf=csrf)
+            self.assertEqual(status,200);return json.loads(body)['result']
+        review=call('source_forgetting_plan_preview',{'source_id':source['source_id']})
+        request=call('forgetting_request_record',{'review':review,'reason':'Fictional intent','operation_id':'intent','confirm_record_only':True})
+        key=request['receipt']['request_id']
+        call('forgetting_local_stop_apply',{'request_id':key,'expected_revision':1,'review':review,'reason':'Fictional local stop','operation_id':'stop','confirm_local_stop':True})
+        exported=call('forgetting_stop_journal_export',{'request_id':key})
+        args={'journal':exported['journal'],'expected_journal_digest':exported['journal_digest']}
+        self.assertFalse(call('forgetting_stop_replay_preview',args)['ready'])
+        ScopeMaintenance(self.store).configure(self.owner,self.scope,frozen=True,expected_revision=0,reason='Fictional replay barrier',operation_id='freeze')
+        review=call('forgetting_stop_replay_preview',args);self.assertTrue(review['ready'])
+        replay=call('forgetting_stop_replay_apply',dict(args,review=review,reason='Verify existing fictional stop',operation_id='replay',confirm_local_replay=True))
+        self.assertTrue(replay['receipt']['already_present']);self.assertTrue(replay['current_scope_frozen'])
+        self.assertEqual(replay['receipt']['replay_actor_id'],self.owner.principal_id)
     def test_anonymous_assets_do_not_include_knowledge(self):
         status,body,headers=self.request('/');self.assertEqual(status,200);self.assertIn(b'login-form',body)
         self.assertEqual(headers['Cache-Control'],'no-store');self.assertIn("frame-ancestors 'none'",headers['Content-Security-Policy'])
