@@ -164,3 +164,10 @@ L2 已“不采用”的当前决定现在展示版本，并提供“重新审�
 本地 extraction 系列 36 项测试通过，覆盖行数/字节超限、超限后无新增、精确重复复用及双来源 span、历史身份错配。只修改源码，未覆盖 77 封存包或部署线上。
 
 完整本地回归：Python 1516 项（1504 通过、12 项可选依赖跳过），前端 248 项全部通过。日志 artifacts/packaging/bounded-extraction-python-tests.txt 与 bounded-extraction-frontend-tests.txt；差异检查通过。
+
+
+### 近似候选范围与检查额度
+
+近似检查的 500 行额度改为仅计算无 subject_id、kind/polarity/episode_id/valid_from/valid_until 一致的当前文本候选。结构化关系和已知不兼容的标量条件在 SQL 中排除，避免关系知识占用文本候选额度；qualifiers 仍按 Python 对象比较，不用 JSON 对象键顺序判定身份。这只限制读取到 Python 的候选和相似运算，不承诺数据库底层扫描耗时恒定，也不替代后续向量索引。
+
+新增混合类型/条件候选及确定排序后相似对象位于预算外的测试。提取系列 38 项与 domain extraction 合成 HTTP 全流程 1 项均通过；原有精确身份复用和历史身份错配测试继续通过。此次未更改数据库结构、界面及 77 封存包，未部署或调用真实模型。

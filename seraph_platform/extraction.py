@@ -283,7 +283,19 @@ class Extraction:
         value=normalized(body['text'])
         if len(value)<20: return []
         needle=grams(value); matches=[]; scanned=0; size=0
-        for row in self.store.db.execute('SELECT a.id,r.body_json FROM assertions a JOIN assertion_revisions r ON r.assertion_id=a.id AND r.revision=a.current_revision WHERE a.scope_id=? ORDER BY a.id LIMIT ?',(scope,NEAR_SCAN_ROWS+1)):
+        # Only text claims with compatible scalar conditions can be near matches.
+        # Qualifiers stay a Python comparison: JSON object key order is not identity.
+        rows=self.store.db.execute('''SELECT a.id,r.body_json FROM assertions a
+            JOIN assertion_revisions r ON r.assertion_id=a.id AND r.revision=a.current_revision
+            WHERE a.scope_id=? AND json_extract(r.body_json,'$.subject_id') IS NULL
+            AND json_extract(r.body_json,'$.kind') IS ?
+            AND json_extract(r.body_json,'$.polarity') IS ?
+            AND json_extract(r.body_json,'$.episode_id') IS ?
+            AND json_extract(r.body_json,'$.valid_from') IS ?
+            AND json_extract(r.body_json,'$.valid_until') IS ?
+            ORDER BY a.id LIMIT ?''',(scope,*(body.get(k) for k in
+                ('kind','polarity','episode_id','valid_from','valid_until')),NEAR_SCAN_ROWS+1))
+        for row in rows:
             scanned+=1;size+=len(row['body_json'].encode('utf-8'))
             if scanned>NEAR_SCAN_ROWS or size>NEAR_SCAN_BYTES:
                 fail('NEAR_DUPLICATE_SCAN_INCOMPLETE','Text similarity inventory exceeds the review budget.')

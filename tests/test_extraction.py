@@ -150,6 +150,31 @@ class ExtractionTests(RetrievalTests):
         self.assertEqual(result['ingested'],[])
         self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM extraction_claims').fetchone()[0],1)
 
+    def test_similarity_budget_ignores_incompatible_claim_conditions(self):
+        from unittest.mock import patch
+        sentence='This is a long operational memory claim about server deployments in production.'
+        target,_=self.add(sentence)
+        for index,fields in enumerate(({'kind':'hypothesis'},{'polarity':'negative'},{'episode_id':'other'},
+                       {'valid_from':'2026-01-01T00:00:00Z'}, {'valid_until':'2099-01-01T00:00:00Z'})):
+            self.add(sentence+str(index),**fields)
+        entity=self.store.create_entity(self.admin,self.scope,namespace='fixture',external_key='near-host',type_key='host',name='Host',operation_id='near-host')['entity_id']
+        self.add(sentence,subject_id=entity,predicate='uses',object_value={'type':'string','value':'example'})
+        body,_=self.store._body(self.scope,{'text':sentence[:-1]+'!'})
+        with patch('seraph_platform.extraction.NEAR_SCAN_ROWS',1):
+            self.assertEqual(self.extraction._near(self.scope,body),[target['assertion_id']])
+
+    def test_similarity_candidate_after_budget_is_not_treated_as_no_match(self):
+        from unittest.mock import patch
+        sentence='This is a long operational memory claim about server deployments in production.'
+        texts=[sentence,'An unrelated but sufficiently long operational memory statement about backups.']
+        entries=[(self.add(value)[0]['assertion_id'],value) for value in texts]
+        # Match the second row in the actual scan order, beyond the one-row budget.
+        beyond=sorted(entries)[1][1]
+        body,_=self.store._body(self.scope,{'text':beyond[:-1]+'!'})
+        with patch('seraph_platform.extraction.NEAR_SCAN_ROWS',1):
+            with self.assertRaises(PlatformError) as caught:self.extraction._near(self.scope,body)
+        self.assertEqual(caught.exception.code,'NEAR_DUPLICATE_SCAN_INCOMPLETE')
+
     def test_incomplete_similarity_scan_holds_proposal_without_ingesting(self):
         from unittest.mock import patch
         sentence='This is a long operational memory claim about server deployments in production.'
@@ -257,6 +282,8 @@ def load_tests(loader,tests,pattern):
         'test_credential_lines_are_masked_before_model_without_offset_drift',
         'test_near_duplicate_is_reviewed_instead_of_automatic_merge',
         'test_incomplete_similarity_scan_holds_proposal_without_ingesting',
+        'test_similarity_budget_ignores_incompatible_claim_conditions',
+        'test_similarity_candidate_after_budget_is_not_treated_as_no_match',
         'test_exact_identity_reuse_does_not_require_similarity_scan',
         'test_historical_identity_still_requires_review_when_scan_is_bypassed',
         'test_verified_entity_ids_are_reused_without_creating_a_second_graph',
