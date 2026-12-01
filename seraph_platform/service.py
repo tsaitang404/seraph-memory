@@ -85,6 +85,8 @@ class ToolService:
         self.memory_context=MemoryContext(store)
         from .context_pins import ContextPins
         self.context_pins=ContextPins(store)
+        from .resident_summary import ResidentSummary
+        self.resident_summary=ResidentSummary(store,transport=model_transport)
         self.trust = EvidenceTrust(store)
         from .entity_identity import EntityIdentity
         self.entity_identity=EntityIdentity(store)
@@ -211,6 +213,10 @@ class ToolService:
             'profile_selection_get':(self.profiles.selection,'Read only the calling authenticated principal profile selection. No arbitrary Agent identity parameter.'),
             'profile_selection_set':(self.profiles.select,'CAS-select a profile for the calling principal with exact preset and selection versions. Preserves other Agent choices; does not claim host delivery or overwrite disk files.'),
             'profile_context':(self.profiles.context,'Return ordered enabled profile context for the authenticated principal. Private files override shared names; disabled private overrides suppress shared files. Configuration is untrusted user content, not authority or confirmed knowledge; host delivery must be checked separately when an applied binding exists.'),
+            'resident_summary_enqueue':(self.resident_summary.enqueue,'Queue one caller-private, exact-version fixed-L3 resident-summary request with model/Skill pins and stable operation ID. No provider call on enqueue. Opaque shared job metadata; no profile or working-cache upload. Never creates knowledge or grants confidence.'),
+            'resident_summary_get':(self.resident_summary.get,'Read the caller latest completed resident model draft only while exact fixed knowledge and supporting evidence remain eligible. Stale body and quotes are hidden; independent_evidence=false. Pending work, generation, model and Skill provenance are explicit. No model call or host delivery.'),
+            'resident_summary_run_one':(self.resident_summary.run_one,'Explicit read/write/work worker step for one caller-owned resident request only. Provider network disabled by default. Quotes must bind exact selected knowledge versions; commit rechecks inputs, permissions and fenced lease. No knowledge writes or host files.'),
+            'resident_summary_source_impact':(self.resident_summary.source_impact,'Maintenance-only counts of resident requests and retained generated drafts linked to an exact recorded source identity/revision. No private owners, bodies or deletion claims; not transitive/free-text/external copy coverage.'),
             'context_pins_inspect':(self.context_pins.inspect,'Read one atomic caller-private fixed-context selection snapshot with only currently eligible exact-version text. Stale entries retain references without old text. No writes, model calls or authority change; later saves recheck exact selection/acceptance versions.'),
             'context_pins_get':(self.context_pins.get,'Read only the authenticated caller fixed L3 references, current or exact historical selection revision. References alone are not current eligibility proof; memory_context_build rechecks them. No arbitrary principal parameter or host delivery.'),
             'context_pins_set':(self.context_pins.set,'CAS-select at most 20 existing eligible L3 knowledge IDs with exact assertion and acceptance revisions for caller-private fixed context. Requires read/write, not new accept authority. Empty list clears the selection as a new immutable revision; never changes knowledge, creates entities or writes host files. Stable operation receipts are historical, not current state.'),
@@ -465,7 +471,7 @@ class ToolService:
                 except PlatformError:permissions[permission]=False
                 else:permissions[permission]=True
             groups={
-                'context':['memory_context_build','context_pins_inspect','context_pins_get','context_pins_set','profile_context','profile_selection_get'],
+                'context':['resident_summary_enqueue','resident_summary_get','memory_context_build','context_pins_inspect','context_pins_get','context_pins_set','profile_context','profile_selection_get'],
                 'L1':['memory_cache_list','memory_cache_get','memory_cache_write','cache_workbench_process','cache_manual_summary','cache_processing_get'],
                 'L2':['memory_search','knowledge_detail','knowledge_feedback','knowledge_assess','extraction_list','extraction_review_preview','extraction_review_resolve'],
                 'L3':['knowledge_graph','knowledge_edit','knowledge_promote','graph_entity_edit'],
@@ -510,6 +516,12 @@ class ToolService:
                     properties[key]={'type':'array','items':{'type':'string'},'uniqueItems':True,'maxItems':32,'description':'Explicit capabilities from this packaged plugin only. Newly declared capabilities are never granted automatically.'}
                 elif key=='config' and name in ('plugin_configure','plugin_review_preview','plugin_review_apply'):
                     properties[key]={'type':'object','description':'Exact non-secret native plugin settings. Reuse existing endpoints/paths and secret references, never credential values.'}
+                elif name=='resident_summary_enqueue' and key=='expected_pin_revision':
+                    properties[key]={'type':'integer','minimum':1}
+                elif name=='resident_summary_enqueue' and key=='target_chars':
+                    properties[key]={'type':'integer','minimum':64,'maximum':100000}
+                elif name=='resident_summary_enqueue' and key=='mode':
+                    properties[key]={'type':'string','enum':['extractive','abstractive']}
                 elif name=='context_pins_set' and key=='references':
                     properties[key]={'type':'array','maxItems':20,'items':{'type':'object','properties':{'assertion_id':{'type':'string'},'assertion_revision':{'type':'integer','minimum':1},'acceptance_revision':{'type':'integer','minimum':1}},'required':['assertion_id','assertion_revision','acceptance_revision'],'additionalProperties':False}}
                 elif name=='context_pins_get' and key=='selection_revision':

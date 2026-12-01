@@ -21,6 +21,8 @@ class PipelineWorker:
         self.queue=JobQueue(store);self.models=ModelConfiguration(store)
         self.extraction=Extraction(store,transport=self.transport);self.vectors=VectorIndex(store,transport=self.transport)
         self.cache=MemoryCache(store,transport=self.transport)
+        from .resident_summary import ResidentSummary
+        self.resident_summary=ResidentSummary(store,transport=self.transport)
         self.promotion=Promotion(store)
         self.verification_consumer=verification_consumer
 
@@ -182,9 +184,10 @@ class PipelineWorker:
         after_extraction=self.dispatch(session,scope_id,limit=limit)
         embedding=self.vectors.run_one(session,scope_id)
         compression=self.cache.run_one(session,scope_id)
+        resident_summary=self.resident_summary.run_one(session,scope_id)
         promotion=self.promotion.run_one(session,scope_id,limit=min(limit,100)) if self._can_accept(session,scope_id) else {'state':'deferred','reason':'ACCEPT_PERMISSION_REQUIRED'}
         return {'state':'stepped','dispatch':dispatched,'after_extraction':after_extraction,
-                'rebuild':rebuild,'extraction':extraction,'embedding':embedding,'compression':compression,'promotion':promotion}
+                'rebuild':rebuild,'extraction':extraction,'embedding':embedding,'compression':compression,'resident_summary':resident_summary,'promotion':promotion}
 
 
 def load_secret_map(path):
@@ -247,7 +250,7 @@ def main(argv=None):
             if args.once:
                 summary={'state':outcome['state']}
                 if 'reason' in outcome: summary['reason']=outcome['reason']
-                for kind in ('extraction','embedding','rebuild','compression','promotion'):
+                for kind in ('extraction','embedding','rebuild','compression','resident_summary','promotion'):
                     if kind in outcome: summary[kind]=outcome[kind]['state']
                 if 'verification' in outcome:summary['verification']=outcome['verification']
                 if 'pipeline_effects_committed' in outcome:summary['pipeline_effects_committed']=outcome['pipeline_effects_committed']
@@ -255,7 +258,7 @@ def main(argv=None):
                 if outcome.get('reason')=='VERIFICATION_REPORT_PENDING':return 3
                 if outcome.get('reason')=='VERIFICATION_STEP_FAILED':return 1
                 if outcome['state']!='stepped': return 2
-                states=[outcome[kind]['state'] for kind in ('extraction','embedding','rebuild','compression','promotion') if kind in outcome]
+                states=[outcome[kind]['state'] for kind in ('extraction','embedding','rebuild','compression','resident_summary','promotion') if kind in outcome]
                 if 'failed' in states: return 1
                 if 'retry_wait' in states: return 3
                 if outcome.get('verification',{}).get('state')=='deferred':return 3

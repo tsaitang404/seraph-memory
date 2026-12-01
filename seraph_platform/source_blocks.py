@@ -33,6 +33,9 @@ def job_blocked(store,scope,payload,versions):
     for ref in versions:
         if ref.get('type')=='source' and blocked(store,scope,ref.get('id'),ref.get('revision')):return True
     if isinstance(payload,dict):
+        if isinstance(payload.get('resident_summary_request'),str) and store.db.execute('''SELECT 1 FROM resident_summary_requests r JOIN resident_summary_evidence e ON e.job_id=r.job_id
+          JOIN forgetting_source_blocks b ON b.scope_id=e.scope_id AND b.source_id=e.source_id AND b.source_revision=e.source_revision
+          WHERE r.scope_id=? AND r.request_key=? LIMIT 1''',(scope,payload['resident_summary_request'])).fetchone():return True
         if isinstance(payload.get('source_id'),str) and type(payload.get('source_revision')) is int and blocked(store,scope,payload['source_id'],payload['source_revision']):return True
         if isinstance(payload.get('assertion_id'),str) and assertion_blocked(store,scope,payload['assertion_id'],payload.get('assertion_revision')):return True
     return False

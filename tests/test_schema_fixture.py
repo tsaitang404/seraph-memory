@@ -1,5 +1,11 @@
 """Remove newer extension tables when constructing historical synthetic schemas."""
+def without_resident_summary_schema(connection):
+    for table in ('resident_summary_heads','resident_summary_evidence','resident_summaries','resident_summary_requests'):
+        connection.execute('DROP TABLE IF EXISTS '+table)
+    connection.execute("DELETE FROM platform_meta WHERE key='migration_52_digest'")
+
 def without_context_pins_schema(connection):
+    without_resident_summary_schema(connection)
     for table in ('context_pin_heads','context_pin_revisions'):
         connection.execute('DROP TABLE IF EXISTS '+table)
     connection.execute("DELETE FROM platform_meta WHERE key='migration_51_digest'")

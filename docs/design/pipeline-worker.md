@@ -35,3 +35,5 @@ VectorIndex.run_one 使用既有队列租约/fencing 及输入版本。HTTP 模�
 Skill/提示词发布版本已接入提取和逻辑 L1 缓存压缩；尚待真实 Agent 文件交付、真实来源质量评测、真实 Agent 适配、Trilium 双向同步，以及线上影子/切换验证。
 
 后续已接入 [来源/身份核实及自动晋升](guarded-promotion.md)。工作循环只在当前主体已有 accept 权限时处理晋升任务，否则报告 deferred；没有新增或扩大线上权限。
+
+新增同主体 resident_summary 阶段，仅消费已有显式请求，模型网络关闭时不消费。--once 安全状态与失败/退避退出码已包含该阶段；它不默认请求生成、不代理其他主体，也不把摘要作为独立知识。详见 resident-summary.md。
