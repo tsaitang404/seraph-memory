@@ -84,7 +84,7 @@ class Session:
 
 
 class PlatformStore:
-    SCHEMA_VERSION = '55'
+    SCHEMA_VERSION = '56'
 
     def __init__(self, path, *, clock=time.time):
         # Explicit path only. No Hermes defaults, discovery or automatic old-schema migration.
@@ -196,13 +196,13 @@ class PlatformStore:
             elif 'platform_meta' not in tables:
                 fail('DATABASE_INCOMPATIBLE', 'Existing database is not a Seraph platform database; nothing was migrated.')
             version = self.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()
-            if not version or version[0] not in ('1','2','3','4','5','6','7','8','9','10','11','12','13','14','15','16','17','18','19','20','21','22','23','24','25','26','27','28','29','30','31','32','33','34','35','36','37','38','39','40','41','42','43','44','45','46','47','48','49','50','51','52','53','54',self.SCHEMA_VERSION):
+            if not version or version[0] not in ('1','2','3','4','5','6','7','8','9','10','11','12','13','14','15','16','17','18','19','20','21','22','23','24','25','26','27','28','29','30','31','32','33','34','35','36','37','38','39','40','41','42','43','44','45','46','47','48','49','50','51','52','53','54','55',self.SCHEMA_VERSION):
                 fail('SCHEMA_VERSION', 'Unsupported platform schema version.')
             checksum = self.db.execute("SELECT value FROM platform_meta WHERE key='schema_digest'").fetchone()
             if not checksum or checksum[0] != schema_digest:
                 fail('SCHEMA_VERSION', 'Schema definition changed without a versioned migration.')
             current = int(version[0])
-            for number in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55):
+            for number in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56):
                 extra_sql = Path(__file__).with_name(f'migration_v{number}.sql').read_text()
                 extra_digest = hashlib.sha256(extra_sql.encode()).hexdigest()
                 if current < number:
@@ -251,6 +251,10 @@ class PlatformStore:
             if not marker or marker[0]!='promotion-structural-hold/v1':fail('SCHEMA_VERSION','Structural promotion guard format marker is missing or incompatible')
             if not required <= present:
                 fail('SCHEMA_VERSION','Platform schema is incomplete.')
+            subject_index=self.db.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name='assertion_subject_revisions'").fetchone()
+            expected_subject_index="CREATE INDEX assertion_subject_revisions ON assertion_revisions(scope_id,json_extract(body_json,'$.subject_id'),assertion_id,revision)"
+            if not subject_index or subject_index[0]!=expected_subject_index:
+                fail('SCHEMA_VERSION','Canonical subject lookup index is missing or incompatible.')
             self.db.commit()
         except BaseException:
             self.db.rollback()

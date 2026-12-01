@@ -492,3 +492,23 @@ PlatformStore.open_reader从已经启动验证的主Store借用同一SQLite文�
 子进程另在未注入候选索引的Retrieval上，对同一主体做每层10次结构对照，每次返回完整10条记录且摘要跨版本一致。连接池子进程的该串行探针旧/新中位数：L2为107.470/99.534ms，L3为180.063/181.178ms；共享连接子进程为108.229/98.266ms与183.399/173.013ms。探针不在HTTP计时样本内，不测并发结构查询，也不冒称实际索引路径；结果显示去掉名称处理后该默认/回退路径仍有明显开销。源码在无候选时仍从空间断言连接后按body subject_id过滤，后续需用查询计划/执行步数验证并优化，不能据本探针把全部耗时归给某一操作。
 
 证据 artifacts/retrieval-capacity/http-nonlexical-names-100000.json，支架 artifacts/plugin-migration/private/benchmark-http-nonlexical-names.py。全部进程正常退出，临时合成库和基线目录已由支架清理；未访问真实模型/Agent或线上，未打包、推送、安装，83包和Hermes未改动。
+
+
+## Core56：原生主体修订索引（未封包）
+
+查询计划探针先用1000条合成断言、10条目标主体记录核实：启用就绪候选索引时，原SQL已按精确记录/修订定位，不能假设它也在全空间扫描；关闭候选时结构L2/L3语句执行12507/25570步。临时合成库添加空间/主体表达式索引、显式约束r.scope_id后，同样10条SQL行降至658/856步，计划以scope_id及subject表达式搜索修订表。证据 candidate-query-plan-before.json、candidate-query-plan-experimental-index.json，只是SQL诊断，不是完整检索容量结论。
+
+正式migration_v56.sql仅创建 assertion_subject_revisions(scope_id,json_extract(body_json,'$.subject_id'),assertion_id,revision)。该非唯一索引覆盖canonical全部历史修订，无需FTS派生副本或新身份；SQLite在既有断言修订事务内维护索引。结构查询同时约束r.scope_id与主体，仍连接当前L2/精确采信L3修订、全部原授权和证据保护，LIMIT 501及超500拒绝推断不存在的规则保留。无候选或候选失效回退也可使用该原生索引；默认索引/连接池开关不变。Core由55升56，55及以前在原迁移事务升级，不改旧迁移SQL或已封存83包。
+
+启动核对原生索引的确切定义，缺失或同名替换拒绝，不静默修复；迁移过程异常回滚索引、版本和摘要，不替换已有同名对象。仅新增索引和platform_meta迁移记录，原表数据、实体/来源身份及知识修订不变。历史测试夹具先移除56索引/摘要再移除55及以前扩展，保持历史版本准确。
+
+新增4项覆盖：增加300条无关断言后L2/L3结构SQL执行步数不线性增加且实际计划使用表达式索引；非空合成Core55→56原表内容/inode保留、旧L3主体修订1与当前L2新主体修订2区分、就绪FTS认证及重复重开；部分DDL失败全部回滚；删除/替换索引后拒绝重开且不修改数据。subject-index-migration-tests.txt四项通过；68项相关索引/策略/晋升回归通过（subject-index-initial-tests.txt）。不是实际旧安装包升级验收。
+
+
+最终全量1873项运行、1860通过、13项既有可选环境跳过（subject-index-full-python-tests.txt），ResourceWarning按错误处理。首次全量仅打包说明首页仍标schema55而失败，原日志 subject-index-full-python-metadata-failed.txt 保留；修正当前源码说明为56并明确83仍为55后，2项元数据专项通过，再完整重跑得到上述结果。不把首次失败计为通过；未改封存源码或包。
+
+十万条完整结构查询跨版本样本通过：基线Git23ef39e为Core55，生成相同ID的Core55合成副本，旧子进程打开before副本，新子进程真实迁移after副本到56。100000断言/10000实体、每来源100事实、全部人工采信，查询同主体10条记录；两层各预热一次后20次，计时后另做一次SQLite逐步计数，计数回调不混入延迟样本。无派生候选索引、无HTTP、无真实模型，计时等本任务完整回归通过后开始。
+
+L2旧/新中位数96.524/0.800ms，样本p95为98.577/0.974ms；L3中位数172.953/0.818ms，样本p95为181.941/0.832ms。完整调用执行步数L2从1203080降至3232，L3从2503143降至3430。每次均为相同10条完整记录，按记录/修订排序后的完整响应摘要跨版本一致，全部非platform_meta表inventory保留，旧副本全库inventory不变，查询阶段total_changes零变化。新子进程打开含迁移约0.122秒，包含完整启动，不能视为单独索引建造时间。该结果证明此本地结构对照场景的改善，不是十并发HTTP、广泛词法或语义向量容量结论；其他机器负载及固定版本执行顺序限制仍在。
+
+证据 artifacts/retrieval-capacity/canonical-subject-100000.json，支架 artifacts/plugin-migration/private/benchmark-subject-index.py。验证每个子进程实际模块来源，结果绑定前后生产源码及支架SHA-256；新增文件仅migration_v56.sql，修改生产文件仅core.py/retrieval.py。私有支架首轮把inventory的tables包装层读错，在计时前失败并清理临时数据，保留 harness-failed 日志；修正支架后才执行有效样本。最终子进程正常退出，临时库与基线目录清理。83源码/包/收据摘要再次与封存值一致。本增量未打包、推送、安装或部署，未改Hermes、真实数据、凭据或权限。

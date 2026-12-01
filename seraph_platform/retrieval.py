@@ -176,7 +176,7 @@ class Retrieval:
         if _assertion_id is not None:
             sql+=' AND a.id=?';params+=( _assertion_id,)
         if _promotion_conflicts:
-            sql+=" AND json_extract(r.body_json,'$.subject_id')=? LIMIT 501";params+=(_subject_id,)
+            sql+=" AND r.scope_id=? AND json_extract(r.body_json,'$.subject_id')=? LIMIT 501";params+=(scope_id,_subject_id)
         # Semantic and structural scans do not match or score lexical terms.
         names=self._entity_names(scope_id,candidates_json) if terms is not None else {}
         now = datetime.fromtimestamp(self.store.clock(), timezone.utc)

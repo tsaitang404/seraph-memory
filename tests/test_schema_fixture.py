@@ -2,7 +2,12 @@
 LEXICAL_TABLES={'lexical_documents','lexical_fts','lexical_fts_data','lexical_fts_idx','lexical_fts_docsize','lexical_fts_config','lexical_index_meta','lexical_canonical_generation'}
 LEXICAL_POLICY_TABLES={'lexical_policy_revisions','lexical_policy_heads','lexical_schedule_state'}
 
+def without_subject_lookup_schema(connection):
+    connection.execute('DROP INDEX IF EXISTS assertion_subject_revisions')
+    connection.execute("DELETE FROM platform_meta WHERE key='migration_56_digest'")
+
 def without_lexical_policy_schema(connection):
+    without_subject_lookup_schema(connection)
     for name in ('lexical_policy_sequence','lexical_policy_no_update','lexical_policy_no_delete'):
         connection.execute('DROP TRIGGER IF EXISTS '+name)
     for name in ('lexical_policy_heads','lexical_policy_revisions','lexical_schedule_state'):
