@@ -172,6 +172,15 @@ class ResidentTests(unittest.TestCase):
             self.assertEqual(client.call('resident_summary_run_one',{})['state'],'succeeded')
             ready=client.call('resident_summary_get',{})
             self.assertEqual(ready['job_id'],job['job_id']);self.assertEqual(ready['content'],'stable')
+            before=f.store.db.total_changes
+            context=client.call('memory_context_build',{'task':'memory','include_resident_summary':True})
+            self.assertEqual(context['schema'],'seraph.memory-context/2')
+            self.assertEqual([item['section'] for item in context['items']],['resident_summary'])
+            self.assertEqual(context['items'][0]['ref']['job_id'],job['job_id'])
+            original=client.call('memory_context_build',{'task':'memory'})
+            self.assertEqual(original['schema'],'seraph.memory-context/1')
+            self.assertEqual(original['items'][0]['content'],'memory stable knowledge')
+            self.assertEqual(f.store.db.total_changes,before)
             self.assertEqual(len(received),1);self.assertEqual(received[0]['source'],'memory stable knowledge')
             self.assertNotIn('profile',received[0]);self.assertNotIn('conversation',received[0])
             import subprocess

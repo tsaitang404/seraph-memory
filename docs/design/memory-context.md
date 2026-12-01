@@ -35,4 +35,14 @@ Agent 接入已补充 memory_capabilities 三层工具索引和 Hermes 条件指
 
 Core 51 已新增调用者独立的版本化固定引用，详见 context-pins.md。它是固定摘要的依据层，尚未生成或持久化模型摘要，L1 页面已补引用清单管理，并支持显示固定加载项、失效原因及开关。78 封存包仍为 Core 50，本节描述归档后的本地源码。
 
-Core 52 已增加私有模型常驻摘要生成、持久化、来源失效保护和同主体工作队列阶段，见 resident-summary.md。目前此组合接口仍读取原固定知识；摘要的页面生成入口、自动装入及文件交付尚未接入。
+Core 52 已增加私有模型常驻摘要生成、持久化、来源失效保护和同主体工作队列阶段，见 resident-summary.md。默认仍读取原固定知识；显式摘要模式的读取组合见下节。摘要的页面生成入口、自动生成及文件交付尚未接入。
+
+## 已有常驻摘要的显式读取
+
+`include_resident_summary` 默认 false，保持原 memory-context/1 合约；显式 true 返回 memory-context/2。L1 预览页面默认勾选优先使用已有常驻摘要，可关闭。仅当包含固定知识、当前调用者已有 ready 草稿且正文预算足够时装入；读取不创建任务、不调用模型、不改数据库或宿主文件。
+
+组合顺序为画像、已有摘要、剩余固定原文、L1、检索 L3、显式 L2。摘要只抑制其引用报告中准确 assertion/接受版本对应的原文，未引用的固定知识照常装入；同 ID 的新版 L2 草稿仍独立保留。摘要不存在、失效或放不进预算时尝试当前有效原知识；放不进可选摘要本身不构成原知识遗漏。
+
+摘要标记 model_candidate、independent_evidence=false、truth_assessed=false、semantic_coverage_verified=false。引用是出处定位，不证明转述正确或完整。响应区分输入与实际引用数量。generated_summary=false 表示本次读取没有生成；model_called=false 不表示缓存正文没有模型来源。页面显示草稿提示和失效/预算回退原因，并拒绝矛盾状态、重复引用或非当前空间响应。尚未证明任何 Agent 实际加载。
+
+本轮本地验证：77 项后端专项（上下文、固定引用、摘要、Hermes 适配及 Web 认证），273 项前端组件全部通过。真实认证环回 API 读取 ready 草稿与默认原文，数据库 total_changes 不变，合成提供方仍只收到生成阶段的一次请求。日志 resident-context-backend-tests.txt、resident-context-frontend-tests.txt。当前页面改动经组件验证，尚未新增本轮实际浏览器验收；没有生成安装包、安装或线上切换。

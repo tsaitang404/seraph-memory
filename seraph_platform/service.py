@@ -220,7 +220,7 @@ class ToolService:
             'context_pins_inspect':(self.context_pins.inspect,'Read one atomic caller-private fixed-context selection snapshot with only currently eligible exact-version text. Stale entries retain references without old text. No writes, model calls or authority change; later saves recheck exact selection/acceptance versions.'),
             'context_pins_get':(self.context_pins.get,'Read only the authenticated caller fixed L3 references, current or exact historical selection revision. References alone are not current eligibility proof; memory_context_build rechecks them. No arbitrary principal parameter or host delivery.'),
             'context_pins_set':(self.context_pins.set,'CAS-select at most 20 existing eligible L3 knowledge IDs with exact assertion and acceptance revisions for caller-private fixed context. Requires read/write, not new accept authority. Empty list clears the selection as a new immutable revision; never changes knowledge, creates entities or writes host files. Stable operation receipts are historical, not current state.'),
-            'memory_context_build':(self.memory_context.build,'Read-only scoped Agent context: caller-selected L1 caches, current profile, revalidated caller-private fixed L3 references before working memory, lexical L3 recall and explicitly optional L2 candidates. Whole items fit a content-character budget; skipped items and search incompleteness are explicit. Returns exact versions, confidence and candidate warnings, never a model summary, token budget, authority override, host delivery or proof of future validity. Refresh before reuse.'),
+            'memory_context_build':(self.memory_context.build,'Read-only scoped Agent context: caller-selected L1 caches, current profile, opt-in include_resident_summary=true returns memory-context/2 with eligible cached model drafts and attributed fixed-reference replacement; default memory-context/1 retains originals, uncited/fallback fixed L3 originals before working memory, lexical L3 recall and explicitly optional L2 candidates. Whole items fit a content-character budget; skipped items and search incompleteness are explicit. Returns exact versions, confidence and candidate warnings. Cached drafts remain model candidates, citations do not prove semantic coverage. No model generation on read, token budget, authority override, host delivery or proof of future validity. Refresh before reuse.'),
             'cache_workbench_get':(self.processing.get,'Read a complete L1 cache, fixed processing releases, bound file/note sync state and recent jobs. No model calls or host writes.'),
             'cache_workbench_history':(self.processing.history,'Page immutable L1 cache revision metadata. Read exact contents with memory_cache_get.'),
             'cache_workbench_edit':(self.processing.edit,'Atomic content and policy edit with expected revision and archives. Bound plugins deliver later with conflict checks; no direct host writes.'),
@@ -478,7 +478,7 @@ class ToolService:
                 'verification':['verification_list','verification_claim','verification_context','verification_report']}
             contracts={item['name']:item for item in self.descriptors()}
             return {'schema':'seraph.memory-capabilities/1','scope_id':scope_id,
-                'core_schema_version':self.store.SCHEMA_VERSION,'read_only':True,
+                'core_schema_version':self.store.SCHEMA_VERSION,'context_output_contracts':['seraph.memory-context/1','seraph.memory-context/2'],'read_only':True,
                 'permissions_authorized_now':permissions,'permissions_rechecked_per_call':True,
                 'observed_at':self.store.clock(),'policies':{'verification':self.automation.get(session,scope_id),'promotion':self.promotion.policy_get(session,scope_id)},
                 'catalog_complete':False,'groups':{group:[contracts[name] for name in names if name in contracts] for group,names in groups.items()},
@@ -528,7 +528,7 @@ class ToolService:
                     properties[key]={'type':['integer','null'],'minimum':1}
                 elif name=='memory_context_build' and key=='cache_ids':
                     properties[key]={'type':['array','null'],'items':{'type':'string'},'maxItems':20,'uniqueItems':True}
-                elif name=='memory_context_build' and key in ('include_profile','include_l2','include_pins'):
+                elif name=='memory_context_build' and key in ('include_profile','include_l2','include_pins','include_resident_summary'):
                     properties[key]={'type':'boolean'}
                 elif name=='memory_context_build' and key in ('budget_chars','knowledge_limit'):
                     properties[key]={'type':'integer','minimum':64 if key=='budget_chars' else 1,'maximum':100000 if key=='budget_chars' else 50}

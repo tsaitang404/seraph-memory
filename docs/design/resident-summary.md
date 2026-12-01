@@ -43,3 +43,7 @@ resident_summary_evidence 记录所有选定输入的支持来源，包括模型
 当前没有系统安装、真实模型、线上/Hermes 或云权限变更。78 封存源码和包保持原样，Core 52 尚未打包。
 
 最终本地回归：后端 1561 项运行、1549 项通过、12 项可选环境跳过（ResourceWarning 按错误处理），前端 270 项、Trilium 18 项全部通过；37 项摘要/流水线/CLI 专项通过。汇总 core52-local-acceptance.json 记录关键运行文件及证据摘要，SHA-256 63cc0d432aab229d5ec28681c19d15eaa476e021e0917b3a8a625e2439027c8a。78 源码和包摘要再次确认未变；未生成 Core 52 包。
+
+## 上下文读取衔接
+
+`memory_context_build(include_resident_summary=true)` 可只读装入当前私有、有效的已有草稿，返回 seraph.memory-context/2。默认 false 保持 v1 原文合约；预览页面显式开启该模式并允许关闭。失效或预算不足回退当前有效原知识，未被草稿准确引用的固定版本继续保留。引用不保证语义完整覆盖，草稿不提升为事实或独立证据。读取无模型调用、无任务创建、无写入；不自动生成、不交付宿主文件。详见 memory-context.md。
