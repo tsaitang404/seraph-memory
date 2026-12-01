@@ -31,7 +31,8 @@ class ForgettingCatalog:
                 'source_stop_watermark':self.store.db.execute("SELECT coalesce(max(sequence),0) FROM outbox WHERE scope_id=? AND event_type='source.use_blocked'",(scope_id,)).fetchone()[0],
                 'stop_count':count,'max_requests':max_requests,'complete':count<=max_requests,'entries':entries}
             return {'catalog':catalog,'catalog_digest':digest(catalog),'metadata_only':True,'source_origin_authenticated':False}
-    def _validate(self,catalog,pin,scope):
+    @staticmethod
+    def _validate(catalog,pin,scope):
         try:
             if not isinstance(catalog,dict) or len(encode(catalog))>100000 or set(catalog)!={'schema','workspace_id','scope_id','source_stop_watermark','stop_count','max_requests','complete','entries'}:raise ValueError()
             if not isinstance(pin,str) or not re.fullmatch('[0-9a-f]{64}',pin) or digest(catalog)!=pin:raise ValueError()

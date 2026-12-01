@@ -78,6 +78,10 @@ def main(argv=None):
     restore=subs.add_parser('export-restore',help='Explicitly restore a verified frozen bundle to a NEW private target; does not activate services')
     restore.add_argument('--bundle',type=Path,required=True);restore.add_argument('--output-dir',type=Path,required=True)
     restore.add_argument('--restore-id',required=True);restore.add_argument('--confirm-restore',action='store_true')
+    protected=subs.add_parser('export-restore-protected',help='Restore to a NEW private target with pinned read gates on every exported scope; no service activation')
+    protected.add_argument('--bundle',type=Path,required=True);protected.add_argument('--output-dir',type=Path,required=True)
+    protected.add_argument('--restore-id',required=True);protected.add_argument('--catalogs-json',type=Path,required=True)
+    protected.add_argument('--confirm-restore',action='store_true');protected.add_argument('--confirm-read-barrier',action='store_true')
     diff=subs.add_parser('export-diff',help='Read-only accounting between verified frozen bundles; never merge or roll back')
     diff.add_argument('--baseline',type=Path,required=True);diff.add_argument('--current',type=Path,required=True)
     diff.add_argument('--output',type=Path,required=True);diff.add_argument('--verify-existing',action='store_true')
@@ -129,6 +133,10 @@ def main(argv=None):
                 fd=os.open(args.output,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
                 with os.fdopen(fd,'w') as stream:json.dump(result,stream,ensure_ascii=False,indent=2);stream.write('\n');stream.flush();os.fsync(stream.fileno())
             output={**result['summary'],'report_verified_existing':args.verify_existing,'automatic_merge_performed':False,'ready_for_rollback':False}
+        elif args.command=='export-restore-protected':
+            from .protected_restore import ProtectedRestore
+            output=ProtectedRestore().restore(bundle=args.bundle,output_dir=args.output_dir,restore_id=args.restore_id,
+                catalogs=load_json(args.catalogs_json),confirm_restore=args.confirm_restore,confirm_read_barrier=args.confirm_read_barrier)
         elif args.command=='export-restore':
             from .frozen_restore import FrozenRestore
             output=FrozenRestore().restore(bundle=args.bundle,output_dir=args.output_dir,
