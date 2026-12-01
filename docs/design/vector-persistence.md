@@ -431,3 +431,19 @@ step 增加 use_policy=false；只有宿主显式选择该模式才应用持久�
 ## 83 包外封存结果
 
 上述Core54/55增量现已封存为0.3.0-83（Core55）并完成本地包验收，取代此前各段“尚未打包”的开发阶段状态；线上未部署、索引读取仍默认关闭。makepkg内1842项运行、1829通过/13可选跳过，前端331、Trilium18；实际解包613项无跳过、108个平台模块来源核实；本机宿主11项无跳过。实际82(Core53)→83(Core55)非空升级保留148张原表行摘要、inode和画像/缓存/摘要/审核历史，支持旧L3 revision1/当前L2 revision2与显式索引重建恢复，旧82新开连接拒绝55。详细边界及不可变摘要见 docs/design/arch-package.md 的83验收段和 artifacts/packaging/package83-acceptance.json，不把此结果当成线上或真实容量验收。
+
+## 83 之后的源码增量：宿主显式启用索引读取
+
+ToolService 新增 lexical_index_enabled=false，严格只接受布尔值。仅显式true才构造同一PlatformStore的CanonicalLexicalIndex，注入普通memory_search、VectorIndex关键词分支和MemoryContext的L3/L2关键词召回。服务与网页serve入口新增 --enable-lexical-index，默认不带开关保持完整扫描。不在服务构造或查询时初始化、重建、排队、修复或启动worker；此开关不改变维护策略、模型网络、身份、权限或持久配置。Core仍55，无数据库迁移。83封存包不含这个后续开关，不覆盖包或其源码。
+
+VectorIndex 复用带候选参数的Retrieval，但语义召回的_eligible调用仍没有词法terms，遍历完整授权/合格集合；只有融合中的关键词分支可缩小候选。关键词零命中不会排除语义同义词，显式semantic仍需要原模型配置/网络开关，不因索引开关静默降级。MemoryContext保留固定知识、画像、L1及完整条目预算规则，只对原关键词召回传入候选。所有路径仍在原事务内先授权，再执行源/可信度/人工隔离/有效期/采信及结构冲突等原始知识检查。
+
+现有候选守卫继续在未就绪、代次/规范化失配、短词/不适合索引项、预算超限或SQLite FTS访问错误时返回None，完整扫描，不能把回退当作零命中，也不截断候选漏掉结果。不在每次查询认证任意静默篡改；startup与显式维护认证边界不变。启用只允许使用合格候选，不声称每个查询都用了FTS或达到容量门槛；共享单连接事务锁也未变更，本轮不是十并发HTTP性能验证。
+
+memory_capabilities增加仅表示当前宿主选择的retrieval_runtime（lexical_candidates_enabled/fallback/does_not_grant_authority）；普通read账号可看自身请求的模式，不暴露全库覆盖/计数。owner-only维护inspect的retrieval_enabled反映当前ToolService开关，与检查点、维护偏好/worker状态分开。保存策略的历史回执retrieval_enabled=false仍保留原“本操作没有启用检索”的效果保证，不能据该收据推断当前宿主模式；读取inspect/capabilities核实当前配置。页面接受布尔运行模式并单独显示启用和完整回退条件，不增加远程启用按钮。
+
+11项新增专项：实际回环HTTP的搜索/混合关键词/上下文均观察到候选调用，完整响应与默认扫描相同且无写入；准确旧L3 revision1/当前L2 revision2；短词、脏代次、超预算和缺FTS完整回退；私有范围及即时撤权在候选前拒绝；索引ready也不越过源修订失效；语义同义词在关键词零命中时保留。另实际进程验证服务CLI默认/显式开关、SIGTERM清理且不建索引/任务；网页serve入口通过真实本地Cookie/CSRF会话读取模式和未就绪回退（信号服务循环仅替换为受控测试线程，不绕过账号认证）。证据 host-index-opt-in-final-tests.txt，严格ResourceWarning模式，无跳过。
+
+332项完整前端回归通过（host-index-opt-in-frontend.txt）。真实浏览器仅访问独立本地合成夹具，显示维护偏好关闭而宿主允许加速，并明确未就绪/短词/超范围仍完整扫描、worker未观察；截图 artifacts/retrieval-capacity/host-index-opt-in-preview.jpg。临时标签和夹具监听已关闭，没有连接真实账号或服务。
+
+最终全量重跑1853项，1840通过、13项既有可选环境跳过（host-index-opt-in-final-full-python.txt）；补强“实际返回精确候选集合”断言后11项专项再次全通过（host-index-opt-in-final-tests.txt），332项前端全通过。日志无ResourceWarning或未关闭资源异常。首次全量进程曾以143终止，原因未证实，原记录 host-index-opt-in-full-python.txt 保留且不计通过；确认该进程终止、关闭临时预览后才单独重跑，没有把观察超时当作终止。集合重叠，不累加。83包与验收收据摘要仍为已封存值；本源码增量未重新打包、推送或部署，Hermes未改动。

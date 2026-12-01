@@ -5,7 +5,9 @@ from .lexical_policy import LexicalSchedulePolicy
 from .lexical_index import NORMALIZATION_VERSION
 
 class LexicalMaintenanceTools:
-    def __init__(self,store):
+    def __init__(self,store,*,retrieval_enabled=False):
+        if type(retrieval_enabled) is not bool:raise ValueError('Boolean retrieval switch required')
+        self.retrieval_enabled=retrieval_enabled
         self.store=store;self.jobs=LexicalMaintenanceJobs(store);self.policy=LexicalSchedulePolicy(store)
 
     def policy_get(self,session,scope_id,*,policy_revision=None):
@@ -28,7 +30,7 @@ class LexicalMaintenanceTools:
                 jobs.append({'job_id':job['id'],'state':job['state'],'mode':job['payload'].get('mode') if verified else None,
                     'fencing_token':job['fencing_token'],'error_code':job['error_code'],'provenance_verified':verified})
             return {'schema':'seraph.lexical-maintenance/1','scope_id':scope_id,'anchor_configured':anchor==scope_id,
-                    'checkpoint_current':current,'read_only':True,'worker_observed':False,'retrieval_enabled':False,
+                    'checkpoint_current':current,'read_only':True,'worker_observed':False,'retrieval_enabled':self.retrieval_enabled,
                     'jobs':jobs,'jobs_limit':25,'job_list_complete':len(rows)<25}
 
     def enqueue(self,session,scope_id,*,mode='refresh',operation_id):

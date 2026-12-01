@@ -26,3 +26,9 @@ test('existing settings controller mounts the maintenance card in the current sc
  const ui=createSettingsUI({view,scopeId:'scope',element:e,button:(label,click)=>Object.assign(e('button',label),{click}),message:()=>{},call:async(name,args)=>{calls.push({name,args});if(name in values)return structuredClone(values[name]);throw Error('NOT_FOUND');}});
  await ui.render();assert.match(text(view),/搜索索引维护/);assert.match(text(view),/语言模型与 Embedding/);assert.ok(calls.some(c=>c.name==='lexical_policy_get'));assert.equal(calls.some(c=>c.name==='lexical_policy_configure'),false);ui.deactivate();
 });
+test('explicitly enabled host mode is shown separately from maintenance preferences',async()=>{
+ const f=await fixture({lexical_maintenance_inspect:()=>({...snapshot(),retrieval_enabled:true})});
+ assert.match(text(f.body),/本服务已显式允许索引候选加速/);assert.match(text(f.body),/未就绪、短词或范围超限时仍完整扫描/);
+ assert.equal(f.find('按已保存策略维护索引').checked,false);assert.equal(f.find('预览索引维护策略').disabled,false);
+ assert.equal(f.calls.some(c=>c.name==='lexical_policy_configure'),false);
+});

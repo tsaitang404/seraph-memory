@@ -38,8 +38,8 @@ class Retrieval:
         self.store = store
         if candidate_index is not None and getattr(candidate_index,'store',None) is not store:
             raise ValueError('Candidate index must use the same store and transaction.')
-        # Explicit prototype injection only; normal service callers stay on the
-        # canonical scan until migration/maintenance lifecycle is integrated.
+        # Trusted host opt-in only. Authorization and canonical gates remain
+        # inside the read transaction; unsuitable candidates require full scan.
         self.candidate_index = candidate_index
 
     def search(self, session, scope_id, *, query, layer='L2', limit=20, cursor=None, min_confidence=None):

@@ -191,6 +191,7 @@ def main(argv=None):
     parser.add_argument('--origin');parser.add_argument('--port',type=int,default=8788)
     parser.add_argument('--session-days',type=int,default=90)
     parser.add_argument('--enable-gateway-routing',action='store_true')
+    parser.add_argument('--enable-lexical-index',action='store_true',help='Explicit lexical candidate reads with canonical fallback; never starts maintenance')
     parser.add_argument('--gateway-secrets',type=Path,help='Existing outbound credential reference map; never inbound OAuth tokens')
     parser.add_argument('--gateway-timeout',type=float,default=60)
     parser.add_argument('--gateway-cleanup-timeout',type=float,default=2)
@@ -230,7 +231,7 @@ def main(argv=None):
         elif args.oauth_owner or args.oauth_registration:raise ValueError('OAuth is not enabled')
         from .service import load_secret_map
         resolver=(lambda ref:load_secret_map(args.gateway_secrets).get(ref)) if args.gateway_secrets else None
-        service=ToolService(store,[],gateway_routing_enabled=args.enable_gateway_routing,gateway_resolver=resolver,gateway_timeout=args.gateway_timeout,gateway_cleanup_timeout=args.gateway_cleanup_timeout)
+        service=ToolService(store,[],lexical_index_enabled=args.enable_lexical_index,gateway_routing_enabled=args.enable_gateway_routing,gateway_resolver=resolver,gateway_timeout=args.gateway_timeout,gateway_cleanup_timeout=args.gateway_cleanup_timeout)
         upstream_authorization=None
         if args.upstream_oauth_config:
             from .upstream_oauth import endpoint

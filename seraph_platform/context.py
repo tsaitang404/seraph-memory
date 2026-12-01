@@ -7,7 +7,8 @@ from .privacy import mask_credential_lines
 
 
 class MemoryContext:
-    def __init__(self,store):self.store=store
+    def __init__(self,store,*,candidate_index=None):
+        self.store=store;self.retrieval=Retrieval(store,candidate_index=candidate_index)
 
     def build(self,session,scope_id,*,task,cache_ids=None,budget_chars=8000,include_profile=True,include_l2=False,include_pins=True,include_resident_summary=False,knowledge_limit=20):
         task=text(task,'task',500)
@@ -87,7 +88,7 @@ class MemoryContext:
                     omitted.append({'section':'L1','ref':ref,'reason':'PROFILE_CONFIGURATION'});continue
                 append('L1',cache['content'],ref,name=cache['name'],authority='working_memory',
                     content_origin=cache['content_origin'],truth_assessed=False)
-            retrieval=Retrieval(self.store)
+            retrieval=self.retrieval
             for layer in (['L3','L2'] if include_l2 else ['L3']):
                 result=retrieval.search(session,scope_id,query=task,layer=layer,limit=knowledge_limit)
                 searches.append({'layer':layer,'method':result['method'],'total':result['total'],

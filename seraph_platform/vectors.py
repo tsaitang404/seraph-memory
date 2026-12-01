@@ -19,8 +19,9 @@ def unit_vector(values, dimensions):
 
 
 class VectorIndex:
-    def __init__(self, store, *, transport=None):
+    def __init__(self, store, *, transport=None, candidate_index=None):
         self.store=store
+        self.retrieval=Retrieval(store,candidate_index=candidate_index)
         self.transport=ModelTransport() if transport is None else transport
         self.configuration=ModelConfiguration(store)
 
@@ -41,7 +42,7 @@ class VectorIndex:
         if credential_like(encode(record['body'])):
             fail('CREDENTIAL_CONTENT','Credential-marked knowledge cannot be sent for embedding.')
         from .trust import EvidenceTrust
-        trust=EvidenceTrust(self.store);retrieval=Retrieval(self.store)
+        trust=EvidenceTrust(self.store);retrieval=self.retrieval
         for evidence in record['evidence']:
             row=self.store.db.execute('SELECT current_revision FROM sources WHERE scope_id=? AND id=?',(scope,evidence['source_id'])).fetchone()
             if row and retrieval._source_eligible(scope,evidence['source_id'],evidence['source_revision'],row[0],trust):return
@@ -107,7 +108,7 @@ class VectorIndex:
         if type(use_semantic) is not bool or type(limit) is not int or not 1<=limit<=100 or type(candidate_limit) is not int or not 1<=candidate_limit<=100 or (use_semantic and candidate_limit<limit):
             fail('INPUT_INVALID','Use an explicit semantic switch and bounded candidate limit at least as large as result limit.')
         if not use_semantic:
-            lexical=Retrieval(self.store).search(session,scope_id,query=query,layer=layer,limit=limit,min_confidence=min_confidence)
+            lexical=self.retrieval.search(session,scope_id,query=query,layer=layer,limit=limit,min_confidence=min_confidence)
             return {**lexical,'schema':'seraph.hybrid-search/1','scope_id':scope_id,'model_called':False,'score_type':'lexical_occurrences','score_is_confidence':False,
                 'total_kind':'lexical_matches','complete_recall':False,'requires_refresh_before_reuse':True,'read_only':True,'pagination_tool':'memory_search'}
         return self._search(session,scope_id,query=query,layer=layer,limit=limit,min_confidence=min_confidence,fusion_candidates=candidate_limit)
@@ -131,7 +132,7 @@ class VectorIndex:
         with self.store.transaction():
             self.store._authorize(session,scope_id,'read')
             self._configuration(session,scope_id,config['revision'])
-            eligible=Retrieval(self.store)._eligible(session,scope_id,layer,min_confidence)
+            eligible=self.retrieval._eligible(session,scope_id,layer,min_confidence)
             found=[]
             for record in eligible:
                 row=self.store.db.execute('SELECT * FROM assertion_vectors WHERE scope_id=? AND assertion_id=? AND assertion_revision=? AND embedding_generation=?',
@@ -145,7 +146,7 @@ class VectorIndex:
             found.sort(key=lambda r:(-r['score'],r['assertion_id']))
             if fusion_candidates is not None:
                 # Both rankings share this post-network transaction and the same eligibility guards.
-                lexical=Retrieval(self.store).search(session,scope_id,query=query,layer=layer,limit=fusion_candidates,min_confidence=min_confidence)
+                lexical=self.retrieval.search(session,scope_id,query=query,layer=layer,limit=fusion_candidates,min_confidence=min_confidence)
                 merged={}
                 for method,rows in (('lexical',lexical['items']),('semantic',found[:fusion_candidates])):
                     for rank,record in enumerate(rows,1):

@@ -48,8 +48,12 @@ class Credential:
 
 class ToolService:
     def __init__(self, store, credentials, *, model_transport=None,legacy_http_bindings=None,
-                 trilium_resolver=None,trilium_read_enabled=False,trilium_write_enabled=False,gateway_routing_enabled=False,gateway_resolver=None,gateway_client_factory=None,gateway_timeout=60,gateway_cleanup_timeout=2,credential_lookup=None):
+                 trilium_resolver=None,trilium_read_enabled=False,trilium_write_enabled=False,gateway_routing_enabled=False,gateway_resolver=None,gateway_client_factory=None,gateway_timeout=60,gateway_cleanup_timeout=2,credential_lookup=None,lexical_index_enabled=False):
+        if type(lexical_index_enabled) is not bool:raise ValueError('Explicit boolean lexical index switch required')
         self.store = store
+        self.lexical_index_enabled=lexical_index_enabled
+        from .lexical_canonical import CanonicalLexicalIndex
+        self.lexical_index=CanonicalLexicalIndex(store) if lexical_index_enabled else None
         self.credentials = tuple(credentials)
         if credential_lookup is not None and not callable(credential_lookup):raise ValueError("A trusted credential lookup is required")
         self.credential_lookup=credential_lookup
@@ -59,7 +63,7 @@ class ToolService:
         self.legacy_http=LegacyHTTP(store,self.credentials,legacy_http_bindings) if legacy_http_bindings is not None else None
         from .maintenance import ScopeMaintenance
         self.maintenance = ScopeMaintenance(store)
-        self.retrieval = Retrieval(store)
+        self.retrieval = Retrieval(store,candidate_index=self.lexical_index)
         from .conflicts import KnowledgeConflicts
         self.conflicts = KnowledgeConflicts(store)
         from .predicate_policy import PredicatePolicy
@@ -76,20 +80,20 @@ class ToolService:
         self.verification = Verification(store)
         self.automation = AutomationPolicy(store)
         self.models = ModelConfiguration(store)
-        self.vectors = VectorIndex(store,transport=model_transport)
+        self.vectors = VectorIndex(store,transport=model_transport,candidate_index=self.lexical_index)
         self.extraction = Extraction(store,transport=model_transport)
         self.pipeline = PipelineWorker(store,transport=model_transport)
         self.skills = SkillRegistry(store)
         self.caches = MemoryCache(store,transport=model_transport)
         from .context import MemoryContext
-        self.memory_context=MemoryContext(store)
+        self.memory_context=MemoryContext(store,candidate_index=self.lexical_index)
         from .context_pins import ContextPins
         self.context_pins=ContextPins(store)
         from .resident_summary import ResidentSummary
         from .resident_policy import ResidentPolicy
         self.resident_policy=ResidentPolicy(store)
         from .lexical_tools import LexicalMaintenanceTools
-        self.lexical_maintenance=LexicalMaintenanceTools(store)
+        self.lexical_maintenance=LexicalMaintenanceTools(store,retrieval_enabled=lexical_index_enabled)
         self.resident_summary=ResidentSummary(store,transport=model_transport)
         self.trust = EvidenceTrust(store)
         from .entity_identity import EntityIdentity
@@ -497,6 +501,7 @@ class ToolService:
             contracts={item['name']:item for item in self.descriptors()}
             return {'schema':'seraph.memory-capabilities/1','scope_id':scope_id,
                 'core_schema_version':self.store.SCHEMA_VERSION,'context_output_contracts':['seraph.memory-context/1','seraph.memory-context/2'],'read_only':True,
+                'retrieval_runtime':{'lexical_candidates_enabled':self.lexical_index_enabled,'fallback':'canonical_scan','does_not_grant_authority':True},
                 'permissions_authorized_now':permissions,'permissions_rechecked_per_call':True,
                 'observed_at':self.store.clock(),'policies':{'verification':self.automation.get(session,scope_id),'promotion':self.promotion.policy_get(session,scope_id)},
                 'catalog_complete':False,'groups':{group:[contracts[name] for name in names if name in contracts] for group,names in groups.items()},
@@ -904,6 +909,7 @@ def main(argv=None):
     parser.add_argument('--credentials', required=True, type=Path, help='Private JSON containing token digests, principal IDs, scope ceilings and finite expiry')
     parser.add_argument('--port', type=int, default=8766)
     parser.add_argument('--enable-model-network',action='store_true')
+    parser.add_argument('--enable-lexical-index',action='store_true',help='Opt in to certified lexical candidates for search/context; unready or unsuitable queries fall back to canonical scans. Does not start maintenance.')
     parser.add_argument('--model-secrets',type=Path)
     parser.add_argument('--enable-trilium-read',action='store_true',help='Allow administrator observation through configured existing Trilium instances; never enables remote writes')
     parser.add_argument('--enable-trilium-write',action='store_true',help='Explicitly permit trusted queued CAS delivery; also requires --enable-trilium-read and a writable connection')
@@ -928,7 +934,7 @@ def main(argv=None):
         transport = ModelTransport(enabled=args.enable_model_network,resolve_secret=lambda ref:secrets.get(ref))
         bindings=None if args.legacy_http_bindings is None else load_legacy_http_bindings(args.legacy_http_bindings)
         trilium_secrets = None if args.trilium_secrets is None else load_secret_map(args.trilium_secrets)
-        service = ToolService(store, credentials, model_transport=transport,legacy_http_bindings=bindings,
+        service = ToolService(store, credentials, model_transport=transport,legacy_http_bindings=bindings,lexical_index_enabled=args.enable_lexical_index,
             trilium_resolver=None if trilium_secrets is None else lambda ref:trilium_secrets.get(ref),
             trilium_read_enabled=args.enable_trilium_read,trilium_write_enabled=args.enable_trilium_write,gateway_routing_enabled=args.enable_gateway_routing,gateway_resolver=(lambda ref:load_secret_map(args.gateway_secrets).get(ref)) if args.gateway_secrets else None,gateway_timeout=args.gateway_timeout,gateway_cleanup_timeout=args.gateway_cleanup_timeout)
         vault,providers=open_host_vault(service,args,resolve_secret=service.gateway_router._resolver)
