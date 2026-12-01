@@ -69,9 +69,28 @@ class Verification:
                 used+=len(encode(counterpart).encode())
                 if used>524288:complete=False;break
                 counterparts.append(counterpart)
+            records=[record]+[item['record'] for item in counterparts]
+            heads=[]
+            for key in sorted({item['assertion_id'] for item in records}):
+                current=self.store.db.execute('SELECT current_revision FROM assertions WHERE scope_id=? AND id=?',(scope_id,key)).fetchone()
+                reviewer=self.store.db.execute('SELECT revision FROM review_heads WHERE scope_id=? AND assertion_id=?',(scope_id,key)).fetchone()
+                acceptance=self.store.db.execute('SELECT revision FROM acceptances WHERE scope_id=? AND assertion_id=?',(scope_id,key)).fetchone()
+                heads.append([key,current[0],reviewer[0] if reviewer else 0,acceptance[0] if acceptance else 0])
+            refs=sorted({(ref['source_id'],ref['source_revision']) for item in records for ref in item['evidence']})
+            sources=[]
+            for key,version in refs[:98]:
+                current=self.store.db.execute('SELECT current_revision FROM sources WHERE scope_id=? AND id=?',(scope_id,key)).fetchone()
+                attestation=self.store.db.execute('SELECT revision FROM source_attestation_heads WHERE scope_id=? AND source_id=?',(scope_id,key)).fetchone()
+                blocked=self.store.db.execute('SELECT 1 FROM forgetting_source_blocks WHERE scope_id=? AND source_id=? AND source_revision=?',(scope_id,key,version)).fetchone()
+                sources.append([key,version,current[0] if current else None,attestation[0] if attestation else 0,bool(blocked)])
+            binding_complete=len(refs)<=98
+            snapshot=digest({'method':'visible-direct-heads/v1','job_id':job_id,'fencing_token':job['fencing_token'],
+                'assertion':record,'review':review,'structural':structural,'counterparts':counterparts,
+                'counterparts_complete':complete,'heads':heads,'sources':sources,'binding_complete':binding_complete})
             return {'job_id':job_id,'state':job['state'],
                     'task_versions_current':matches,'assertion':record,'review':review,
                     'structural_conflicts':structural,'counterparts':counterparts,'counterpart_snapshot_complete':complete,
+                    'context_digest':snapshot,'context_digest_method':'visible-direct-heads/v1','context_binding_complete':binding_complete,
                     'verified_contradiction':False,
                     'guidance':'Inspect archived evidence and current counterparts; this snapshot does not claim truth, grant a lease, approve an assessment or resolve conflicts. Report only under the current task lease; stale tasks cannot apply an assessment.'}
 
@@ -176,6 +195,11 @@ class Verification:
                         if (skill['manifest']['purpose']!='verify' or skill['content_digest']!=pin['content_digest']
                                 or hashlib.sha256(instructions_for_skill(skill['manifest'],model_provenance['recipe']).encode()).hexdigest()!=model_provenance['instructions_sha256']):
                             fail('SKILL_INTEGRITY','Verification Skill provenance differs from the published release.')
+                if model_provenance is not None and 'context_digest' in model_provenance:
+                    current_context=self.context(session,scope_id,job_id)
+                    if not current_context['context_binding_complete']:fail('CONTEXT_INPUT_LIMIT','Visible context exceeds the input binding budget.')
+                    if current_context['context_digest']!=model_provenance['context_digest']:
+                        fail('REVISION_CONFLICT','Verification context changed before report commit.')
                 payload=job['payload']
                 record=self.store.get_assertion(session,scope_id,payload['assertion_id'])
                 attached={(r['source_id'],r['source_revision']) for r in record['evidence']}

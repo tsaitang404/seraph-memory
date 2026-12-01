@@ -132,6 +132,34 @@ class PromotionConflictTests(unittest.TestCase):
         self.assertFalse(context['structural_conflicts']['verified_contradiction'])
         self.assertEqual(f.store.db.total_changes,before)
 
+    def test_report_context_binding_rejects_changed_counterevidence_outside_original_task_inputs(self):
+        import hashlib
+        from seraph_platform.verification import Verification
+        from seraph_platform.models import ModelConfiguration
+        from seraph_platform.skills import SkillRegistry
+        from seraph_platform.verification_model import instructions_for_skill,RECIPE
+        from test_model_transport import configuration
+        f=self.f;f.ready()
+        counter=f.store.record_source(f.admin,f.scope,system='opposition',external_id='separate',content='Fictional opposition',operation_id='separate-counter-source')
+        f.attest(counter,'opposition')
+        f.store.create_assertion(f.admin,f.scope,body={**f.body,'text':'Fictional opposing assertion','polarity':'negative'},source_id=counter['source_id'],source_revision=1,operation_id='separate-counter-claim')
+        KnowledgeReview(f.store).feedback(f.admin,f.scope,f.id,assertion_revision=1,kind='uncertain',reason='Inspect opposition',operation_id='bind-feedback')
+        ModelConfiguration(f.store).configure(f.admin,f.scope,values=configuration(),expected_revision=0,reason='Synthetic metadata',operation_id='bind-model')
+        api=Verification(f.store);job=api.claim(f.admin,f.scope);context=api.context(f.admin,f.scope,job['id'])
+        self.assertEqual(len(context['counterparts']),1)
+        skill=SkillRegistry(f.store).get(f.admin,f.scope,'memory.verify')
+        provenance={'schema':'seraph.verification-model/1','model_revision':1,'recipe':RECIPE,'instructions_sha256':hashlib.sha256(instructions_for_skill(skill['manifest']).encode()).hexdigest(),'skill':{'skill_id':'memory.verify','revision':0,'content_digest':skill['content_digest']},'context_digest':context['context_digest']}
+        f.store.record_source(f.admin,f.scope,system='opposition',external_id='separate',content='Changed fictional opposition',expected_revision=1,operation_id='changed-counter-source')
+        self.assertTrue(api.queue._input_current(f.scope,job['kind'],job['payload'],job['input_versions']))
+        self.assertNotEqual(api.context(f.admin,f.scope,job['id'])['context_digest'],context['context_digest'])
+        before=f.store.db.total_changes
+        with self.assertRaises(PlatformError) as error:
+            api.report(f.admin,f.scope,job['id'],job['fencing_token'],outcome='uncertain',confidence=.2,evidence=[{'source_id':f.a['source_id'],'source_revision':1}],reason='Old context proposal',model_provenance=provenance)
+        self.assertEqual(error.exception.code,'REVISION_CONFLICT')
+        self.assertEqual(f.store.db.total_changes,before)
+        self.assertEqual(api.get(f.admin,f.scope,job['id'])['state'],'running')
+        self.assertEqual(f.store.db.execute("SELECT count(*) FROM jobs WHERE kind='knowledge.adjudicate'").fetchone()[0],0)
+
     def test_opposite_candidate_immediately_hides_auto_l3_without_recursion_or_writes(self):
         f=self.f;f.ready();other=self.counterpart(f,polarity='negative');before=f.store.db.total_changes
         report=f.promotion.check(f.agent,f.scope,f.id)

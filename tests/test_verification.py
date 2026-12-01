@@ -63,6 +63,16 @@ class VerificationTests(ReviewTests):
         for args in ({'limit':True},{'limit':101},{'state':'unknown'},{'stage':'other'}):
             with self.assertRaises(PlatformError):self.verification.list(self.agent,self.scope,**args)
 
+    def test_context_binding_ignores_heartbeat_but_tracks_lease_generation(self):
+        job=self.verification.claim(self.agent,self.scope,lease_seconds=5)
+        original=self.verification.context(self.agent,self.scope,job['id'])
+        self.verification.heartbeat(self.agent,self.scope,job['id'],job['fencing_token'],lease_seconds=10)
+        self.assertEqual(self.verification.context(self.agent,self.scope,job['id'])['context_digest'],original['context_digest'])
+        self.store.clock=lambda:1800000020
+        replacement=self.verification.claim(self.other,self.scope)
+        self.assertGreater(replacement['fencing_token'],job['fencing_token'])
+        self.assertNotEqual(self.verification.context(self.other,self.scope,job['id'])['context_digest'],original['context_digest'])
+
     def report(self,session,job,**kwargs):
         values=dict(outcome='verified',confidence=.9,evidence=[{'source_id':self.source['source_id'],'source_revision':1}],reason='Source checked')
         values.update(kwargs)
@@ -145,6 +155,7 @@ class VerificationTests(ReviewTests):
 def load_tests(loader,tests,pattern):
     return unittest.TestSuite(VerificationTests(name) for name in (
         'test_context_is_read_only_and_reports_stale_versions',
+        'test_context_binding_ignores_heartbeat_but_tracks_lease_generation',
         'test_list_is_scoped_paginated_filtered_and_read_only',
         'test_context_invalidates_adjudication_when_bound_source_changes',
         'test_worker_proposal_then_privileged_adjudication',

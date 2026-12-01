@@ -217,4 +217,13 @@ class VerificationModelTests(unittest.TestCase):
         result=client.call('verification_report',{'job_id':job['id'],'fencing_token':job['fencing_token'],**proposal})
         self.assertEqual(result['state'],'succeeded');self.assertFalse(result['result']['applied'])
 
+    def test_bound_recipe_without_context_digest_is_rejected_before_writes(self):
+        client=self.f.f.client;context,evidence=self.context()
+        proposal=self.adapter()(context,evidence,lambda:None)
+        del proposal['model_provenance']['context_digest']
+        job=client.call('verification_get',{'job_id':context['job_id']})
+        before=self.f.f.fixture.store.db.total_changes
+        with self.assertRaises(ClientError):client.call('verification_report',{'job_id':job['id'],'fencing_token':job['fencing_token'],**proposal})
+        self.assertEqual(self.f.f.fixture.store.db.total_changes,before)
+
 def load_tests(loader,tests,pattern):return loader.loadTestsFromTestCase(VerificationModelTests)
