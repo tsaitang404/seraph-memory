@@ -336,6 +336,7 @@ class ToolService:
             'extraction_get': (self.extraction.get, 'Read extraction state, ingested claim IDs, evidence review items and failures. Success does not mean all proposals were approved.'),
             'extraction_run_one': (self.extraction.run_one, 'Process at most one extraction job using the host-enabled model adapter. Requires read, write and work; no accept or L3 side effects.'),
             'vector_build': (self.vectors.build, 'Build a revision and model-generation bound embedding. Network execution is disabled unless the host explicitly supplies a model transport; saving configuration alone does not enable it.'),
+            'memory_hybrid_search':(self.vectors.hybrid_search,'Explicit lexical/vector rank fusion. Defaults use_semantic=false: lexical only and no provider call. Opt-in semantic query requires host-enabled embedding; no silent failure fallback. Both rankings share post-provider scope/source/time/review guards and exact model generation. RRF scores and component relevance are not confidence. Candidate-union totals are bounded, unindexed/truncated coverage is explicit, not complete recall. No writes or automatic acceptance.'),
             'memory_semantic_search': (self.vectors.search, 'Cosine retrieval with the same scope, evidence, validity and review guards as lexical search. Reports unindexed coverage; does not claim complete recall.'),
             'model_configuration_get': (self.models.get, 'Read per-scope language and embedding metadata, credential references and embedding generation. No credential values are returned.'),
             'model_configuration_configure': (self.models.configure, 'Administrator-only versioned model metadata update. Supply credential references, never API keys. Saving metadata does not execute a network call.'),
@@ -480,8 +481,8 @@ class ToolService:
             groups={
                 'context':['resident_policy_get','resident_policy_configure','resident_summary_refresh','resident_summary_enqueue','resident_summary_get','memory_context_build','context_pins_inspect','context_pins_get','context_pins_set','profile_context','profile_selection_get'],
                 'L1':['memory_cache_list','memory_cache_get','memory_cache_write','cache_workbench_process','cache_manual_summary','cache_processing_get'],
-                'L2':['extraction_link_correction_preview','extraction_link_correction','memory_search','knowledge_detail','knowledge_feedback','knowledge_assess','extraction_list','extraction_review_preview','extraction_review_resolve'],
-                'L3':['knowledge_graph','knowledge_edit','knowledge_promote','graph_entity_edit'],
+                'L2':['memory_hybrid_search','memory_semantic_search','extraction_link_correction_preview','extraction_link_correction','memory_search','knowledge_detail','knowledge_feedback','knowledge_assess','extraction_list','extraction_review_preview','extraction_review_resolve'],
+                'L3':['memory_hybrid_search','memory_semantic_search','knowledge_graph','knowledge_edit','knowledge_promote','graph_entity_edit'],
                 'verification':['verification_list','verification_claim','verification_context','verification_report']}
             contracts={item['name']:item for item in self.descriptors()}
             return {'schema':'seraph.memory-capabilities/1','scope_id':scope_id,
@@ -537,6 +538,10 @@ class ToolService:
                     properties[key]={'type':'object','additionalProperties':False,'properties':{'enabled':{'type':'boolean'},'min_interval_seconds':{'type':'integer','minimum':0,'maximum':86400}},'required':['enabled','min_interval_seconds']}
                 elif name=='context_pins_get' and key=='selection_revision':
                     properties[key]={'type':['integer','null'],'minimum':1}
+                elif name=='memory_hybrid_search' and key=='use_semantic':
+                    properties[key]={'type':'boolean'}
+                elif name=='memory_hybrid_search' and key=='candidate_limit':
+                    properties[key]={'type':'integer','minimum':1,'maximum':100}
                 elif name=='memory_context_build' and key=='cache_ids':
                     properties[key]={'type':['array','null'],'items':{'type':'string'},'maxItems':20,'uniqueItems':True}
                 elif name=='memory_context_build' and key in ('include_profile','include_l2','include_pins','include_resident_summary'):

@@ -41,3 +41,21 @@ ToolService 可由宿主显式注入模型 transport；默认 transport 网络�
 公共隐私检查识别凭据标签和常见明文密钥格式；提取/压缩前完整掩蔽 PEM 私钥块，
 保留 Unicode 位置及原文归档。该规则仍不是完整的秘密分类系统，历史既有向量
 不会被绕过不可变约束直接删除，普通召回继续执行相同保护。
+
+## 显式关键词/向量排名融合（81 封存后的源码增量）
+
+新增 memory_hybrid_search，仍按同一 scope、L2 当前版本或 L3 准确接受版本检索。默认 use_semantic=false，直接委托既有词法检索，不要求模型配置、不调用提供方；schema=seraph.hybrid-search/1、method=lexical、model_called=false。此分支保留原词法分页游标，pagination_tool=memory_search；继续分页应使用同一参数的 memory_search，不把游标传给不支持分页的混合接口。
+
+显式 use_semantic=true 才调用已由宿主启用的 Embedding，一次有界查询（1–500 字符）只生成一次查询向量。凭据样式查询在发送前拒绝，提供方未启用/未配置/失败时原样报安全错误，不静默返回不完整词法结果。查询不落库、不创建任务、事实或模型摘要，不修改置信度/采信。旧 memory_search、memory_semantic_search 和 Hermes 默认预取不改为混合模式。
+
+提供方调用在数据库事务外；读模型配置时检查调用方是否已有外层事务，有则以 MODEL_TRANSACTION 拒绝语义查询，防止外层写锁跨网络保留。返回后重查 read 权限和准确模型配置修订。在同一事务中读取语义候选及词法候选，两者共用既有证据、时间、来源停止、隔离、审核、撤回与冲突保护。期间变更来源按最新有效性过滤；期间变更模型或撤销权限则拒绝结果。不能据此声称已取消先前发出的查询。
+
+融合使用固定 RRF k=60：每条候选分数为各路 1/(60+rank) 的和，以 assertion_id+revision 合并，再按分数、ID、修订稳定排序。score_type=reciprocal_rank / score_is_confidence=false，retrieval 明列各路 rank、原 score 和类型（lexical_occurrences / cosine）。confidence、审核和结构冲突警告原样保留，未知仍为 null；min_confidence 对两路应用同一过滤规则。排名融合不是知识唯一性合并，也不把相关度提升为真实性。
+
+每路 candidate_limit 默认 50，1–100 且不得小于 limit；limit 默认 20、最多 100。返回 total_kind=ranked_candidate_union 的 total 只数本次两路截断候选的去重并集，不是空间总知识量。lexical_total 为当前词法匹配数，semantic_total 为有效且当前代有索引的记录数，eligible/unindexed、candidates_truncated、results_truncated 单独报告，complete_recall 永远 false。混合结果没有下一页游标；新调用会重新执行查询向量。当前仍对有效向量做精确扫描，候选上限不等于扫描上限，未证明 10 万断言容量或延迟目标，也没有真实模型质量校准。
+
+L2/L3 的 memory_capabilities 索引补入混合及独立语义工具。Hermes 仅在对应描述存在时提示显式调用与成本/置信度边界，不从隐式记忆钩子开启语义调用。当前尚无页面混合检索选项，工具可由 Agent 或已授权客户端明确使用。
+
+本地 120 项相关回归通过，包含 15 项融合专项：原词法/向量持久化、去重与分数、合成同义查询、未索引词法候选、候选截断、置信度门槛、同 ID 两层准确版本、外层事务拒绝、第二连接在提供方期间写入、来源/模型/权限变化、凭据查询与提供方失败、实际 Bearer 认证 HTTP、动态 Schema 及旧目录指引兼容。真实本地 Hermes 8 项通过，无跳过；使用当前本地源码与既有依赖解释器，未修改宿主配置。日志 hybrid-retrieval-regression.txt / hybrid-retrieval-host-tests.txt。Embedding 全为合成提供方，不是实际语义质量验收。
+
+无新增数据库迁移，保持 Core 53；此源码尚未打包、安装或部署，81 封存产物不变。没有真实提供方、线上服务、Hermes 访问或云端权限变更。

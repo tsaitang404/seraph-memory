@@ -72,6 +72,16 @@ class HermesAdapterTests(unittest.TestCase):
         denied=json.loads(self.provider.handle_tool_call('seraph_memory_context_build',{**args,'scope_id':f.private}))
         self.assertEqual(denied,{'error':'CLIENT_ARGUMENTS'})
 
+    def test_hybrid_guidance_requires_descriptor_and_never_changes_default_prefetch(self):
+        self.provider.initialize('hybrid-guidance');prompt=self.provider.system_prompt_block()
+        self.assertIn('seraph_memory_hybrid_search',prompt);self.assertIn('Do not enable semantic calls from implicit memory hooks',prompt)
+        real=self.client
+        class OlderClient:
+            def tools(self):
+                result=real.tools();return {**result,'tools':[t for t in result['tools'] if t['name']!='memory_hybrid_search']}
+        provider=NativeHermesProvider(OlderClient());provider.initialize('no-hybrid')
+        self.assertNotIn('seraph_memory_hybrid_search',provider.system_prompt_block())
+
     def test_context_guidance_is_not_advertised_for_older_tool_catalog(self):
         real=self.client
         class OlderClient:
