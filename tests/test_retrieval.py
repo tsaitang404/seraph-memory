@@ -214,6 +214,26 @@ class RetrievalTests(unittest.TestCase):
         for invalid in (float('nan'),float('inf'),float('-inf')):
             with self.assertRaises(ValueError):results_digest([{'score':invalid}])
 
+    def test_lexical_prefilter_skips_nonmatches_but_not_privacy_or_time_guards(self):
+        from unittest.mock import patch
+        from seraph_platform.privacy import credential_like
+        good,_=self.add('needle valid')
+        self.add('needle password: synthetic-placeholder-only')
+        self.add('needle expired',valid_until='2026-01-01T00:00:00Z')
+        self.add('needle future',valid_from='2099-01-01T00:00:00Z')
+        for i in range(20):self.add('unrelated '+str(i))
+        before=self.store.db.total_changes
+        with patch('seraph_platform.retrieval.credential_like',wraps=credential_like) as guard:
+            found=self.search('NEEDLE')
+            self.assertEqual(guard.call_count,4)
+            self.assertEqual([r['assertion_id'] for r in found['items']],[good['assertion_id']])
+        with self.store.transaction(read_only=True):
+            with patch('seraph_platform.retrieval.credential_like',wraps=credential_like) as guard:
+                rows=self.retrieval._eligible(self.agent,self.scope,'L2',None)
+                self.assertEqual(guard.call_count,24)  # Semantic scans still guard every candidate.
+                self.assertEqual(len(rows),21)
+        self.assertEqual(self.store.db.total_changes,before)
+
     def test_current_revision_only_and_read_has_no_business_writes(self):
         fact, source = self.add('memory old')
         self.store.revise_assertion(self.admin, self.scope, fact['assertion_id'], body={'text':'memory corrected'}, source_id=source['source_id'], source_revision=1, expected_revision=1, reason='Correction', operation_id='revise')

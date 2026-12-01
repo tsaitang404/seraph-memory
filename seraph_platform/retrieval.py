@@ -162,14 +162,14 @@ class Retrieval:
             if min_confidence is not None and (not assessed or row['review_status'] != 'verified' or row['confidence'] is None or row['confidence'] < min_confidence):
                 continue
             body = json.loads(row['body_json'])
-            # Imported evidence remains auditable, but must not enter normal Agent recall.
-            if credential_like(json.dumps(body,ensure_ascii=False)):continue
-            if any(body.get(key) and ((datetime.fromisoformat(body[key].replace('Z','+00:00')) > now) if key=='valid_from' else (datetime.fromisoformat(body[key].replace('Z','+00:00')) <= now)) for key in ('valid_from','valid_until')):
-                continue
-            # Pure lexical rejection precedes source checks; matching records still
+            # Pure lexical rejection precedes expensive gates; matching records still
             # pass every evidence gate. Semantic/conflict scans use terms=None.
             searchable = normalized(' '.join([body['text'], body.get('predicate',''), names.get(body.get('subject_id'),''), names.get(body.get('object_entity_id'),'')]))
             if terms is not None and not all(term in searchable for term in terms):
+                continue
+            # Imported evidence remains auditable, but must not enter normal Agent recall.
+            if credential_like(json.dumps(body,ensure_ascii=False)):continue
+            if any(body.get(key) and ((datetime.fromisoformat(body[key].replace('Z','+00:00')) > now) if key=='valid_from' else (datetime.fromisoformat(body[key].replace('Z','+00:00')) <= now)) for key in ('valid_from','valid_until')):
                 continue
             evidence = []
             for source in sources((row['id'],row['revision'])):
