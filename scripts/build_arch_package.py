@@ -20,6 +20,13 @@ ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/'artifacts/packaging'
 
 
+def validate_schema_documentation(core,readme):
+    schema=re.search(r"SCHEMA_VERSION = '([^']+)'",core)
+    documented=re.search(r'（schema (\d+)）',readme)
+    if not schema or not documented or schema.group(1)!=documented.group(1):
+        raise SystemExit('Package README and actual schema differ; fix metadata before sealing source.')
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--prepare-only',action='store_true')
@@ -33,6 +40,7 @@ def main():
     package=OUT/'packages'/f'{name}-{release}-any.pkg.tar.zst'
     if not args.force and (archive.exists() or package.exists()):
         raise SystemExit('This release already exists; bump the release before building changed source.')
+    validate_schema_documentation((ROOT/'seraph_platform/core.py').read_text(),(ROOT/'packaging/arch/README.package.md').read_text())
     files=[ROOT/'LICENSE',ROOT/'packaging/arch/seraph-memory-migrate',ROOT/'packaging/arch/README.package.md',ROOT/'scripts/migrate_offline.py',
            ROOT/'tests/test_platform_core.py',ROOT/'tests/test_offline_importer.py',
            ROOT/'tests/test_migration_decisions.py',ROOT/'tests/test_decision_executor.py',
@@ -44,6 +52,7 @@ def main():
     files+=sorted((ROOT/'seraph_platform/web_assets').glob('*'))
     files.append(ROOT/'packaging/arch/seraph-memory-web')
     files.append(ROOT/'scripts/validate_caddy_privacy.py')
+    files.append(ROOT/'scripts/build_arch_package.py')
     files.append(ROOT/'tests/test_trilium_editor_runtime.py')
     files.append(ROOT/'tests/test_trilium_connector.py')
     files.append(ROOT/'tests/test_trilium_connections.py')
