@@ -14,6 +14,28 @@ from seraph_platform.web_server import website,COOKIE
 
 
 class WebsiteTests(unittest.TestCase):
+    def test_authenticated_extraction_link_reuses_existing_target_without_acceptance(self):
+        from seraph_platform.extraction import Extraction
+        from seraph_platform.models import ModelConfiguration
+        from test_model_transport import configuration
+        from test_extraction import FixtureLanguage
+        old='Fictional service uses storage on the primary host.';quote='Fictional service uses storage on the primary hosts.'
+        source=self.store.record_source(self.owner,self.scope,system='fixture',external_id='link-web',content=quote,operation_id='link-web-source')
+        self.store.create_assertion(self.owner,self.scope,body={'text':old},source_id=source['source_id'],source_revision=1,operation_id='link-near')
+        ModelConfiguration(self.store).configure(self.owner,self.scope,values=configuration(),expected_revision=0,reason='Synthetic model',operation_id='link-model')
+        extraction=Extraction(self.store,transport=FixtureLanguage());job=extraction.enqueue(self.owner,self.scope,source_id=source['source_id'],source_revision=1,model_revision=1);extraction.run_one(self.owner,self.scope)
+        alternate=self.store.record_source(self.owner,self.scope,system='fixture',external_id='link-alternate',content=quote,operation_id='link-alternate')
+        target=self.store.create_assertion(self.owner,self.scope,body={'text':quote},source_id=alternate['source_id'],source_revision=1,operation_id='link-target')
+        count=self.store.db.execute('SELECT count(*) FROM assertions').fetchone()[0];token,csrf=self.login()
+        def call(name,args):return self.request('/api/call',{'name':name,'arguments':{'scope_id':self.scope,**args}},token=token,csrf=csrf)
+        status,body,_=call('extraction_review_preview',{'job_id':job['id'],'ordinal':0,'action':'link_existing','assertion_id':target['assertion_id']})
+        self.assertEqual(status,200);plan=json.loads(body)['result'];self.assertEqual(plan['blockers'],[])
+        status,body,_=call('extraction_review_resolve',{'job_id':job['id'],'ordinal':0,'action':'link_existing','assertion_id':target['assertion_id'],'preview_digest':plan['preview_digest'],'reason':'Reviewed exact identity','operation_id':'link-web-resolve'})
+        self.assertEqual(status,200);self.assertEqual(json.loads(body)['result']['linked_assertion'],target)
+        self.assertEqual(len(self.store.get_assertion(self.owner,self.scope,target['assertion_id'])['evidence']),2)
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM assertions').fetchone()[0],count)
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM acceptances').fetchone()[0],0)
+
     def test_authenticated_extraction_dismissal_preserves_report_and_updates_pending_list(self):
         from seraph_platform.extraction import Extraction
         from seraph_platform.models import ModelConfiguration

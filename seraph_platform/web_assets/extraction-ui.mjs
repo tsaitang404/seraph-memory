@@ -19,26 +19,34 @@ export async function renderExtractionReviews({body,call,element:e,button,active
    if(data?.body){section.append(e('pre',data.body.text??''));if(data.body.predicate)section.append(e('p','关系：'+data.body.predicate));}
    if(data?.evidence?.quote)section.append(e('p','原提取引用片段'),e('pre',data.evidence.quote));
    for(const id of proposal.candidate_ids||[])section.append(button('查看近似知识 '+id,()=>{if(active())openKnowledge(id);}));
-   const resolved=records.items.find(v=>v.ordinal===proposal.ordinal);if(resolved)section.append(e('p',`${resolved.action==='dismiss'?'已记录不采用':'已关联已有知识'} · ${resolved.reason}`));else{const decision=e('div');section.append(button('不采用这条提案',()=>{if(current())return dismiss(item,proposal,decision,current);}),decision);}
+   const resolved=records.items.find(v=>v.ordinal===proposal.ordinal);if(resolved)section.append(e('p',`${resolved.action==='dismiss'?'已记录不采用':'已关联已有知识'} · ${resolved.reason}`));else{const decision=e('div');section.append(button('不采用这条提案',()=>{if(current())return decisionReview(item,proposal,decision,current,'dismiss');}),button('关联已有知识',()=>link(item,proposal,decision,current)),decision);}
    parent.append(section);
   }
   if(!job.result.review.length)parent.append(e('p','此保存结果没有保留提案，不代表已批准。'));
  }
- async function dismiss(item,proposal,parent,current){
+ function link(item,proposal,parent,current){
+  if(!current())return;versions.set(parent,(versions.get(parent)||0)+1);parent.replaceChildren(e('p','只选择已有知识的稳定 ID；同名、近似文本或不同有效时间不会自动通过。'));
+  const label=e('label','已有知识 ID'),target=e('input'),status=e('p');target.setAttribute('aria-label','已有知识 ID');label.append(target);parent.append(label,status,button('预览证据关联',()=>{if(!current())return;if(!target.value?.trim()){status.textContent='请填写已有知识 ID。';return;}return decisionReview(item,proposal,parent,current,'link_existing',target.value.trim());}));
+ }
+ async function decisionReview(item,proposal,parent,current,action,assertionId){
   if(!current())return;const token=(versions.get(parent)||0)+1;versions.set(parent,token);parent.replaceChildren(e('p','正在读取处理预览。'));
-  let plan;try{plan=await call('extraction_review_preview',{job_id:item.id,ordinal:proposal.ordinal,action:'dismiss'});}catch{if(current()&&versions.get(parent)===token)parent.replaceChildren(e('p','处理预览读取失败，未提交决定。'));return;}
+  let plan;try{plan=await call('extraction_review_preview',{job_id:item.id,ordinal:proposal.ordinal,action,...(action==='link_existing'?{assertion_id:assertionId}:{})});}catch{if(current()&&versions.get(parent)===token)parent.replaceChildren(e('p','处理预览读取失败，未提交决定。'));return;}
   if(!current()||versions.get(parent)!==token)return;
-  if(plan?.job_id!==item.id||plan.ordinal!==proposal.ordinal||plan.action!=='dismiss'||plan.read_only!==true||plan.resolution_write_available!==true||!Array.isArray(plan.blockers)||!/^[0-9a-f]{64}$/.test(plan.preview_digest)){parent.replaceChildren(e('p','处理预览不匹配，未提交决定。'));return;}
-  if(plan.blockers.length){parent.replaceChildren(e('p','存在处理阻碍，请重新读取提案和处理记录。'));return;}
-  parent.replaceChildren(e('p','拟记录：不采用此提案。原报告和来源会保留，不删除知识或调整置信度；需要已有审核权限。'),e('pre',plan.preview_digest));
+  if(plan?.job_id!==item.id||plan.ordinal!==proposal.ordinal||plan.action!==action||plan.read_only!==true||plan.resolution_write_available!==true||!Array.isArray(plan.blockers)||!/^[0-9a-f]{64}$/.test(plan.preview_digest)){parent.replaceChildren(e('p','处理预览不匹配，未提交决定。'));return;}
+  if(action==='link_existing'&&(plan.target?.assertion_id!==assertionId||!Number.isSafeInteger(plan.target.revision)||plan.target.revision<1||typeof plan.target.body?.text!=='string')){parent.replaceChildren(e('p','目标知识预览不匹配，未提交决定。'));return;}
+  parent.replaceChildren(e('p',action==='dismiss'?'拟记录：不采用此提案。原报告和来源会保留，不删除知识或调整置信度；需要已有审核权限。':'拟记录：将原归档证据关联到以下已有知识版本。不会创建对象、修改正文、置信度或晋升 L3；需要已有审核权限。'),e('pre',plan.preview_digest));
+  if(action==='link_existing')parent.append(e('h4',`目标 ${plan.target.assertion_id} · 第 ${plan.target.revision} 版`),e('pre',plan.target.body.text));
+  if(plan.blockers.length){const names={ENTITY_ID_UNRESOLVED:'原提案含未解析实体，不能用指定目标替代身份核实。',ASSERTION_IDENTITY_MISMATCH:'原提案与目标的知识身份不同。',ASSERTION_CONDITIONS_MISMATCH:'知识类型或有效时间不一致。',SOURCE_REVIEW_REQUIRED:'来源谱系需要先复核。',MIGRATION_REVIEW_REQUIRED:'来源或目标仍处于迁移隔离。',PROPOSAL_ALREADY_RESOLVED:'该提案已有正式处理记录。'};parent.append(e('p','存在处理阻碍，未提交决定。'),...plan.blockers.map(code=>e('p',names[code]||'还有尚未解决的处理阻碍。')));return;}
+
   const label=e('label','处理理由'),reason=e('input'),status=e('p');reason.setAttribute('aria-label','处理理由');label.append(reason);parent.append(label,status);let args,busy=false,done=false;
-  const confirm=button('确认记录不采用',async()=>{
+  const confirm=button(action==='dismiss'?'确认记录不采用':'确认关联原证据',async()=>{
    if(!current()||versions.get(parent)!==token||busy||done)return;
-   if(!args){if(!reason.value?.trim()){status.textContent='请填写处理理由。';return;}args={job_id:item.id,ordinal:proposal.ordinal,action:'dismiss',preview_digest:plan.preview_digest,reason:reason.value.trim(),operation_id:crypto.randomUUID()};reason.disabled=true;}
+   if(!args){if(!reason.value?.trim()){status.textContent='请填写处理理由。';return;}args={job_id:item.id,ordinal:proposal.ordinal,action,...(action==='link_existing'?{assertion_id:assertionId}:{}),preview_digest:plan.preview_digest,reason:reason.value.trim(),operation_id:crypto.randomUUID()};reason.disabled=true;}
    busy=true;confirm.disabled=true;
    try{const r=await call('extraction_review_resolve',structuredClone(args));if(!current()||versions.get(parent)!==token)return;
-    if(r?.job_id!==item.id||r.ordinal!==proposal.ordinal||r.action!=='dismiss'||r.resolution_applied!==true||r.assessment_applied!==false||r.promoted!==false)throw Error('Unconfirmed receipt');
-    done=true;status.textContent='处理已记录：不采用；原报告和归档仍保留。请刷新列表更新统计。';
+    if(r?.job_id!==item.id||r.ordinal!==proposal.ordinal||r.action!==action||r.resolution_applied!==true||r.assessment_applied!==false||r.promoted!==false)throw Error('Unconfirmed receipt');
+    if(action==='link_existing'&&(r.linked_assertion?.assertion_id!==plan.target.assertion_id||r.linked_assertion.revision!==plan.target.revision||r.created_entities!==0||r.created_assertions!==0))throw Error('Unconfirmed linked receipt');
+    done=true;status.textContent=action==='dismiss'?'处理已记录：不采用；原报告和归档仍保留。请刷新列表更新统计。':'处理已记录：原证据已关联到指定已有知识版本；未创建对象或晋升。请刷新列表更新统计。';
    }catch(error){if(!current()||versions.get(parent)!==token)return;if(['REVISION_CONFLICT','REVIEW_REQUIRED','INSUFFICIENT_SCOPE','FORBIDDEN'].includes(error.message)){done=true;status.textContent='预览已变化、有阻碍或缺少审核权限。请重新查看提案与处理记录。';}else{status.textContent='处理结果尚未确认；可刷新处理记录，或原样重试，理由与操作标识保持不变。';confirm.textContent='重试原处理请求';}}
    finally{busy=false;if(current())confirm.disabled=done;}
   });parent.append(confirm);
