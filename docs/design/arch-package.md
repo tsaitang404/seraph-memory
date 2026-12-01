@@ -314,3 +314,20 @@ upgrade/quarantine-upgrade/service-lifecycle 报告及私有 verified-package-0.
 汇总 artifacts/packaging/package81-acceptance.json，SHA-256 `dc8146cb69869f4469d93bd63e34d19a4979055f39e7b31f2a1251a568236318`，绑定构建、解包、升级及宿主运行报告和验证器摘要。80 源码与包摘要核实未变。临时测试目录按生命周期清理，构建源缓存、日志和包作为交付证据保留。
 
 没有安装、远端推送、真实模型调用、生产切换或 Hermes/云端权限变更。后续生产升级必须先停止全部旧宿主，并另做真实配置/数据与实际调用验收。证据解除关联的归属账本、真实模型质量/容量、实际模型加载确认及整体原型其他未完成项不由本包证明完成，目标继续。
+
+
+## 0.3.0-82 本地封存验收
+
+82 保持 Core 53，包含 81 之后的显式关键词/向量混合检索、L2/L3 知识检索页面、词法提前过滤、大结果集分页摘要和事务内共享来源检查复用。源码基线为干净提交 2ded5b5e1a90f843a9c5e3db3e699fecdb5d9c5b；修正打包说明中的旧验收描述，开发基准脚本仅收入源码，不安装为服务。
+
+- 包：artifacts/packaging/packages/seraph-memory-0.3.0-82-any.pkg.tar.zst；SHA-256 `371e3bbd43d779f9c5d2446515a5c8217363dc96a481fd8fa4a4b5d337155951`。
+- 源码：artifacts/packaging/sources/seraph-memory-0.3.0-82.tar.gz；SHA-256 `16dc74f8e33af8b021e0cf43662134c33ddba6293339779fc054bcc5ff12652c`。
+- 验收收据：artifacts/packaging/package82-acceptance.json；SHA-256 `a4e05362747eedb8e87c3973a259806f966ddb26d5abd88c63445b2bba9fbf14`。
+
+工作区 ResourceWarning 严格模式及 makepkg 归档内完整测试分别运行 1,654 项，均 1,641 通过、13 可选环境跳过；前端 319、Trilium 18 全通过。包内容/清单、字节码、静态资源、CLI、依赖、schema、离线重复导入/对账/回滚验证通过。解包专项 464 项无跳过，103 个已加载平台模块来源均为解包目录。不同验证集合有重叠，不合计成独立用例数。
+
+另用实际封存 80 包构造非空 Core 52 数据库，由实际 82 模块升级至 Core 53：原有 146 张非元数据表的行摘要、原文件 inode、知识/手工采信、提取审核历史、用户画像、缓存、固定清单及就绪常驻摘要均保留；新增两张策略表为空，外键/完整性检查通过，旧 80 新开连接拒绝 Core 53。此为 80→82 合成兼容验证，不冒称线上 81→82 升级回滚。80/81 封存源码和包摘要均未变。
+
+解包后的本机 Hermes、Trilium 后端/编辑器集成 11 项无跳过，81 个平台模块来源核实；复用本机 /opt/hermes-agent 源码和既有解释器，不是最新 soul 线上采样。证据包括 build82-console.txt、package82-validation.txt、package82-extracted-tests.json、package82-compatibility.json、package82-runtime-validation.txt 和对应 runtime-verification.json，均位于 artifacts/packaging。
+
+没有 pacman 安装、推送、真实模型调用、线上服务/权限或 Hermes 配置变更。真实模型质量、十万断言/一万实体/十并发性能、证据贡献归属后的物理解除、线上升级及升级后新写入回滚仍未证明；本包只完成本地候选交付验证。
