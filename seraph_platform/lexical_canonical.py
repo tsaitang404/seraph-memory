@@ -127,8 +127,20 @@ class CanonicalLexicalIndex:
             entities=((row[0],row[1],row[2],row[3]) for row in self.db.execute('''SELECT e.scope_id,e.id,e.current_revision,r.name
                 FROM entities e JOIN entity_revisions r ON r.entity_id=e.id AND r.revision=e.current_revision
                 ORDER BY e.scope_id,e.id'''))
-            self.index.rebuild(assertions,entities,watermark=generation)
-            return self._certify()
+            recovered=False
+            try:
+                try:
+                    self.db.execute("INSERT INTO lexical_fts(lexical_fts,rank) VALUES('integrity-check',1)")
+                except sqlite3.DatabaseError:
+                    # DELETE triggers require postings for the old derived rows.
+                    # Repair only those postings before replacing all derived
+                    # content from canonical revisions, in the same transaction.
+                    self.db.execute("INSERT INTO lexical_fts(lexical_fts) VALUES('rebuild')")
+                    recovered=True
+                self.index.rebuild(assertions,entities,watermark=generation)
+            except sqlite3.DatabaseError:
+                fail('LEXICAL_INDEX_RECOVERY','Explicit index rebuild could not restore derived storage.')
+            return {**self._certify(),'postings_recovered':recovered}
 
     def _certify(self):
         # rank=1 compares postings with the external content table. This is

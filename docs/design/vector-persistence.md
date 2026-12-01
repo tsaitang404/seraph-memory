@@ -383,3 +383,15 @@ PlatformStore 完成版本迁移、WAL 和同步设置后，在独立维护事�
 恢复边界的进一步本地复现：清空 FTS postings 后，启动会隔离并保持 canonical 可读，但现有 rebuild 在删除旧派生正文时会触发 SQLite DatabaseError（删除触发器试图移除已丢失的 posting）。因此本阶段不宣称“隔离后可恢复”。后续显式 rebuild 需要在原全库 owner/私有队列入口/准确 lease 与 generation 守卫内处理派生 postings，保持同一事务；恢复失败须保留隔离和原始数据，成功须重新检查完整覆盖与 postings，再恢复 ready。refresh 和普通检索不能隐式承担该恢复动作。
 
 最终验证：253项核心/队列/检索/索引/Web/MCP等相关回归通过（core54-startup-final-regression.txt）；全量1808项通过、13项既有可选环境跳过（core54-startup-full-python-tests.txt）；补强逐表原业务数据不变断言后，7项启动专项再跑全部通过（core54-startup-tests.txt）。均启用 ResourceWarning 严格检查。最初相关回归命令引用了不存在的 test_core/test_queue，记录为装载失败；已改用实际 test_platform_core 等模块重跑，未把该次当作通过。测试集合重叠，不累加。未构建/安装新包、推送远端或操作线上，Hermes 未改动。
+
+## 损坏 postings 的显式恢复与已完成任务复用
+
+CanonicalLexicalIndex.rebuild 在原写事务内先检查 FTS external-content 完整性。若 postings 不一致，先用 FTS rebuild 根据现有派生正文重建 postings，使后续删除派生正文的触发器可以安全执行；再完整使用 canonical 修订/当前实体头替换派生内容，并复核完整覆盖、代次、规范化、失效触发器和 postings。前一步不是采信旧派生正文，最终内容必须从 canonical 重建并通过原认证。健康索引不执行额外 FTS rebuild。内部维护报告增加 postings_recovered 布尔值，队列的最小完成结果不增加全库计数。
+
+恢复和最终认证属于同一事务；SQL 恢复失败报受控 LEXICAL_INDEX_RECOVERY，不包含 SQLite 私有诊断，原任务进入 failed 而非留下未处理的运行异常。中途异常、最终认证失败或完成时租约过期均回滚 postings 修复、派生替换与完成效果，保持此前 building 隔离和 canonical 原文。refresh、普通查询和启动认证不调用此修复逻辑。该恢复针对逻辑 postings 不一致；缺失表/触发器、不可修复的物理损坏等仍须明确处理，不通过重建宣称所有损坏可恢复。
+
+另修正重复损坏时的任务生命周期：同代次 rebuild 曾成功后，enqueue 仍重放原收据/复用任务，不能自动重新执行。新增内部 recover_completed_rebuild，要求原全库维护 owner、原私有队列入口、真实操作来源、原任务为 succeeded 且模式为 rebuild、当前索引 building、准确 fencing_token、同一 canonical generation、非秘密理由与新的 operation_id。复用原 jobs.id，提升 fence，重置本轮尝试/租约，写入新的 seraph.lexical-recovery/1 操作收据并保存前一次成功任务快照；原入队与完成收据不覆盖。重复同 operation_id 返回恢复历史收据，不重复排队。原 restart_failed 继续只接收 failed；refresh 任务不借恢复改为 rebuild，输入变化要求排当前代次，后台不调用新恢复方法。没有新增 scope、身份、权限、HTTP/MCP 入口或后台启用开关。
+
+新增13项恢复专项，覆盖逐表业务数据不变、准确 L2/L3 修订、恢复后重新打开认证、健康重建不重复修复、中途/最终认证失败回滚、SQL错误脱敏与原任务 failed、租约过期回滚、refresh 不隐式修复、重复损坏后原任务复用/收据重放、旧 fence/变化代次拒绝、禁止把已完成 refresh 改作重建，以及异常类型的恢复收据拒绝。最终相关核心/队列/索引/检索/Web/MCP等266项 ResourceWarning 严格回归通过，无跳过（core54-recovery-verified-regression.txt）。此前265项回归通过；补强收据测试最初误写不可变 operations，触发 immutable record，随后改用模拟读取并完整重跑上述266项，未移除审计保护。未重复宣称前一阶段1808项全量是本次新代码全量结果。
+
+仍未注册用户可调用的恢复工具或操作界面，持久启用/节流策略、已有实验结构采用和新包/线上验收待后续；82封存包、线上和Hermes未改动。

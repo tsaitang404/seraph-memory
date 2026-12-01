@@ -10,6 +10,7 @@ from .lexical_index import NORMALIZATION_VERSION
 KIND='index.lexical.v1'
 COMMAND='lexical.index.enqueue'
 RESTART='lexical.index.restart_failed'
+RECOVER='lexical.index.recover_completed_rebuild'
 
 
 def valid_payload(payload):
@@ -110,15 +111,30 @@ class LexicalMaintenanceJobs:
             return False
         if row[0]==digest({'kind':COMMAND,'scope_id':scope,'payload':{'mode':payload['mode']}}):return True
         restart=receipt.get('restart')
-        if not isinstance(restart,dict) or restart.get('schema')!='seraph.lexical-restart/1':return False
+        if not isinstance(restart,dict):return False
+        schema=restart.get('schema')
+        if not isinstance(schema,str):return False
+        command={'seraph.lexical-restart/1':RESTART,'seraph.lexical-recovery/1':RECOVER}.get(schema)
+        if command is None:return False
         request=restart.get('request')
         if not isinstance(request,dict) or set(request)!={'job_id','expected_fencing_token','reason'}:return False
         if request['job_id']!=job['id'] or type(request['expected_fencing_token']) is not int or request['expected_fencing_token']<1:return False
         if receipt.get('fencing_token')!=request['expected_fencing_token']+1:return False
         if not isinstance(request['reason'],str) or not request['reason'].strip() or len(request['reason'])>2000:return False
-        return row[0]==digest({'kind':RESTART,'scope_id':scope,'payload':request})
+        return row[0]==digest({'kind':command,'scope_id':scope,'payload':request})
 
     def restart_failed(self, session, scope, job_id, *, expected_fencing_token, reason, operation_id):
+        return self._restart(session,scope,job_id,expected_fencing_token=expected_fencing_token,
+            reason=reason,operation_id=operation_id,recover_completed=False)
+
+    def recover_completed_rebuild(self, session, scope, job_id, *, expected_fencing_token, reason, operation_id):
+        """Explicitly reuse a completed rebuild only after readiness was lost."""
+        return self._restart(session,scope,job_id,expected_fencing_token=expected_fencing_token,
+            reason=reason,operation_id=operation_id,recover_completed=True)
+
+    def _restart(self, session, scope, job_id, *, expected_fencing_token, reason, operation_id, recover_completed):
+        command=RECOVER if recover_completed else RESTART
+        schema='seraph.lexical-recovery/1' if recover_completed else 'seraph.lexical-restart/1'
         job_id=text(job_id,'job_id');revision(expected_fencing_token)
         reason=text(reason,'reason',2000)
         if credential_like(reason):fail('INPUT_INVALID','Maintenance reasons must not contain credentials.')
@@ -129,7 +145,14 @@ class LexicalMaintenanceJobs:
                 previous=self.queue._read(scope,job_id)
                 if previous['kind']!=KIND or not self._provenance(scope,previous):
                     fail('LEXICAL_INDEX_REQUEST','Existing task has no verified owner request.')
-                if previous['state']!='failed':fail('LEXICAL_INDEX_JOB_STATE','Only a failed maintenance task can be explicitly restarted.')
+                if recover_completed:
+                    if previous['state']!='succeeded' or previous['payload']['mode']!='rebuild':
+                        fail('LEXICAL_INDEX_JOB_STATE','Recovery requires a completed rebuild task.')
+                    head=self.store.db.execute('SELECT state FROM lexical_index_meta WHERE id=1').fetchone()
+                    if not head or head[0]!='building':
+                        fail('LEXICAL_INDEX_JOB_STATE','A ready index does not need completed-task recovery.')
+                elif previous['state']!='failed':
+                    fail('LEXICAL_INDEX_JOB_STATE','Only a failed maintenance task can be explicitly restarted.')
                 if previous['fencing_token']!=expected_fencing_token:fail('STALE_LEASE','Task generation changed; reread before restarting.')
                 if previous['payload']['generation']!=self.index._generation():
                     fail('LEXICAL_INDEX_GENERATION','Canonical inputs changed; enqueue the current generation.')
@@ -142,8 +165,8 @@ class LexicalMaintenanceJobs:
                     (json.dumps(payload,ensure_ascii=False,sort_keys=True,separators=(',',':')),fingerprint,
                      self.store.clock(),self.store.clock(),job_id,scope))
                 current=self.queue._read(scope,job_id)
-                return {**current,'restart':{'schema':'seraph.lexical-restart/1','request':request,'previous':previous}}
-            return self.store._command(session,scope,'maintenance',operation_id,RESTART,request,action)
+                return {**current,'restart':{'schema':schema,'request':request,'previous':previous}}
+            return self.store._command(session,scope,'maintenance',operation_id,command,request,action)
 
     def schedule(self, session, scope):
         """Explicit host opt-in; never initializes schema or selects a new scope."""
