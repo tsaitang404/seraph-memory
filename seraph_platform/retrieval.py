@@ -67,7 +67,7 @@ class Retrieval:
             WHERE n.scope_id=? AND n.source_id=? AND e.action IN ('historical','retract') LIMIT 1''', (scope_id, source_id)).fetchone()
         return not bool(suppressed)
 
-    def _eligible(self, session, scope_id, layer, min_confidence, terms=None):
+    def _eligible(self, session, scope_id, layer, min_confidence, terms=None, *, _promotion_conflicts=False, _subject_id=None):
         self.store._authorize(session,scope_id,'read')
         from .trust import EvidenceTrust
         trust=EvidenceTrust(self.store)
@@ -78,19 +78,27 @@ class Retrieval:
                  JOIN assertion_revisions r ON r.assertion_id=a.id AND r.revision='''
         sql += ('c.accepted_revision' if layer == 'L3' else 'a.current_revision')
         sql += ' LEFT JOIN review_revisions v ON v.assertion_id=a.id AND v.assertion_revision=r.revision AND v.revision=(SELECT MAX(rv.revision) FROM review_revisions rv WHERE rv.assertion_id=a.id AND rv.assertion_revision=r.revision) WHERE a.scope_id=?'
+        params=(scope_id,)
+        if _promotion_conflicts:
+            sql+=" AND json_extract(r.body_json,'$.subject_id')=? LIMIT 501";params=(scope_id,_subject_id)
         now = datetime.fromtimestamp(self.store.clock(), timezone.utc)
-        found = []
-        for row in self.store.db.execute(sql, (scope_id,)):
-            if row['status'] in ('disputed', 'retracted') or (layer == 'L3' and row['status'] != 'accepted'):
+        found = [];examined=0
+        for row in self.store.db.execute(sql, params):
+            examined+=1
+            if _promotion_conflicts and examined>500:fail('PROMOTION_CONFLICT_SCAN_LIMIT','Structural counterpart scan exceeds its budget; do not infer absence')
+            # A dispute is unresolved, not proof of falsity. Only the private
+            # gate examines these current challengers; ordinary recall does not.
+            pending_challenger=_promotion_conflicts and layer=='L2' and row['status']=='disputed'
+            if row['status']=='retracted' or (row['status']=='disputed' and not pending_challenger) or (layer=='L3' and row['status']!='accepted'):
                 continue
             if layer=='L3':
                 managed=self.store.db.execute('SELECT 1 FROM promotion_records WHERE scope_id=? AND assertion_id=? AND acceptance_revision=?',(scope_id,row['id'],row['acceptance_revision'])).fetchone()
-                if managed:
+                if managed and not _promotion_conflicts:
                     from .promotion import Promotion
                     if not Promotion(self.store).check(session,scope_id,row['id'],assertion_revision=row['revision'])['ready']:
                         continue
             assessed = row['reviewed_revision'] == row['revision']
-            if assessed and row['review_status'] in ('needs_review','rejected'):
+            if assessed and (row['review_status']=='rejected' or (row['review_status']=='needs_review' and not _promotion_conflicts)):
                 continue
             if min_confidence is not None and (not assessed or row['review_status'] != 'verified' or row['confidence'] is None or row['confidence'] < min_confidence):
                 continue
@@ -117,4 +125,9 @@ class Retrieval:
                           'confidence': row['confidence'] if assessed else None,
                           'review_status': row['review_status'] if assessed else 'unassessed',
                           'score': sum(searchable.count(term) for term in (terms or []))})
+            if layer=='L3' and not managed and not _promotion_conflicts:
+                from .promotion_conflicts import PromotionConflicts
+                structural=PromotionConflicts(self.store).check(session,scope_id,found[-1])
+                if not structural['complete'] or structural['conflicting_counterpart_count']:
+                    found[-1].update(requires_conflict_review=True,structural_conflicts=structural)
         return found

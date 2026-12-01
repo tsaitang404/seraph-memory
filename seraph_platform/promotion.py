@@ -97,8 +97,12 @@ class Promotion:
                     remaining=next_groups
                 groups=remaining+[(merged,tokens)]
             if len(groups)<rules['min_independent_sources']:reasons.append('INDEPENDENT_EVIDENCE_REQUIRED')
+            from .promotion_conflicts import PromotionConflicts,REASON
+            structural=PromotionConflicts(self.store).check(session,scope_id,record)
+            if not structural['complete']:reasons.append('CONFLICT_CHECK_INCOMPLETE')
+            elif structural['conflicting_counterpart_count']:reasons.append(REASON)
             return {'assertion_id':assertion_id,'assertion_revision':target,'current_revision':record['current_revision'],'policy_revision':policy['revision'],
-                    'engine':'guarded-promotion-v1','policy_values':rules,'verification_policy_revision':verification_policy['revision'],
+                    'engine':'guarded-promotion-v2','structural_conflicts':structural,'policy_values':rules,'verification_policy_revision':verification_policy['revision'],
                     'enabled':rules['enabled'],'ready':not reasons,'reasons':sorted(set(reasons)),
                     'review_revision':review['revision'] if review else 0,'effective_min_confidence':threshold,
                     'independent_sources':len(groups),'groups':sorted(sorted(members) for members,_ in groups),
@@ -128,10 +132,27 @@ class Promotion:
                 (identifier(),scope_id,assertion_id,target,result['acceptance_revision'],action,report['policy_revision'],encode(report),self.store.clock()))
             return {'action':action,'acceptance':result,'report':report}
 
+    def dispatch(self,session,scope_id,*,limit=100):
+        if type(limit) is not int or not 1<=limit<=100:fail('INPUT_INVALID','Dispatch at most 100 knowledge events')
+        with self.store.transaction():
+            for permission in ('read','accept','work'):self.store._authorize(session,scope_id,permission)
+            consumer='promotion-conflicts/v1'
+            cursor=self.store.db.execute('SELECT last_sequence FROM pipeline_cursors WHERE scope_id=? AND consumer=?',(scope_id,consumer)).fetchone()
+            after=cursor[0] if cursor else 0
+            events=self.store.db.execute('SELECT sequence,aggregate_type FROM outbox WHERE scope_id=? AND sequence>? ORDER BY sequence LIMIT ?',(scope_id,after,limit)).fetchall()
+            relevant=any(row['aggregate_type'] in ('assertion','acceptance','review','source','predicate_policy') for row in events)
+            job=None
+            if events:
+                end=events[-1]['sequence']
+                if relevant:job=self.queue._enqueue(scope_id,kind='promotion.scope',dedupe_key='promotion-events:'+str(after)+':'+str(end),payload={'after':''},input_versions=[])
+                self.store.db.execute('INSERT INTO pipeline_cursors VALUES (?,?,?) ON CONFLICT(scope_id,consumer) DO UPDATE SET last_sequence=excluded.last_sequence',(scope_id,consumer,end))
+            return {'processed':len(events),'job_id':None if job is None else job['id'],'page_full':len(events)==limit,'model_required':False}
+
     def run_one(self,session,scope_id,*,limit=100):
         if type(limit) is not int or not 1<=limit<=100:fail('INPUT_INVALID','Promotion page size must be 1 to 100.')
         with self.store.transaction():
             self.store._authorize(session,scope_id,'read');self.store._authorize(session,scope_id,'accept')
+            self.dispatch(session,scope_id)
             job=self.queue.claim(session,scope_id,kinds=['promotion.source','promotion.entity','promotion.scope'])
             if job is None:return {'state':'idle'}
             payload=job['payload']

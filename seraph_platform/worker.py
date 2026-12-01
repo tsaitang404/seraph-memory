@@ -129,22 +129,32 @@ class PipelineWorker:
                 return {'phase':phase,'scheduled':min(len(rows),limit),'has_more':more}
             return self.queue.complete(session,scope_id,job['id'],job['fencing_token'],result=payload,effect=effect)
 
+    def _can_accept(self,session,scope_id):
+        with self.store.transaction():
+            try:self.store._authorize(session,scope_id,'accept')
+            except PlatformError as error:
+                if error.code in ('NOT_FOUND','INSUFFICIENT_SCOPE'):return False
+                raise
+            return True
+
+    def _model_blocked(self,session,scope_id,status,*,limit=100):
+        if not self._can_accept(session,scope_id):return status
+        return {'state':'stepped','reason':status['reason'],'model':status,'promotion':self.promotion.run_one(session,scope_id,limit=min(limit,100))}
+
     def step(self, session, scope_id, *, limit=100):
+        if type(limit) is not int or not 1<=limit<=1000:fail('INPUT_INVALID','Worker event page size must be from 1 to 1000')
         with self.store.transaction(): self._authorize(session,scope_id)
         if isinstance(self.transport,ModelTransport) and not self.transport.enabled:
-            return {'state':'blocked','reason':'MODEL_DISABLED'}
+            return self._model_blocked(session,scope_id,{'state':'blocked','reason':'MODEL_DISABLED'},limit=limit)
         dispatched=self.dispatch(session,scope_id,limit=limit)
-        if dispatched['state']=='blocked': return dispatched
+        if dispatched['state']=='blocked': return self._model_blocked(session,scope_id,dispatched,limit=limit)
         rebuild=self.rebuild_one(session,scope_id)
         extraction=self.extraction.run_one(session,scope_id)
         # Include facts produced in this cycle before embedding; cursor and jobs commit together.
         after_extraction=self.dispatch(session,scope_id,limit=limit)
         embedding=self.vectors.run_one(session,scope_id)
         compression=self.cache.run_one(session,scope_id)
-        with self.store.transaction():
-            principal=self.store._principal(session)
-            can_accept=principal['admin'] or self.store.db.execute("SELECT 1 FROM scope_grants WHERE scope_id=? AND principal_id=? AND permission='accept'",(scope_id,session.principal_id)).fetchone()
-        promotion=self.promotion.run_one(session,scope_id) if can_accept else {'state':'deferred','reason':'ACCEPT_PERMISSION_REQUIRED'}
+        promotion=self.promotion.run_one(session,scope_id,limit=min(limit,100)) if self._can_accept(session,scope_id) else {'state':'deferred','reason':'ACCEPT_PERMISSION_REQUIRED'}
         return {'state':'stepped','dispatch':dispatched,'after_extraction':after_extraction,
                 'rebuild':rebuild,'extraction':extraction,'embedding':embedding,'compression':compression,'promotion':promotion}
 

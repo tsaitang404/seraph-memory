@@ -2,6 +2,7 @@
 import json
 from .core import fail,text,digest
 from .retrieval import Retrieval
+from .relation_rules import context as relation_context,target as relation_target,conflict_reason
 
 
 class KnowledgeConflicts:
@@ -29,8 +30,8 @@ class KnowledgeConflicts:
                 group=groups.setdefault(key,{'claim':claim,'positive':[],'negative':[]})
                 group[body['polarity']].append(row)
                 if body['polarity']=='positive' and policy['values']['predicates'].get(body['predicate'])=='single':
-                    context={key:body.get(key) for key in ('kind','subject_id','predicate','qualifiers','episode_id')}
-                    target={key:body.get(key) for key in ('object_entity_id','object_value')}
+                    context=relation_context(body)
+                    target=relation_target(body)
                     bucket=singles.setdefault(digest(context),{'claim':context,'targets':{}})
                     bucket['targets'].setdefault(digest(target),[]).append(row)
             pairs=[]
@@ -41,7 +42,7 @@ class KnowledgeConflicts:
                     for negative in group['negative']:
                         if not (touches(positive) or touches(negative)):continue
                         pairs.append({'claim':group['claim'],'positive':positive,'negative':negative,
-                            'left':positive,'right':negative,'reason':'opposite_polarity_same_structured_claim','verified_contradiction':False})
+                            'left':positive,'right':negative,'reason':conflict_reason(positive['body'],negative['body'],None),'verified_contradiction':False})
                         if len(pairs)>limit:break
                     if len(pairs)>limit:break
                 if len(pairs)>limit:break
@@ -57,7 +58,7 @@ class KnowledgeConflicts:
                                 for right in second:
                                     if not (touches(left) or touches(right)):continue
                                     pairs.append({'claim':group['claim'],'left':left,'right':right,
-                                        'reason':'different_values_explicit_single_predicate','verified_contradiction':False})
+                                        'reason':conflict_reason(left['body'],right['body'],'single'),'verified_contradiction':False})
                                     if len(pairs)>limit:break
                                 if len(pairs)>limit:break
                             if len(pairs)>limit:break

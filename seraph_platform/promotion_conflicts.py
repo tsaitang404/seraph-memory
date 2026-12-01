@@ -1,0 +1,34 @@
+"""Nonrecursive, bounded structural holds for automatic acceptance only."""
+from .core import PlatformError
+from .predicate_policy import PredicatePolicy
+from .relation_rules import conflict_reason
+
+REASON='STRUCTURAL_CONFLICT'
+
+
+class PromotionConflicts:
+    def __init__(self,store):self.store=store
+    def check(self,session,scope,record):
+        policy=PredicatePolicy(self.store)._read(scope);body=record['body']
+        cardinality=policy['values']['predicates'].get(body.get('predicate'),'unspecified')
+        report={'predicate_policy_revision':policy['revision'],'predicate_cardinality':cardinality,'complete':True,
+            'checked_counterparts':0,'conflicting_counterpart_count':0,'conflicts':[],'truncated':False,
+            'verified_contradiction':False,'method':'promotion-structural-hold/v1'}
+        if not body.get('subject_id') or not body.get('predicate'):return report
+        from .retrieval import Retrieval
+        rows={}
+        try:
+            for layer in ('L2','L3'):
+                found=Retrieval(self.store)._eligible(session,scope,layer,None,_promotion_conflicts=True,_subject_id=body['subject_id'])
+                for row in found:
+                    if row['assertion_id']==record['assertion_id']:continue
+                    key=(row['assertion_id'],row['revision']);rows[key]=row
+        except PlatformError as error:
+            if error.code!='PROMOTION_CONFLICT_SCAN_LIMIT':raise
+            return {**report,'complete':False,'blocker':error.code}
+        report['checked_counterparts']=len(rows);conflicts=[]
+        for key,row in sorted(rows.items()):
+            reason=conflict_reason(body,row['body'],cardinality)
+            if reason:conflicts.append({'assertion_id':key[0],'assertion_revision':key[1],'reason':reason})
+        report.update(conflicting_counterpart_count=len(conflicts),conflicts=conflicts[:20],truncated=len(conflicts)>20)
+        return report

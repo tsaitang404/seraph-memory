@@ -39,4 +39,4 @@ verified_contradiction=false。没有虚构矛盾分数或核实结论。Agent �
 的映射、语义查实任务及旧接口
 兼容仍待完成。既有候选包未更新，线上没有改变。
 
-Core 47 增量尚未打包或部署。规则查询/配置、历史与迁移边界见 predicate-policy.md；只读候选尚未接入自动晋升阻断或后台查实，不能据此宣称实现自动矛盾处理。
+Core 47 增量尚未打包或部署。规则查询/配置、历史与迁移边界见 predicate-policy.md；后续 Core 48 已将共享结构规则接入自动晋升/自动可靠召回保护，见 promotion-structural-holds.md。本查询仍只读；后台语义查实未完成，不能据此宣称实现自动矛盾裁决。
