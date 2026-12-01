@@ -143,3 +143,13 @@ extraction_review_resolutions 返回当前已决定 items、reopened_ordinals �
 118 项核心/提取/历史迁移相关回归、后续 18 项处理与恢复专项及 1 项实际认证 Web 专项通过，另最终 4 项重开/转移测试通过（存在重叠，不相加为独立总数）。日志 core50-review-regression-tests.txt、core50-review-final-tests.txt、core50-reopen-web-tests.txt、core50-review-transition-tests.txt。覆盖三版历史、原回执不重新改变状态、旧预览拒绝、权限与确认、事件/回执回滚、SQL 非法转移与不可变、分页与当前状态分离、linked 决定阻止重开、50 迁移失败保留非空 49 账本，以及真实受保护导出/恢复后重开历史和待处理状态一致。
 
 实际已封存 76 包创建带首条“不采用”记录的 Core 49 合成库，由当前源码升级到 50。原 inode、139 张原非元数据业务表的所有行摘要一致；原决定保留并作为第 1 版可读，新事件表为空，来源/知识/人工采信及完整性/外键检查正常。证据 artifacts/packaging/source50-compatibility.json；这是旧包到当前源码兼容验收，未构建或验收 Core 50 新包。76 源码及安装包未覆盖，没有真实模型、系统安装、线上或 Hermes 访问变更。
+
+### L2 显式重开与历史分页
+
+L2 已“不采用”的当前决定现在展示版本，并提供“重新审核这条提案”。先读取独立重开预览，核对原决定版本/摘要和阻碍，展示原理由；填写新理由并单独确认后，提交 confirm_reopen=true 的精确冻结请求。含糊响应仍仅能原样重试；回执需匹配任务/ordinal、下一决定版本、resolution_reopened=true、linked_evidence_removed=false 和未评估/未晋升标志。成功提示只说明原操作已记录，明确要求重新读取当前状态，不以历史回执宣称后来没有新决定。
+
+已关联证据的当前决定不显示重开按钮，后端阻碍也继续解释不得假装撤销关联。处理历史按需调用 review_resolutions，单页 25 项、使用服务端 history_next_after 续页；展示提案序号、版本、动作与理由，并明确非时间排序。历史分页和当前决定分开，历史第 1/2 版不会覆盖当前决定版本；引用错配、历史读取失败或关闭/切换后的旧响应不会冒充成功结果。
+
+242 项前端测试通过，新增覆盖原决定预览、显式确认/幂等重试、linked 不可重开、阻碍不显示确认、历史有界分页与当前状态分离，以及错配/迟到历史拒绝。1 项实际认证 Web 专项同时验证重开和历史游标参数通过真实 HTTP，返回两版审计与重新待处理状态。日志 extraction-reopen-frontend-tests.txt、extraction-reopen-history-web-tests.txt。
+
+实际浏览器在仅存内存的虚构演示中走通全部原报告查看、原决定预览、理由确认、刷新后未处理数恢复为 1，以及原不采用/新重开历史展示；截图 artifacts/packaging/extraction-reopen-preview.jpg。演示不代表真实业务写入，真实 Cookie/CSRF 接口边界由 Web 专项独立验证。临时监听已关闭；没有真实模型、系统安装、线上或 Hermes 访问变更。76 封存产物保持原样，Core 50 新源码尚未打包。

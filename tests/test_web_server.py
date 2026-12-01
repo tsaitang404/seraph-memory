@@ -36,6 +36,10 @@ class WebsiteTests(unittest.TestCase):
         self.assertEqual(json.loads(call('extraction_review_reopen',args)[1]),json.loads(body))
         state=api.review_resolutions(self.owner,self.scope,job_id=job['id'])
         self.assertEqual([r['action'] for r in state['history']],['dismiss','reopen']);self.assertEqual(state['items'],[])
+        status,body,_=call('extraction_review_resolutions',{'job_id':job['id'],'history_limit':1})
+        self.assertEqual(status,200);page=json.loads(body)['result'];self.assertTrue(page['history_has_more'])
+        status,body,_=call('extraction_review_resolutions',{'job_id':job['id'],'history_limit':1,'history_after':page['history_next_after']})
+        self.assertEqual(status,200);page=json.loads(body)['result'];self.assertEqual(page['history'][0]['revision'],2);self.assertEqual(page['items'],[])
         self.assertEqual(api.list(self.owner,self.scope,pending_review=True)['items'][0]['pending_review_count'],1)
         self.assertEqual(self.store.db.execute('SELECT count(*) FROM acceptances').fetchone()[0],0)
 
