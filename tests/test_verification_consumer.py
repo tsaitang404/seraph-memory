@@ -71,6 +71,52 @@ class ConsumerTests(unittest.TestCase):
         self.assertEqual(consumer.run_once(),{'state':'report_retry_required'})
         self.assertEqual(consumer.retry_report()['job_state'],'succeeded')
 
+    def test_mismatched_saved_submission_is_not_accepted_as_report_success(self):
+        real=self.f.client
+        class AlteredReceipt:
+            bad=True
+            def call(self,name,args):
+                result=real.call(name,args)
+                if name=='verification_report' and self.bad:
+                    self.bad=False;result['result']['submission']['reason']='Different report'
+                return result
+        consumer=VerificationConsumer(AlteredReceipt(),self.evaluator)
+        with self.assertRaises(ClientError):consumer.run_once()
+        self.assertEqual(consumer.run_once(),{'state':'report_retry_required'})
+        self.assertEqual(consumer.retry_report()['state'],'reported')
+
+    def test_knowledge_changed_during_evaluation_returns_superseded_not_reported(self):
+        f=self.f.fixture
+        def changed(context,evidence,heartbeat):
+            f.store.revise_assertion(f.owner,f.scope,self.claim['assertion_id'],body={'text':'Corrected fictional claim'},**self.ref,expected_revision=1,reason='Correction',operation_id='consumer-correct')
+            return self.evaluator(context,evidence,heartbeat)
+        consumer=VerificationConsumer(self.f.client,changed)
+        result=consumer.run_once();self.assertEqual(result['state'],'superseded')
+        self.assertFalse(result['assessment_applied'])
+        self.assertEqual(consumer.retry_report(),{'state':'no_pending_report'})
+        self.assertEqual(f.store.db.execute("SELECT count(*) FROM jobs WHERE kind='knowledge.adjudicate'").fetchone()[0],0)
+
+    def test_mismatched_evidence_response_never_reaches_evaluator(self):
+        real=self.f.client
+        class WrongSource:
+            def call(self,name,args):
+                result=real.call(name,args)
+                if name=='source_get':result['source_id']='unrelated-source'
+                return result
+        def forbidden(*_):self.fail('Unrelated evidence reached evaluator')
+        result=VerificationConsumer(WrongSource(),forbidden).run_once()
+        self.assertEqual(result['reason'],'EVIDENCE_RESPONSE_INVALID')
+
+    def test_expired_lease_cannot_submit_late_evaluator_result(self):
+        def late(context,evidence,heartbeat):
+            self.f.fixture.now+=10
+            return {'outcome':'verified','confidence':.9,'evidence':[self.ref],'reason':'Late fictional proposal'}
+        consumer=VerificationConsumer(self.f.client,late,lease_seconds=1)
+        with self.assertRaises(ClientError):consumer.run_once()
+        self.assertEqual(consumer.run_once(),{'state':'report_retry_required'})
+        self.assertEqual(self.f.fixture.store.db.execute("SELECT count(*) FROM jobs WHERE kind='knowledge.adjudicate'").fetchone()[0],0)
+        self.assertEqual(self.f.client.call('knowledge_review_get',{'assertion_id':self.claim['assertion_id']})['status'],'needs_review')
+
 
 def load_tests(loader,tests,pattern):
     return loader.loadTestsFromTestCase(ConsumerTests)

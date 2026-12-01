@@ -23,12 +23,20 @@ class VerificationConsumer:
     def _submit(self):
         # Copy on every attempt so a transport cannot mutate the saved request.
         result=self.client.call('verification_report',copy.deepcopy(self._pending))
+        expected={key:value for key,value in self._pending.items() if key not in ('job_id','fencing_token')}
         if (not isinstance(result,dict) or result.get('id')!=self._pending['job_id']
-                or result.get('state') not in ('succeeded','superseded')
-                or (result.get('result') is not None and (not isinstance(result['result'],dict) or result['result'].get('applied') is not False))):
+                or result.get('state') not in ('succeeded','superseded')):
             raise ClientError('CLIENT_RESPONSE_INVALID')
+        saved=result.get('result')
+        if result['state']=='succeeded':
+            if (not isinstance(saved,dict) or saved.get('applied') is not False
+                    or saved.get('submission')!=expected
+                    or not isinstance(saved.get('adjudication_job_id'),str) or not saved['adjudication_job_id']):
+                raise ClientError('CLIENT_RESPONSE_INVALID')
+        elif saved is not None:raise ClientError('CLIENT_RESPONSE_INVALID')
         self._pending=None
-        return {'state':'reported','job_id':result['id'],'job_state':result['state'],'assessment_applied':False}
+        return {'state':'reported' if result['state']=='succeeded' else 'superseded',
+                'job_id':result['id'],'job_state':result['state'],'assessment_applied':False}
 
     def retry_report(self):
         if self._busy:raise ClientError('CLIENT_BUSY')
@@ -55,6 +63,9 @@ class VerificationConsumer:
             evidence=[];size=0
             for ref in refs:
                 source=self.client.call('source_get',{'source_id':ref['source_id'],'source_revision':ref['source_revision']})
+                if (not isinstance(source,dict) or source.get('source_id')!=ref['source_id']
+                        or source.get('revision')!=ref['source_revision'] or not isinstance(source.get('content'),str)):
+                    return retry('EVIDENCE_RESPONSE_INVALID')
                 size+=len(json.dumps(source,ensure_ascii=False).encode())
                 if size>self.evidence_bytes:return retry('EVIDENCE_BUDGET')
                 evidence.append(source)
@@ -78,6 +89,6 @@ class VerificationConsumer:
                 key=(ref['source_id'],ref['source_revision'])
                 if key not in allowed or key in seen:return retry('EVALUATOR_EVIDENCE_INVALID')
                 seen.add(key)
-            self._pending={**identity,**copy.deepcopy(proposal),'apply_assessment':False}
+            self._pending={**identity,**copy.deepcopy(proposal),'reason':proposal['reason'].strip(),'apply_assessment':False}
             return self._submit()
         finally:self._busy=False
