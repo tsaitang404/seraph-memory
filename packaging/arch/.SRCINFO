@@ -15,7 +15,7 @@ pkgbase = seraph-memory
 	optdepends = nodejs: generate optional Trilium backend script modules
 	optdepends = git: native HTTPS Skill repository reads and explicitly approved publication
 	options = !strip
-	source = seraph-memory-0.3.0-77.tar.gz
-	sha256sums = 5d876d4d5fcce7376a242d2430cd9a7fe2e993a3ceb66bc7f51e4ee40e0a3e2a
+	source = seraph-memory-0.3.0-78.tar.gz
+	sha256sums = 23afcea1ca88211ddf97f8099d037a70755eb3f9e272af94eaa7c661a5eddaeb
 
 pkgname = seraph-memory
