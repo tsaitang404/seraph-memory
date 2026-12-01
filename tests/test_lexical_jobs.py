@@ -264,3 +264,97 @@ class LexicalJobTests(unittest.TestCase):
         with request_authority([self.scope],['read','write','work']):
             with self.assertRaises(PlatformError):self.jobs.restart_failed(self.owner,self.scope,failed['id'],**arguments)
         self.assertEqual(self.store.db.total_changes,before)
+
+    def test_automatic_schedule_requires_existing_anchor_and_defaults_off(self):
+        self.add('original phrase')
+        self.assertEqual(self.jobs.step(self.owner,self.scope)['state'],'idle')
+        blocked=self.jobs.schedule(self.owner,self.scope)
+        self.assertEqual(blocked['reason'],'LEXICAL_INDEX_ANCHOR_UNCONFIGURED')
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM jobs WHERE kind=?',(KIND,)).fetchone()[0],0)
+        self.assertIsNone(self.store.db.execute('SELECT queue_scope_id FROM lexical_canonical_generation').fetchone()[0])
+
+    def test_explicit_schedule_updates_new_generation_once_without_model_configuration(self):
+        self.enqueue(mode='rebuild');self.jobs.run_one(self.owner,self.scope)
+        self.add('newly added phrase')
+        first=self.jobs.schedule(self.owner,self.scope);second=self.jobs.schedule(self.owner,self.scope)
+        self.assertEqual(first['job_id'],second['job_id'])
+        self.assertEqual(self.jobs.step(self.owner,self.scope,schedule=True)['state'],'succeeded')
+        self.assertEqual(self.jobs.step(self.owner,self.scope,schedule=True)['state'],'idle')
+        self.assertEqual(self.jobs.schedule(self.owner,self.scope),{'state':'current'})
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM model_configuration_heads').fetchone()[0],0)
+
+    def test_scheduler_never_restarts_terminal_failure_implicitly(self):
+        failed=self.failed_job()
+        planned=self.jobs.schedule(self.owner,self.scope)
+        self.assertEqual(planned['reason'],'LEXICAL_INDEX_MANUAL_RECOVERY_REQUIRED')
+        self.assertEqual(planned['job_id'],failed['id'])
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM jobs WHERE kind=?',(KIND,)).fetchone()[0],1)
+
+    def test_step_can_execute_explicit_rebuild_despite_blocked_refresh_schedule(self):
+        self.failed_job();rebuild=self.enqueue('manual-rebuild',mode='rebuild')
+        outcome=self.jobs.step(self.owner,self.scope,schedule=True)
+        self.assertEqual(outcome['state'],'succeeded');self.assertEqual(outcome['job']['id'],rebuild['id'])
+        self.assertEqual(self.jobs.schedule(self.owner,self.scope),{'state':'current'})
+
+    def test_invalid_step_arguments_do_not_schedule_or_write(self):
+        before=self.store.db.total_changes
+        for arguments in ({'schedule':1},{'schedule':True,'lease_seconds':0}):
+            with self.assertRaises(PlatformError):self.jobs.step(self.owner,self.scope,**arguments)
+        self.assertEqual(self.store.db.total_changes,before)
+
+    def lexical_cli_command(self):
+        import os,sys
+        site=os.environ.get('SERAPH_PLATFORM_TEST_SITE')
+        if site:
+            code="import sys,runpy;from pathlib import Path;site=Path(sys.argv.pop(1)).resolve();sys.path.insert(0,str(site));import seraph_platform;assert Path(seraph_platform.__file__).resolve().is_relative_to(site);runpy.run_module('seraph_platform.lexical_jobs',run_name='__main__')"
+            return [sys.executable,'-I','-B','-c',code,site]
+        return [sys.executable,'-B','-m','seraph_platform.lexical_jobs']
+
+    def test_real_foreground_cli_requires_opt_in_and_completes_local_task(self):
+        import os,json,subprocess,sys
+        self.enqueue(mode='rebuild');self.jobs.run_one(self.owner,self.scope)
+        self.add('newly added phrase')
+        command=self.lexical_cli_command()
+        arguments=['--database',str(self.store.path),'--principal',self.owner.principal_id,'--scope',self.scope,'--once']
+        disabled=subprocess.run(command+arguments,capture_output=True,text=True)
+        self.assertEqual(disabled.returncode,0,disabled.stderr)
+        self.assertEqual(json.loads(disabled.stdout)['scheduling'],'disabled')
+        self.assertFalse(self.api.audit()['checkpoint_current'])
+        enabled=subprocess.run(command+arguments+['--schedule'],capture_output=True,text=True)
+        self.assertEqual(enabled.returncode,0,enabled.stderr)
+        self.assertEqual(json.loads(enabled.stdout)['state'],'succeeded')
+        self.assertTrue(self.api.audit()['checkpoint_current'])
+
+    def test_scheduler_replans_new_generation_if_inputs_change_before_claim(self):
+        self.enqueue(mode='rebuild');self.jobs.run_one(self.owner,self.scope)
+        self.add('first update')
+        def concurrent_update(*args,**kwargs):
+            self.add('second update');return None
+        with patch.object(self.jobs,'run_one',side_effect=concurrent_update):
+            outcome=self.jobs.step(self.owner,self.scope,schedule=True)
+        self.assertEqual(outcome['state'],'waiting')
+        self.assertEqual(outcome['scheduling']['state'],'scheduled')
+        self.assertEqual(self.jobs.step(self.owner,self.scope,schedule=True)['state'],'succeeded')
+        self.assertTrue(self.api.audit()['checkpoint_current'])
+
+    def test_foreground_loop_processes_then_exits_cleanly_on_termination(self):
+        import subprocess,time
+        self.enqueue(mode='rebuild');self.jobs.run_one(self.owner,self.scope)
+        self.add('newly added phrase')
+        command=self.lexical_cli_command()+['--database',str(self.store.path),'--principal',self.owner.principal_id,
+            '--scope',self.scope,'--schedule','--poll-seconds','0.1']
+        process=subprocess.Popen(command,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        def cleanup():
+            if process.poll() is None:process.kill()
+            process.wait()
+            for stream in (process.stdout,process.stderr):stream.close()
+        self.addCleanup(cleanup)
+        deadline=time.monotonic()+5
+        while time.monotonic()<deadline:
+            if self.api.audit()['checkpoint_current']:break
+            if process.poll() is not None:self.fail('Foreground worker exited before maintaining the index')
+            time.sleep(.02)
+        self.assertTrue(self.api.audit()['checkpoint_current'])
+        process.terminate();stdout,stderr=process.communicate(timeout=5)
+        self.assertEqual(process.returncode,0,stderr)
+        self.assertEqual(stdout,'')

@@ -5,6 +5,7 @@ from .core import digest, fail, PlatformError, text, revision
 from .privacy import credential_like
 from .queue import JobQueue
 from .lexical_canonical import CanonicalLexicalIndex
+from .lexical_index import NORMALIZATION_VERSION
 
 KIND='index.lexical.v1'
 COMMAND='lexical.index.enqueue'
@@ -144,6 +145,42 @@ class LexicalMaintenanceJobs:
                 return {**current,'restart':{'schema':'seraph.lexical-restart/1','request':request,'previous':previous}}
             return self.store._command(session,scope,'maintenance',operation_id,RESTART,request,action)
 
+    def schedule(self, session, scope):
+        """Explicit host opt-in; never initializes schema or selects a new scope."""
+        with self.store.transaction():
+            self._authorize(session,scope)
+            principal=self.store._principal(session)
+            if self._anchor(principal['workspace_id']) is None:
+                return {'state':'blocked','reason':'LEXICAL_INDEX_ANCHOR_UNCONFIGURED'}
+            if not self.index._tracking_intact():return {'state':'blocked','reason':'LEXICAL_INDEX_TRACKING'}
+            generation=self.index._generation()
+            try:head=self.store.db.execute('SELECT format,state,watermark,normalization FROM lexical_index_meta WHERE id=1').fetchone()
+            except sqlite3.DatabaseError:return {'state':'blocked','reason':'LEXICAL_INDEX_UNAVAILABLE'}
+            if not head or head[0]!=1 or head[3]!=NORMALIZATION_VERSION:
+                return {'state':'blocked','reason':'LEXICAL_INDEX_REBUILD_REQUIRED'}
+            if tuple(head)==(1,'ready',generation,NORMALIZATION_VERSION):return {'state':'current'}
+            operation='lexical-auto:'+digest({'scope':scope,'generation':generation})
+            receipt=self.enqueue(session,scope,operation_id=operation)
+            job=self.queue.get(session,scope,receipt['id'])
+            if job['state'] in ('queued','running','retry_wait'):
+                return {'state':'scheduled','job_id':job['id'],'job_state':job['state']}
+            return {'state':'blocked','reason':'LEXICAL_INDEX_MANUAL_RECOVERY_REQUIRED','job_id':job['id']}
+
+    def step(self, session, scope, *, schedule=False, lease_seconds=60):
+        if type(schedule) is not bool:fail('INPUT_INVALID','Scheduling switch must be boolean.')
+        if type(lease_seconds) is not int or not 1<=lease_seconds<=3600:fail('INPUT_INVALID','Lease must be 1–3600 seconds.')
+        with self.store.transaction():self._authorize(session,scope)
+        planned=self.schedule(session,scope) if schedule else {'state':'disabled'}
+        job=self.run_one(session,scope,lease_seconds=lease_seconds)
+        if job is not None:return {'state':job['state'],'scheduling':planned,'job':job}
+        # Another writer/worker may have changed the planned task before claim.
+        if schedule:planned=self.schedule(session,scope)
+        if planned['state']=='blocked':return {'state':'blocked','scheduling':planned,'reason':planned['reason']}
+        with self.store.transaction(read_only=True):
+            self._authorize(session,scope)
+            pending=self.store.db.execute("SELECT 1 FROM jobs WHERE scope_id=? AND kind=? AND state IN ('queued','running','retry_wait') LIMIT 1",(scope,KIND)).fetchone()
+        return {'state':'waiting' if pending else 'idle','scheduling':planned}
+
     def run_one(self, session, scope, *, lease_seconds=60):
         with self.store.transaction():self._authorize(session,scope)
         job=self.queue.claim(session,scope,kinds=[KIND],lease_seconds=lease_seconds)
@@ -173,3 +210,46 @@ class LexicalMaintenanceJobs:
                 if error.code=='STALE_LEASE':raise
                 return self.queue.retry(session,scope,job_id,fencing_token,error_code=error.code,
                     retryable=error.code in ('LEXICAL_INDEX_COVERAGE','LEXICAL_INDEX_INTEGRITY'))
+
+
+def main(argv=None):
+    """Foreground local worker; Session is a filesystem-trusted identity, not login."""
+    import argparse
+    import math
+    from pathlib import Path
+    import signal
+    import threading
+    from .core import PlatformStore,Session
+    parser=argparse.ArgumentParser(description='Explicit local lexical maintenance worker; no installation or model network.')
+    parser.add_argument('--database',required=True,type=Path)
+    parser.add_argument('--principal',required=True)
+    parser.add_argument('--scope',required=True)
+    parser.add_argument('--schedule',action='store_true',help='Explicitly enqueue refresh for a changed generation using the existing owner-private anchor.')
+    parser.add_argument('--once',action='store_true')
+    parser.add_argument('--poll-seconds',type=float,default=2)
+    args=parser.parse_args(argv)
+    if not args.database.is_file() or args.database.is_symlink() or not math.isfinite(args.poll_seconds) or not .1<=args.poll_seconds<=60:
+        parser.error('Use an existing database and a finite polling interval from 0.1 to 60 seconds.')
+    stop=threading.Event();handlers={};store=None
+    try:
+        for sig in (signal.SIGINT,signal.SIGTERM):handlers[sig]=signal.signal(sig,lambda *_:stop.set())
+        store=PlatformStore(args.database);api=LexicalMaintenanceJobs(store);session=Session(args.principal)
+        while not stop.is_set():
+            outcome=api.step(session,args.scope,schedule=args.schedule)
+            summary={'state':outcome['state'],'scheduling':outcome['scheduling']['state']}
+            if 'reason' in outcome:summary['reason']=outcome['reason']
+            if args.once or outcome['state'] in ('failed','blocked'):
+                print(json.dumps(summary,sort_keys=True))
+                return 1 if outcome['state']=='failed' else 2 if outcome['state']=='blocked' else 3 if outcome['state'] in ('retry_wait','waiting') else 0
+            stop.wait(args.poll_seconds)
+        return 0
+    except PlatformError as error:
+        print(json.dumps({'state':'blocked','reason':error.code},sort_keys=True));return 2
+    except sqlite3.DatabaseError:
+        print(json.dumps({'state':'blocked','reason':'LEXICAL_INDEX_UNAVAILABLE'},sort_keys=True));return 2
+    finally:
+        if store is not None:store.close()
+        for sig,handler in handlers.items():signal.signal(sig,handler)
+
+
+if __name__=='__main__':raise SystemExit(main())

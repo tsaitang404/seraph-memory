@@ -331,3 +331,16 @@ ResourceWarning 严格模式下核心、检索、向量/混合、晋升/冲突�
 新增测试覆盖同 ID 恢复并成功执行、旧围栏拒绝、恢复完成后收据重放不重复 effect、多轮不同失败快照、旧请求者停用后的当前 owner 重批（仅测试账号）、代次/fence 不匹配、活动/成功状态拒绝、凭据理由拒绝及重放权限收紧。最终核心/队列/检索/索引/Web/MCP/来源审核等 311 项 ResourceWarning 严格回归通过（index-restart-final-regression.txt），无跳过。
 
 仍没有注册 HTTP/MCP 恢复工具、后台默认调度或正式主库 migration；取消/过期输入的恢复策略与操作界面尚未实现。没有新任务副本、队列范围、真实账户、授权或云端对象，也没有更改 Core 53、82 封存包、线上与 Hermes。
+
+
+## 显式启用的无模型前台调度器
+
+维护类新增 schedule/step。schedule 只在已有私有入口与派生结构上运行，不初始化、不创建 scope、不选择新入口；ready 且 generation 当前时无任务，变更代次复用确定性操作 ID/原任务排队，终态失败或未完成完整性状态明确阻塞并要求显式恢复。不会从 succeeded 历史收据推断当前索引健康。领取前发生代次变化时重新规划一次，保留新代次排队，不把跳过旧任务称为维护完成。
+
+step 的 schedule 默认 False，只消费已有明确批准的维护任务。显式 True 时调度与消费结合；自动 refresh 受阻也不阻止已由 owner 明确排队的 rebuild 任务执行。非法开关/租约在排队前拒绝，未到运行时间的任务报告 waiting。没有模型服务、模型配置或网络能力依赖，也不改原模型流水线的处理顺序。
+
+新增本地前台入口 `python -m seraph_platform.lexical_jobs`，仅接受已有数据库、已有 owner principal 与固定 scope；--schedule 明确启用，--once 做一次调度/消费，--poll-seconds 限制为 0.1–60 秒。现有数据库文件权限是该本机 CLI 的身份信任边界，Session 参数不是网络登录协议。连续模式对 SIGINT/SIGTERM 使用停止事件并关闭数据库/恢复信号处理；只输出受控状态/错误码，不输出正文或全库诊断。没有安装后台服务、systemd 单元或默认启动循环。
+
+相关核心/队列/检索/索引/Web/MCP 等 318 项 ResourceWarning 严格回归通过（index-scheduler-final-regression.txt）。随后 33 项任务专项含实际 CLI：不带开关保持 disabled，带开关在没有模型配置时处理新增代次，实际连续子进程维护完成后 SIGTERM 正常退出且清理（index-scheduler-foreground-tests.txt）。另验证无现有入口不建任务、同代次只排一次、失败不自动恢复、显式 rebuild 可继续和代次竞态重新规划。集合重叠，不累加成独立测试数。
+
+此处完成的是手动启用的本地前台维护 worker，尚未配置线上守护进程或默认服务启用；持久化启用策略/节流策略、正式 Core migration、启动完整性与损坏恢复仍待完成。Core 53、82 封存包、线上服务和 Hermes 保持不变。
