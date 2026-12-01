@@ -232,6 +232,32 @@ class WebsiteTests(unittest.TestCase):
         status,body,headers=self.request('/');self.assertEqual(status,200);self.assertIn(b'login-form',body)
         self.assertEqual(headers['Cache-Control'],'no-store');self.assertIn("frame-ancestors 'none'",headers['Content-Security-Policy'])
         for path in ('/api/session','/api/scopes','/api/tools','/api/overview','/api/entities?scope='+self.scope):self.assertEqual(self.request(path)[0],401)
+    def test_authenticated_link_correction_holds_exact_knowledge_and_preserves_evidence(self):
+        from seraph_platform.extraction import Extraction
+        from seraph_platform.models import ModelConfiguration
+        from test_extraction import FixtureLanguage
+        from test_model_transport import configuration
+        ModelConfiguration(self.store).configure(self.owner,self.scope,values=configuration(),expected_revision=0,reason='Synthetic model metadata',operation_id='link-correction-model')
+        original=self.store.record_source(self.owner,self.scope,system='fixture',external_id='link-old',content='Fictional service uses storage on the primary host.',operation_id='link-old-source')
+        self.store.create_assertion(self.owner,self.scope,body={'text':'Fictional service uses storage on the primary host.'},source_id=original['source_id'],source_revision=1,operation_id='link-old-fact')
+        quote='Fictional service uses storage on the primary hosts.'
+        source=self.store.record_source(self.owner,self.scope,system='fixture',external_id='link-new',content=quote,operation_id='link-new-source')
+        api=Extraction(self.store,transport=FixtureLanguage());job=api.enqueue(self.owner,self.scope,source_id=source['source_id'],source_revision=1,model_revision=1);api.run_one(self.owner,self.scope)
+        target=self.store.create_assertion(self.owner,self.scope,body={'text':quote},source_id=original['source_id'],source_revision=1,operation_id='link-new-target')['assertion_id']
+        plan=api.review_preview(self.owner,self.scope,job_id=job['id'],ordinal=0,action='link_existing',assertion_id=target)
+        api.review_resolve(self.owner,self.scope,job_id=job['id'],ordinal=0,action='link_existing',assertion_id=target,preview_digest=plan['preview_digest'],reason='Synthetic original link',operation_id='link-original-decision')
+        self.store.accept(self.owner,self.scope,target,assertion_revision=1,expected_assertion_revision=1,expected_acceptance_revision=0,reason='Synthetic accepted target',operation_id='link-original-accept')
+        token,csrf=self.login()
+        def call(name,args):return self.request('/api/call',{'name':name,'arguments':{'scope_id':self.scope,**args}},token=token,csrf=csrf)
+        status,body,_=call('extraction_link_correction_preview',{'job_id':job['id'],'ordinal':0});self.assertEqual(status,200);plan=json.loads(body)['result'];self.assertEqual(plan['blockers'],[])
+        args={'job_id':job['id'],'ordinal':0,'preview_digest':plan['preview_digest'],'reason':'Synthetic mistaken association','operation_id':'web-link-correction','confirm_pause':True}
+        payload={'name':'extraction_link_correction','arguments':{'scope_id':self.scope,**args}}
+        self.assertEqual(self.request('/api/call',payload)[0],401);self.assertEqual(self.request('/api/call',payload,token=token)[0],403)
+        status,body,_=call('extraction_link_correction',args);self.assertEqual(status,200);result=json.loads(body)['result'];self.assertTrue(result['knowledge_paused']);self.assertFalse(result['linked_evidence_removed'])
+        status,replayed,_=call('extraction_link_correction',args);self.assertEqual(status,200);self.assertEqual(json.loads(replayed)['result'],result)
+        self.assertEqual(len(self.store.get_assertion(self.owner,self.scope,target)['evidence']),2)
+        self.assertEqual(self.store.db.execute('SELECT status FROM acceptances WHERE assertion_id=?',(target,)).fetchone()[0],'disputed')
+
     def test_authenticated_private_resident_policy_cookie_csrf_replay_and_disable(self):
         token,csrf=self.login()
         def call(name,args):return self.request('/api/call',{'name':name,'arguments':{'scope_id':self.scope,**args}},token=token,csrf=csrf)

@@ -325,6 +325,8 @@ class ToolService:
             'pipeline_dispatch': (self.pipeline.dispatch, 'Durably archive explicit memory.l1/1 source versions and queue extraction/embedding from outbox events. Requires read, write and work; no provider calls.'),
             'pipeline_run_once': (self.pipeline.step, 'Run one bounded dispatch/extraction/embedding cycle. Default model transport is disabled; never treats pending proposals as accepted knowledge.'),
             'extraction_enqueue': (self.extraction.enqueue, 'Queue source-version and model-version bound L1 to L2 extraction. Entity IDs must already exist in this scope; no name-based creation or promotion.'),
+            'extraction_link_correction_preview':(self.extraction.review_link_correction_preview,'Read exact current linked-proposal target, evidence, review and acceptance before pausing it for correction. Binds all versions and source lineage. No evidence ownership proof, deletion, reopening, model call or knowledge mutation.'),
+            'extraction_link_correction':(self.extraction.review_link_correction,'Requires read/write/accept, fresh link-correction preview, stable operation ID, reason and explicit confirm_pause. Atomically record wrong-link feedback, needs_review and verification work; dispute still-current acceptance. Preserve original proposal decision, all evidence and identities. Not unlinking, deletion, model verification or automatic reacceptance.'),
             'extraction_review_reopen_preview':(self.extraction.review_reopen_preview,'Read-only version-bound plan to reopen an explicitly dismissed extraction proposal. Linked-evidence decisions are blocked; no evidence removal, confidence or promotion.'),
             'extraction_review_reopen':(self.extraction.review_reopen,'Requires read/write/accept, exact fresh preview, reason, operation ID and explicit confirm_reopen. Append reopening of a dismissed proposal, preserving original decision and report. Never removes linked evidence or changes trust; then a new explicit decision may be made.'),
             'extraction_review_resolutions':(self.extraction.review_resolutions,'Read immutable explicit decisions for preserved proposals of one scoped extraction job; original report remains unchanged. No execution or confidence updates.'),
@@ -478,7 +480,7 @@ class ToolService:
             groups={
                 'context':['resident_policy_get','resident_policy_configure','resident_summary_refresh','resident_summary_enqueue','resident_summary_get','memory_context_build','context_pins_inspect','context_pins_get','context_pins_set','profile_context','profile_selection_get'],
                 'L1':['memory_cache_list','memory_cache_get','memory_cache_write','cache_workbench_process','cache_manual_summary','cache_processing_get'],
-                'L2':['memory_search','knowledge_detail','knowledge_feedback','knowledge_assess','extraction_list','extraction_review_preview','extraction_review_resolve'],
+                'L2':['extraction_link_correction_preview','extraction_link_correction','memory_search','knowledge_detail','knowledge_feedback','knowledge_assess','extraction_list','extraction_review_preview','extraction_review_resolve'],
                 'L3':['knowledge_graph','knowledge_edit','knowledge_promote','graph_entity_edit'],
                 'verification':['verification_list','verification_claim','verification_context','verification_report']}
             contracts={item['name']:item for item in self.descriptors()}
@@ -571,6 +573,8 @@ class ToolService:
                     properties[key] = configuration_schema()
                 elif key=='values' and name in ('git_repository_configure','gateway_upstream_configure','gateway_upstream_preview'):
                     properties[key]={'type':'object','description':'Exact non-secret upstream name, endpoint, transport, auth, credential_ref and verification_tool.' if name in ('gateway_upstream_configure','gateway_upstream_preview') else 'Exact non-secret repository_label, endpoint, branch, auth, username and credential_ref settings.'}
+                elif name=='extraction_link_correction' and key=='confirm_pause':
+                    properties[key]={'type':'boolean'}
                 elif key == 'values':
                     properties[key] = {'type':'object','properties':{'auto_verify':{'type':'boolean'},'verify_below':{'type':'number','minimum':0,'maximum':1}},'required':['auto_verify','verify_below'],'additionalProperties':False}
                 elif key == 'expected_revisions' and name in ('legacy_fact_feedback','legacy_fact_remove','legacy_fact_update'):

@@ -243,6 +243,59 @@ class Extraction:
                 return result
             return self.store._command(session,scope_id,'accept',operation_id,'extraction.review_reopen',payload,effect)
 
+    def review_link_correction_preview(self,session,scope_id,*,job_id,ordinal):
+        """A link is not owned evidence: pause the exact target, never erase its source."""
+        from .review import KnowledgeReview
+        with self.store.transaction():
+            original=self.review_preview(session,scope_id,job_id=job_id,ordinal=ordinal,action='dismiss')
+            decision=self._decision(scope_id,job_id,ordinal);blockers=[];target=None;assessment=None;acceptance=None
+            if decision is None or decision['action']!='link_existing':blockers.append('PROPOSAL_NOT_LINKED')
+            else:
+                target=self.store.get_assertion(session,scope_id,decision['target_assertion_id'],decision['target_revision'])
+                assessment=KnowledgeReview(self.store).get(session,scope_id,target['assertion_id'])
+                row=self.store.db.execute('SELECT accepted_revision,revision,status FROM acceptances WHERE scope_id=? AND assertion_id=?',(scope_id,target['assertion_id'])).fetchone()
+                acceptance=None if row is None else dict(row)
+                if target['current_revision']!=decision['target_revision']:blockers.append('TARGET_REVISION_CHANGED')
+                if target.get('content_suppressed'):blockers.append('SOURCE_USE_BLOCKED')
+                if {'source_id':decision['source_id'],'source_revision':decision['source_revision']} not in target['evidence']:blockers.append('EVIDENCE_LINK_UNAVAILABLE')
+                if acceptance and acceptance['status']=='retracted':blockers.append('TARGET_WITHDRAWN')
+                if acceptance and acceptance['status']=='accepted' and acceptance['accepted_revision']!=decision['target_revision']:blockers.append('ACCEPTED_VERSION_DIFFERS')
+            snapshot={'schema':'seraph.extraction-link-correction/1','job_id':job_id,'ordinal':ordinal,
+                'decision_revision':0 if decision is None else decision['revision'],
+                'source':original['source'],'source_lineage_digest':original['lineage_digest'],
+                'target':target,'review':assessment,'acceptance':acceptance,'blockers':blockers}
+            return {**snapshot,'preview_digest':digest(snapshot),'read_only':True,'linked_evidence_removed':False,
+                'proposal_reopened':False,'knowledge_paused':False,'evidence_ownership_proven':False,'model_called':False,'host_files_changed':False}
+
+    def review_link_correction(self,session,scope_id,*,job_id,ordinal,preview_digest,reason,operation_id,confirm_pause=False):
+        from .review import KnowledgeReview
+        from .privacy import credential_like
+        import re
+        if confirm_pause is not True:fail('REVIEW_CONFIRMATION_REQUIRED','Explicitly confirm pausing knowledge for linked-evidence review.')
+        reason=text(reason,'reason',1500)
+        if credential_like(reason):fail('CREDENTIAL_CONTENT','Do not store credentials in correction reasons.')
+        if not isinstance(preview_digest,str) or not re.fullmatch('[0-9a-f]{64}',preview_digest):fail('INPUT_INVALID','Use the exact link-correction preview digest.')
+        args=dict(job_id=job_id,ordinal=ordinal,preview_digest=preview_digest,reason=reason,confirm_pause=True)
+        with self.store.transaction():
+            for permission in ('read','write','accept'):self.store._authorize(session,scope_id,permission)
+            def effect():
+                plan=self.review_link_correction_preview(session,scope_id,job_id=job_id,ordinal=ordinal)
+                if plan['preview_digest']!=preview_digest:fail('REVISION_CONFLICT','Link correction inputs changed; read a fresh preview.')
+                if plan['blockers']:fail('REVIEW_REQUIRED','Resolve the explicit link correction blockers first.')
+                target=plan['target'];acceptance=plan['acceptance'];operation='extraction-link-correction:'+digest(operation_id)
+                explanation=f'Linked proposal {job_id}/{ordinal}, decision {plan["decision_revision"]}: '+reason
+                feedback=KnowledgeReview(self.store).feedback(session,scope_id,target['assertion_id'],assertion_revision=target['revision'],kind='uncertain',reason=explanation,operation_id=operation+':feedback')
+                disputed=None
+                if acceptance and acceptance['status']=='accepted':
+                    disputed=self.store.accept(session,scope_id,target['assertion_id'],assertion_revision=target['revision'],expected_assertion_revision=target['current_revision'],
+                        expected_acceptance_revision=acceptance['revision'],reason=explanation,operation_id=operation+':pause',status='disputed')
+                return {'job_id':job_id,'ordinal':ordinal,'decision_revision':plan['decision_revision'],
+                    'assertion_id':target['assertion_id'],'assertion_revision':target['revision'],'correction_recorded':True,
+                    'feedback_id':feedback['feedback_id'],'review':feedback['review'],'verification_job_id':feedback['verification_job_id'],
+                    'acceptance_disputed':disputed,'linked_evidence_removed':False,'proposal_reopened':False,
+                    'knowledge_paused':True,'feedback_kind':'uncertain','created_entities':0,'created_assertions':0,'model_called':False,'promoted':False,'host_files_changed':False,'requires_refresh_before_reuse':True}
+            return self.store._command(session,scope_id,'accept',operation_id,'extraction.link_correction',args,effect)
+
     def _validate(self, output, content, *, segments=None):
         try: data=strict_json(output)
         except (ValueError,UnicodeError): fail('MODEL_SCHEMA_INVALID','Extraction output is not strict JSON.')
