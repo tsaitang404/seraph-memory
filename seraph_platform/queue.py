@@ -53,6 +53,13 @@ class JobQueue:
             policy=AutomationPolicy(self.store)._read(scope)
             if (not policy['values']['auto_verify'] or policy['revision']!=payload.get('automation_policy_revision')
                     or PredicatePolicy(self.store)._read(scope)['revision']!=payload.get('structural_policy_revision')):return False
+            heads=payload.get('structural_heads')
+            if not isinstance(heads,list) or len(heads)>42:return False
+            for ref in heads:
+                if not isinstance(ref,dict) or ref.get('type') not in ('review','acceptance'):return False
+                table='review_heads' if ref['type']=='review' else 'acceptances'
+                row=self.store.db.execute(f'SELECT revision FROM {table} WHERE scope_id=? AND assertion_id=?',(scope,ref.get('id'))).fetchone()
+                if (row[0] if row else 0)!=ref.get('revision'):return False
         return current
 
     def _enqueue(self, scope_id, *, kind, dedupe_key, payload, input_versions, max_attempts=3, run_after=None):

@@ -52,6 +52,30 @@ class PromotionConflictTests(unittest.TestCase):
         self.assertEqual(Verification(f.store).get(f.admin,f.scope,proposal['result']['adjudication_job_id'])['state'],'superseded')
         self.assertEqual(Verification(f.store).get(f.admin,f.scope,rows[0]['id'])['state'],'succeeded')
 
+    def test_new_counterpart_review_invalidates_absent_head_snapshot(self):
+        from seraph_platform.verification import Verification
+        f=self.f;f.ready();other=self.counterpart(f,polarity='negative')
+        f.promotion.apply(f.admin,f.scope,f.id)
+        key=f.store.db.execute("SELECT id FROM jobs WHERE dedupe_key LIKE 'structural-verify:%'").fetchone()[0]
+        self.assertTrue(Verification(f.store).context(f.admin,f.scope,key)['task_versions_current'])
+        self.assess(f,other)
+        self.assertFalse(Verification(f.store).context(f.admin,f.scope,key)['task_versions_current'])
+        next_job=Verification(f.store).claim(f.admin,f.scope)
+        if next_job:self.assertNotEqual(next_job['id'],key)
+        self.assertEqual(Verification(f.store).get(f.admin,f.scope,key)['state'],'superseded')
+
+    def test_structural_job_and_dispute_roll_back_together(self):
+        import sqlite3
+        f=self.f;f.ready();self.counterpart(f,polarity='negative')
+        before=tuple(f.store.db.execute('SELECT status,revision FROM acceptances WHERE assertion_id=?',(f.id,)).fetchone())
+        f.store.db.execute("CREATE TRIGGER structural_failure BEFORE INSERT ON promotion_records BEGIN SELECT RAISE(ABORT,'synthetic failure'); END")
+        with self.assertRaises(sqlite3.IntegrityError):f.promotion.apply(f.admin,f.scope,f.id)
+        self.assertEqual(tuple(f.store.db.execute('SELECT status,revision FROM acceptances WHERE assertion_id=?',(f.id,)).fetchone()),before)
+        self.assertEqual(f.store.db.execute("SELECT count(*) FROM jobs WHERE dedupe_key LIKE 'structural-verify:%'").fetchone()[0],0)
+        f.store.db.execute('DROP TRIGGER structural_failure')
+        self.assertEqual(f.promotion.apply(f.admin,f.scope,f.id)['action'],'disputed')
+        self.assertEqual(f.store.db.execute("SELECT count(*) FROM jobs WHERE dedupe_key LIKE 'structural-verify:%'").fetchone()[0],1)
+
     def test_structural_task_source_change_invalidates_without_rewriting_review(self):
         from seraph_platform.verification import Verification
         f=self.f;f.ready();self.counterpart(f,polarity='negative')

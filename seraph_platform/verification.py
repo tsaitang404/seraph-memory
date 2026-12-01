@@ -74,8 +74,14 @@ class Verification:
                     head=self.store.db.execute('SELECT current_revision FROM sources WHERE scope_id=? AND id=?',(scope,source['source_id'])).fetchone()
                     if head:refs[('source',source['source_id'])]=head[0]
                     if len(refs)>98:return None
+        heads=[]
+        for identity in sorted({identity for kind,identity in refs if kind=='assertion'}):
+            for kind,table in (('review','review_heads'),('acceptance','acceptances')):
+                if kind=='acceptance' and identity==key:continue
+                row=self.store.db.execute(f'SELECT revision FROM {table} WHERE scope_id=? AND assertion_id=?',(scope,identity)).fetchone()
+                heads.append({'type':kind,'id':identity,'revision':row[0] if row else 0})
         payload={'assertion_id':key,'assertion_revision':state['assertion_revision'],
-                 'review_revision':state['review_revision'],'trigger':'structural_conflict/v1',
+                 'review_revision':state['review_revision'],'trigger':'structural_conflict/v1','structural_heads':heads,
                  'structural_policy_revision':PredicatePolicy(self.store)._read(scope)['revision'],
                  'automation_policy_revision':policy['revision'],'structural_conflicts':conflict}
         versions=[{'type':kind,'id':identity,'revision':version} for (kind,identity),version in sorted(refs.items())]
