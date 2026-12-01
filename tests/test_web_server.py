@@ -53,6 +53,21 @@ class WebsiteTests(unittest.TestCase):
         status,body,_=call('knowledge_withdraw_apply',args,csrf=csrf)
         self.assertEqual(status,200);self.assertTrue(json.loads(body)['result']['current_state_is_retracted'])
         self.assertEqual(self.store.get_assertion(self.owner,self.scope,claim)['body']['text'],'Fictional knowledge')
+    def test_authenticated_forgetting_review_accepts_original_object_only(self):
+        source=self.store.record_source(self.owner,self.scope,system='fixture',external_id='review',content='Fictional evidence',operation_id='review-source')
+        token,csrf=self.login()
+        def call(name,args):
+            status,body,_=self.request('/api/call',{'name':name,'arguments':{'scope_id':self.scope,**args}},token=token,csrf=csrf)
+            return status,json.loads(body)
+        before=self.store.db.total_changes
+        status,body=call('source_forgetting_plan_preview',{'source_id':source['source_id']})
+        self.assertEqual(status,200);review=body['result']
+        status,body=call('source_forgetting_plan_check',{'review':review})
+        self.assertEqual(status,200);self.assertTrue(body['result']['matches_current_metadata'])
+        self.assertFalse(body['result']['deletion_authorized'])
+        changed=dict(review,expires_at=review['expires_at']+300)
+        self.assertEqual(call('source_forgetting_plan_check',{'review':changed})[0],400)
+        self.assertEqual(self.store.db.total_changes,before)
     def test_anonymous_assets_do_not_include_knowledge(self):
         status,body,headers=self.request('/');self.assertEqual(status,200);self.assertIn(b'login-form',body)
         self.assertEqual(headers['Cache-Control'],'no-store');self.assertIn("frame-ancestors 'none'",headers['Content-Security-Policy'])

@@ -98,6 +98,8 @@ class ToolService:
         self.forgetting=Forgetting(store)
         from .source_lineage import SourceLineage
         self.source_lineage=SourceLineage(store)
+        from .forgetting_plan import ForgettingPlans
+        self.forgetting_plans=ForgettingPlans(store)
         from .processing import CacheProcessing
         self.processing=CacheProcessing(store)
         from .profiles import Profiles
@@ -200,6 +202,8 @@ class ToolService:
             'cache_processing_get':(self.processing.bindings_get,'Read exact per-file compression and extraction Skill releases. Missing bindings are effective defaults, not persisted changes.'),
             'cache_processing_set':(self.processing.bindings_set,'CAS-bind both compress and extract purposes to exact published Skill revisions. Drafts cannot run. Existing queued jobs retain their pinned releases.'),
             'skill_history':(self.processing.skill_history,'Page immutable processing Skill draft and publication history; built-in templates remain revision zero.'),
+            'source_forgetting_plan_preview':(self.forgetting_plans.preview,'Maintenance-only read-only signed five-minute metadata review of exact bounded source revisions, affected assertion revisions, shared evidence, L1 caches and potential sync maps. Server-process and principal bound. Unknown external/backup copies remain unresolved; not deletion permission, durable approval or execution.'),
+            'source_forgetting_plan_check':(self.forgetting_plans.check,'Read-only recheck of original unmodified forgetting metadata review in the same service process and identity. Rejects expired/tampered/wrong-space review and reports changed scope metadata or incomplete bounds. Does not authorize, queue or execute deletion.'),
             'source_descendants':(self.source_lineage.descendants,'Maintenance-only bounded read-only downstream provenance inventory across historical attestations, L1 archives/compression, bounded cache restore metadata and legacy ingress. Sources are revision-pinned, scope-isolated and cycles reported separately from shared descendants. Explicit traversal/restore-scan truncation and unknown historical unrecorded restores/free-text/external copies; not a deletion plan or current truth assessment. No network or writes.'),
             'source_forgetting_impact':(self.forgetting.source_impact,'Maintenance-only read-only metadata inventory of existing source references, historical knowledge revisions, shared source links, vectors, related L1 caches and known Trilium mappings. Bounded assertion pagination. Does not inspect copies, providers or backups; does not authorize deletion, withdraw knowledge or call any network service. Each page is a current observation, not a frozen deletion plan.'),
             'knowledge_withdraw_preview':(self.knowledge_lifecycle.preview,'Privileged read-only withdrawal impact for one existing assertion ID and all its versions. Requires accept permission. Reports current Core references only; preserves sources/history and does not imply forgetting, Agent cache removal or external deletion.'),
@@ -411,6 +415,10 @@ class ToolService:
                 if key == 'session': continue
                 if key == 'entities' and name == 'legacy_fact_read':
                     properties[key] = {'type':['array','null'],'items':{'type':'string','minLength':1,'maxLength':500},'minItems':1,'maxItems':20}
+                elif key=='review' and name=='source_forgetting_plan_check':
+                    properties[key]={'type':'object','description':'Original complete signed metadata review from source_forgetting_plan_preview, unchanged. Not deletion authorization.'}
+                elif name=='source_descendants' and key in ('max_nodes','max_edges','max_depth','max_restore_candidates'):
+                    properties[key]={'type':'integer','minimum':1,'maximum':{'max_nodes':500,'max_edges':2000,'max_depth':40,'max_restore_candidates':10000}[key]}
                 elif key=='grants' and name in ('plugin_configure','plugin_review_preview','plugin_review_apply'):
                     properties[key]={'type':'array','items':{'type':'string'},'uniqueItems':True,'maxItems':32,'description':'Explicit capabilities from this packaged plugin only. Newly declared capabilities are never granted automatically.'}
                 elif key=='config' and name in ('plugin_configure','plugin_review_preview','plugin_review_apply'):
