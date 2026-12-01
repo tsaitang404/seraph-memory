@@ -1,4 +1,4 @@
-"""Experimental derived candidate index; not automatically installed by PlatformStore.
+"""Derived candidate kernel; schema is installed by the Core54 migration.
 
 No authorization or truth decisions live here. Callers must own a transaction,
 provide the current watermark and recheck all candidates against canonical data.

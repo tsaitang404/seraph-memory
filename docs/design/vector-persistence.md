@@ -371,3 +371,15 @@ step 的 schedule 默认 False，只消费已有明确批准的维护任务。�
 此阶段未更新封存82包、未部署或启用线上索引、未改 Hermes。跨版本检索性能脚本若基线仍是53，会被54版本保护拒绝，需改用兼容基线或独立等价数据副本，不能降写版本号绕过保护。启动时索引完整性认证、实验结构明确采用、持久启用/节流策略和线上发布验收仍待推进。
 
 本轮全量 Python 回归1796项通过，其中13项为既有可选环境跳过（artifacts/packaging/core54-full-python-tests.txt）；新增迁移专项另跑5项全部通过，无跳过、无 ResourceWarning（core54-migration-tests.txt）。两组测试并非同一发现时刻，不合并宣称全量1801项。
+
+## Core54 打开数据库时认证已就绪索引
+
+PlatformStore 完成版本迁移、WAL 和同步设置后，在独立维护事务中调用 verify_startup。仅对声称 ready 的索引执行现有完整覆盖审计、规范化/代次检查、九个原始数据失效触发器检查，以及 FTS external-content integrity-check(rank=1)。初始 building、缺少就绪标记的索引直接返回 unready，不初始化规范化、不重建、不排队；启动仍不把索引注入检索路径。
+
+认证失败时先回滚内层检查，再只将 lexical_index_meta.state 持久标为 building；返回有限的 quarantined 状态/受控错误码，不输出正文或全库统计。原始知识、派生正文和 FTS postings 保留，不自动修复；其他已连接读取者也能在下一事务看到未就绪标记并完整回退。再次启动直接 unready，不反复执行失败认证。未预期程序异常仍传播并关闭启动连接，不冒充隔离成功。该检查属于本地数据库文件信任边界，不是新 HTTP/MCP 授权入口。
+
+新增7项专项覆盖正常 ready 认证、初始未就绪不检查、直接清空 postings、FTS 自身一致但派生内容错误、缺失失效触发器、规范化版本变化、未预期异常与事务回滚；包含另一连接和原连接的无写入完整回退，以及再次启动不隐式重试。认证增加 ready 库的打开成本，尚未声明大库启动时延门槛；这不是每条查询的全量检查，也不证明进程打开后能检测任意外部直接篡改。显式损坏恢复、已存在实验结构的采用、持久启用与节流策略仍待完成。
+
+恢复边界的进一步本地复现：清空 FTS postings 后，启动会隔离并保持 canonical 可读，但现有 rebuild 在删除旧派生正文时会触发 SQLite DatabaseError（删除触发器试图移除已丢失的 posting）。因此本阶段不宣称“隔离后可恢复”。后续显式 rebuild 需要在原全库 owner/私有队列入口/准确 lease 与 generation 守卫内处理派生 postings，保持同一事务；恢复失败须保留隔离和原始数据，成功须重新检查完整覆盖与 postings，再恢复 ready。refresh 和普通检索不能隐式承担该恢复动作。
+
+最终验证：253项核心/队列/检索/索引/Web/MCP等相关回归通过（core54-startup-final-regression.txt）；全量1808项通过、13项既有可选环境跳过（core54-startup-full-python-tests.txt）；补强逐表原业务数据不变断言后，7项启动专项再跑全部通过（core54-startup-tests.txt）。均启用 ResourceWarning 严格检查。最初相关回归命令引用了不存在的 test_core/test_queue，记录为装载失败；已改用实际 test_platform_core 等模块重跑，未把该次当作通过。测试集合重叠，不累加。未构建/安装新包、推送远端或操作线上，Hermes 未改动。

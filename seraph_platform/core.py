@@ -109,6 +109,10 @@ class PlatformStore:
             self._migrate()
             self._enable_wal(self.db)
             self.db.execute('PRAGMA synchronous=FULL')
+            # Store-open maintenance only. Read paths never certify or repair
+            # FTS, and a rejected derived index cannot disable canonical reads.
+            from .lexical_canonical import CanonicalLexicalIndex
+            self.lexical_startup_status=CanonicalLexicalIndex(self).verify_startup()
         except BaseException:
             self.db.close()
             raise

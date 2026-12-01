@@ -1,8 +1,8 @@
-"""Explicit local index maintenance prototype; no automatic schema installation.
+"""Derived index maintenance and startup certification; no schema installation.
 
 Trusted maintenance code only, not an authenticated tool or migration. All
-canonical revisions remain authoritative. Integration into normal store/schema
-startup and retrieval is deliberately not enabled by importing this module.
+canonical revisions remain authoritative. Startup certification never enables
+indexed retrieval, schedules maintenance, or replaces canonical data.
 """
 from itertools import zip_longest
 import json
@@ -55,6 +55,28 @@ class CanonicalLexicalIndex:
         expected=dict(tracking_triggers())
         actual={row[0]:row[1] for row in self.db.execute("SELECT name,sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'lexical_canonical_%'")}
         return actual==expected
+
+    def verify_startup(self):
+        """Certify a claimed-ready index, quarantining only derived readiness.
+
+        This is a store-open maintenance transaction, never a retrieval effect.
+        Failed certification leaves content and postings untouched and persists
+        building state so other connections also fall back to canonical scans.
+        """
+        with self.store.transaction():
+            head=self.db.execute('SELECT state FROM lexical_index_meta WHERE id=1').fetchone()
+            if not head or head[0]!='ready':
+                return {'state':'unready','code':None}
+            try:
+                # Roll back any FTS integrity command effects before quarantine.
+                with self.store.transaction():self._certify()
+            except PlatformError as error:
+                if error.code not in ('LEXICAL_INDEX_INTEGRITY','LEXICAL_INDEX_COVERAGE',
+                                      'LEXICAL_INDEX_UNAVAILABLE'):
+                    raise
+                self.db.execute("UPDATE lexical_index_meta SET state='building' WHERE id=1")
+                return {'state':'quarantined','code':error.code}
+            return {'state':'verified','code':None}
 
     def _generation(self):
         row=self.db.execute('SELECT generation FROM lexical_canonical_generation WHERE id=1').fetchone()
