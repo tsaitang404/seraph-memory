@@ -153,3 +153,14 @@ L2 已“不采用”的当前决定现在展示版本，并提供“重新审�
 242 项前端测试通过，新增覆盖原决定预览、显式确认/幂等重试、linked 不可重开、阻碍不显示确认、历史有界分页与当前状态分离，以及错配/迟到历史拒绝。1 项实际认证 Web 专项同时验证重开和历史游标参数通过真实 HTTP，返回两版审计与重新待处理状态。日志 extraction-reopen-frontend-tests.txt、extraction-reopen-history-web-tests.txt。
 
 实际浏览器在仅存内存的虚构演示中走通全部原报告查看、原决定预览、理由确认、刷新后未处理数恢复为 1，以及原不采用/新重开历史展示；截图 artifacts/packaging/extraction-reopen-preview.jpg。演示不代表真实业务写入，真实 Cookie/CSRF 接口边界由 Web 专项独立验证。临时监听已关闭；没有真实模型、系统安装、线上或 Hermes 访问变更。76 封存产物保持原样，Core 50 新源码尚未打包。
+
+
+### 自动文本提取的有界近似检查
+
+近似文本检查每条提案最多检查 500 行当前 scoped 知识及 1 MiB UTF-8 body_json；读取上限多一行用于确认截断。行数或字节预算不足均保存原提案为 NEAR_DUPLICATE_SCAN_INCOMPLETE，成功完成提取任务但不自动新建这条知识，不把部分扫描当作无重复证明。L2 展示待审核原因。结构化身份和短文本保持原路径；这不是语义唯一性证明或跨任务总时间预算。
+
+完全一致的 canonical identity 先走唯一身份索引，跳过无必要的近似全表检查，仍由 create_assertion 核验当前身份、kind 和有效时间；历史键存在并不等于当前版本身份相同。历史错配继续保留 IDENTITY_AMBIGUOUS，不附加错误证据。新对象不因预算不足而误建；精确复用仍保留每次原来源的提取 span。
+
+本地 extraction 系列 36 项测试通过，覆盖行数/字节超限、超限后无新增、精确重复复用及双来源 span、历史身份错配。只修改源码，未覆盖 77 封存包或部署线上。
+
+完整本地回归：Python 1516 项（1504 通过、12 项可选依赖跳过），前端 248 项全部通过。日志 artifacts/packaging/bounded-extraction-python-tests.txt 与 bounded-extraction-frontend-tests.txt；差异检查通过。

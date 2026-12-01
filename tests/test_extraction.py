@@ -123,6 +123,50 @@ class ExtractionTests(RetrievalTests):
         self.assertEqual(second['result']['review'][0]['reason'],'NEAR_DUPLICATE')
         self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM assertions').fetchone()[0],1)
 
+    def test_exact_identity_reuse_does_not_require_similarity_scan(self):
+        from unittest.mock import patch
+        sentence='This is a long operational memory claim about server deployments in production.'
+        first_source=self.store.record_source(self.admin,self.scope,system='L1',external_id='exact-first',content=sentence,operation_id='exact-first-source')
+        self.enqueue(first_source);first=self.process()['result']['ingested'][0]
+        second_source=self.store.record_source(self.admin,self.scope,system='L1',external_id='exact-second',content=sentence,operation_id='exact-second-source')
+        self.enqueue(second_source)
+        with patch('seraph_platform.extraction.NEAR_SCAN_ROWS',0):result=self.process()['result']
+        self.assertEqual(result['review'],[])
+        self.assertEqual(result['ingested'][0]['assertion_id'],first['assertion_id'])
+        self.assertEqual(result['ingested'][0]['revision'],first['revision'])
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM assertions').fetchone()[0],1)
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM extraction_claims').fetchone()[0],2)
+
+    def test_historical_identity_still_requires_review_when_scan_is_bypassed(self):
+        from unittest.mock import patch
+        sentence='This is a long operational memory claim about server deployments in production.'
+        source=self.store.record_source(self.admin,self.scope,system='L1',external_id='historical',content=sentence,operation_id='historical-source')
+        self.enqueue(source);first=self.process()['result']['ingested'][0]
+        self.store.revise_assertion(self.admin,self.scope,first['assertion_id'],body={'text':'A different current knowledge identity.'},source_id=source['source_id'],source_revision=1,expected_revision=1,reason='Synthetic correction',operation_id='historical-correction')
+        other=self.store.record_source(self.admin,self.scope,system='L1',external_id='historical-repeat',content=sentence,operation_id='historical-repeat-source')
+        self.enqueue(other)
+        with patch('seraph_platform.extraction.NEAR_SCAN_ROWS',0):result=self.process()['result']
+        self.assertEqual(result['review'][0]['reason'],'IDENTITY_AMBIGUOUS')
+        self.assertEqual(result['ingested'],[])
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM extraction_claims').fetchone()[0],1)
+
+    def test_incomplete_similarity_scan_holds_proposal_without_ingesting(self):
+        from unittest.mock import patch
+        sentence='This is a long operational memory claim about server deployments in production.'
+        source=self.store.record_source(self.admin,self.scope,system='L1',external_id='bounded',content=sentence,operation_id='bounded-source')
+        self.enqueue(source);self.process()
+        other=self.store.record_source(self.admin,self.scope,system='L1',external_id='bounded-other',content=sentence[:-1]+'!',operation_id='bounded-other-source')
+        with patch('seraph_platform.extraction.NEAR_SCAN_ROWS',0):
+            self.enqueue(other);result=self.process()
+        self.assertEqual(result['state'],'succeeded')
+        self.assertEqual(result['result']['review'][0]['reason'],'NEAR_DUPLICATE_SCAN_INCOMPLETE')
+        self.assertEqual(result['result']['ingested'],[])
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM assertions').fetchone()[0],1)
+        body,_=self.store._body(self.scope,{'text':sentence})
+        with patch('seraph_platform.extraction.NEAR_SCAN_BYTES',0):
+            with self.assertRaises(PlatformError) as caught:self.extraction._near(self.scope,body)
+        self.assertEqual(caught.exception.code,'NEAR_DUPLICATE_SCAN_INCOMPLETE')
+
     def test_verified_entity_ids_are_reused_without_creating_a_second_graph(self):
         entity_ids=[]
         for key in ('service','host'):
@@ -212,6 +256,9 @@ def load_tests(loader,tests,pattern):
         'test_source_change_during_model_call_supersedes_result',
         'test_credential_lines_are_masked_before_model_without_offset_drift',
         'test_near_duplicate_is_reviewed_instead_of_automatic_merge',
+        'test_incomplete_similarity_scan_holds_proposal_without_ingesting',
+        'test_exact_identity_reuse_does_not_require_similarity_scan',
+        'test_historical_identity_still_requires_review_when_scan_is_bypassed',
         'test_verified_entity_ids_are_reused_without_creating_a_second_graph',
         'test_model_change_from_another_connection_is_not_blocked_and_cannot_commit',
         'test_read_revocation_during_model_call_cannot_apply_results',

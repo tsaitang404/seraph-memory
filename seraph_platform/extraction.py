@@ -9,6 +9,8 @@ from .trust import EvidenceTrust
 
 SCHEMA='seraph.extraction/1'
 RECIPE='evidence-segments-v2'
+NEAR_SCAN_ROWS=500
+NEAR_SCAN_BYTES=1024*1024
 from .privacy import CREDENTIAL_PATTERN as SECRET, mask_credential_lines
 
 INSTRUCTIONS='''Return only JSON with schema "seraph.extraction/1" and facts array (at most 50).
@@ -280,8 +282,11 @@ class Extraction:
         if body.get('subject_id'): return []
         value=normalized(body['text'])
         if len(value)<20: return []
-        needle=grams(value); matches=[]
-        for row in self.store.db.execute('SELECT a.id,r.body_json FROM assertions a JOIN assertion_revisions r ON r.assertion_id=a.id AND r.revision=a.current_revision WHERE a.scope_id=?',(scope,)):
+        needle=grams(value); matches=[]; scanned=0; size=0
+        for row in self.store.db.execute('SELECT a.id,r.body_json FROM assertions a JOIN assertion_revisions r ON r.assertion_id=a.id AND r.revision=a.current_revision WHERE a.scope_id=? ORDER BY a.id LIMIT ?',(scope,NEAR_SCAN_ROWS+1)):
+            scanned+=1;size+=len(row['body_json'].encode('utf-8'))
+            if scanned>NEAR_SCAN_ROWS or size>NEAR_SCAN_BYTES:
+                fail('NEAR_DUPLICATE_SCAN_INCOMPLETE','Text similarity inventory exceeds the review budget.')
             old=json.loads(row['body_json'])
             if old.get('subject_id') or any(old.get(k)!=body.get(k) for k in ('kind','polarity','qualifiers','episode_id','valid_from','valid_until')): continue
             candidate=normalized(old['text'])
@@ -329,8 +334,15 @@ class Extraction:
                     raw=proposal['body']
                     if any(raw.get(k) not in payload['entity_ids'] for k in ('subject_id','object_entity_id') if k in raw):
                         review.append({'ordinal':ordinal,'reason':'ENTITY_ID_UNRESOLVED','proposal':proposal});continue
-                    body,_=self.store._body(scope_id,raw)
-                    candidates=self._near(scope_id,body)
+                    body,identity_key=self.store._body(scope_id,raw)
+                    # Indexed identity presence is only a route to core validation,
+                    # never proof that a historical key matches the current body.
+                    known=self.store.db.execute('SELECT 1 FROM assertion_keys WHERE scope_id=? AND identity_key=?',(scope_id,identity_key)).fetchone()
+                    try:
+                        candidates=[] if known else self._near(scope_id,body)
+                    except PlatformError as exc:
+                        if exc.code!='NEAR_DUPLICATE_SCAN_INCOMPLETE': raise
+                        review.append({'ordinal':ordinal,'reason':exc.code,'proposal':proposal});continue
                     if candidates:
                         review.append({'ordinal':ordinal,'reason':'NEAR_DUPLICATE','candidate_ids':candidates[:10],'candidate_count':len(candidates),'proposal':proposal});continue
                     try:

@@ -1,6 +1,6 @@
 /* Saved proposal review; explicit digest-bound dismissal never grants trust. */
 export async function renderExtractionReviews({body,call,element:e,button,active,openKnowledge}){
- const reasons={ENTITY_ID_UNRESOLVED:'实体未解析：模型引用了未提供的实体 ID',NEAR_DUPLICATE:'与已有文本知识近似，等待确认',IDENTITY_AMBIGUOUS:'身份或有效时间与当前知识不一致'};
+ const reasons={NEAR_DUPLICATE_SCAN_INCOMPLETE:'近似检查超出安全范围，保留原提案等待审核',ENTITY_ID_UNRESOLVED:'实体未解析：模型引用了未提供的实体 ID',NEAR_DUPLICATE:'与已有文本知识近似，等待确认',IDENTITY_AMBIGUOUS:'身份或有效时间与当前知识不一致'};
  body.append(e('p','这里只展示原任务保留的未入库提案。任务完成不等于全部入库；处理决定另行保存，原报告不会被改写。'));
  const notice=e('p'),rows=e('div'),more=button('加载更多保留提案',()=>load(false));let after,busy=false,pendingOnly=true;
  const filter=button('显示全部原报告',()=>{if(busy)return;pendingOnly=!pendingOnly;filter.textContent=pendingOnly?'显示全部原报告':'只看未处理提案';return load(true);});
