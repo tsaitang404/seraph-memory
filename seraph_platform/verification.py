@@ -25,6 +25,32 @@ class Verification:
         with self.store.transaction():
             return self._job(session,scope_id,job_id)
 
+    def list(self, session, scope_id, *, assertion_id=None, stage=None, state=None, after=None, limit=25):
+        """Read task summaries, without leasing or exposing report/evidence bodies."""
+        if type(limit) is not int or not 1<=limit<=100:fail('INPUT_INVALID','List at most 100 tasks.')
+        if stage is not None and stage not in ('verify','adjudicate'):fail('INPUT_INVALID','Unknown verification stage.')
+        if state is not None and state not in ('queued','running','retry_wait','succeeded','failed','superseded'):fail('INPUT_INVALID','Unknown task state.')
+        if assertion_id is not None:assertion_id=text(assertion_id,'assertion_id')
+        if after is not None:after=text(after,'after')
+        with self.store.transaction():
+            self.store._authorize(session,scope_id,'read')
+            clauses=["scope_id=?", "kind IN ('knowledge.verify','knowledge.adjudicate')", 'id>?']
+            args=[scope_id,after or '']
+            if assertion_id is not None:
+                self.store.get_assertion(session,scope_id,assertion_id)
+                clauses.append("json_extract(payload_json,'$.assertion_id')=?");args.append(assertion_id)
+            if stage is not None:clauses.append('kind=?');args.append('knowledge.'+stage)
+            if state is not None:clauses.append('state=?');args.append(state)
+            rows=self.store.db.execute('SELECT id,kind,state,attempts,created_at,updated_at,payload_json FROM jobs WHERE '+ ' AND '.join(clauses)+' ORDER BY id LIMIT ?',(*args,limit+1)).fetchall()
+            items=[]
+            for row in rows[:limit]:
+                payload=json.loads(row['payload_json'])
+                items.append({**{key:row[key] for key in ('id','kind','state','attempts','created_at','updated_at')},
+                    'assertion_id':payload.get('assertion_id'),'assertion_revision':payload.get('assertion_revision'),
+                    'review_revision':payload.get('review_revision'),'trigger':'structural_conflict/v1' if payload.get('trigger')=='structural_conflict/v1' else 'review_request'})
+            return {'items':items,'has_more':len(rows)>limit,'next_after':rows[limit-1]['id'] if len(rows)>limit else None,
+                    'ordering':'id_ascending','current_inputs_checked':False}
+
     def context(self, session, scope_id, job_id):
         """Current bounded inspection, never a lease or an assessment."""
         from .promotion_conflicts import PromotionConflicts

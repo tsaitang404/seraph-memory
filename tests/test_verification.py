@@ -44,6 +44,25 @@ class VerificationTests(ReviewTests):
         self.assertIsNone(self.verification.claim(self.admin,self.scope,stage='adjudicate'))
         self.assertEqual(self.verification.get(self.admin,self.scope,key)['state'],'superseded')
 
+    def test_list_is_scoped_paginated_filtered_and_read_only(self):
+        job=self.verification.claim(self.agent,self.scope)
+        proposal=self.report(self.agent,job)
+        before=self.store.db.total_changes
+        first=self.verification.list(self.agent,self.scope,limit=1)
+        self.assertTrue(first['has_more'])
+        second=self.verification.list(self.agent,self.scope,limit=1,after=first['next_after'])
+        self.assertFalse(second['has_more'])
+        self.assertEqual({first['items'][0]['id'],second['items'][0]['id']},{job['id'],proposal['result']['adjudication_job_id']})
+        self.assertFalse(first['current_inputs_checked'])
+        self.assertNotIn('payload',first['items'][0]);self.assertNotIn('fencing_token',first['items'][0])
+        filtered=self.verification.list(self.agent,self.scope,assertion_id=self.id,stage='adjudicate',state='queued')
+        self.assertEqual(len(filtered['items']),1)
+        self.assertEqual(self.store.db.total_changes,before)
+        outsider=Session(self.store.provision_principal(self.admin,'List outsider'))
+        with self.assertRaises(PlatformError):self.verification.list(outsider,self.scope)
+        for args in ({'limit':True},{'limit':101},{'state':'unknown'},{'stage':'other'}):
+            with self.assertRaises(PlatformError):self.verification.list(self.agent,self.scope,**args)
+
     def report(self,session,job,**kwargs):
         values=dict(outcome='verified',confidence=.9,evidence=[{'source_id':self.source['source_id'],'source_revision':1}],reason='Source checked')
         values.update(kwargs)
@@ -126,6 +145,7 @@ class VerificationTests(ReviewTests):
 def load_tests(loader,tests,pattern):
     return unittest.TestSuite(VerificationTests(name) for name in (
         'test_context_is_read_only_and_reports_stale_versions',
+        'test_list_is_scoped_paginated_filtered_and_read_only',
         'test_context_invalidates_adjudication_when_bound_source_changes',
         'test_worker_proposal_then_privileged_adjudication',
         'test_expired_generation_and_wrong_owner_cannot_report',

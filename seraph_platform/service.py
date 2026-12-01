@@ -313,6 +313,7 @@ class ToolService:
             'automation_policy_get': (self.automation.get, 'Read persisted per-scope verification thresholds and policy revision. Defaults are explicit revision zero.'),
             'automation_policy_configure': (self.automation.configure, 'Administrator-only complete policy update with expected revision, reason and retry-safe operation ID.'),
             'automation_evaluate': (self.automation.evaluate, 'Page through current knowledge and apply the configured low-confidence verification gate. Never raises confidence or promotes to L3.'),
+            'verification_list': (self.verification.list, 'Read bounded paginated verification/adjudication task summaries in the current scope, optionally filtered by knowledge, stage and stored state. Listing never leases, checks current inputs or applies reports; use verification_context for current validity and verification_get for archived report.'),
             'verification_claim': (self.verification.claim, 'Claim a verification lease. Adjudication stage additionally requires accept permission. None means no eligible task.'),
             'verification_context': (self.verification.context, 'Read current scoped task knowledge, review and bounded structural conflict candidates in one snapshot. Reports stale task versions; candidates are not verified contradictions. Does not claim, report, approve or change knowledge.'),
             'verification_get': (self.verification.get, 'Read verification task state and evidence report. A succeeded proposal is not an approved assessment.'),

@@ -57,3 +57,9 @@ NativeHermesProvider 继续复用远端工具描述，只有 claim/context/repor
 源码提交 `68188a63f42a8712149953560e007760e4b38214`（Core 48）在工作树无改动时完成整仓离线回归：Python 1401 项中 1389 项通过，12 项按既有条件跳过，ResourceWarning 按错误处理；Node 214 项全部通过。测试期间未改实现，日志为 artifacts/packaging/core48-verification-full-tests.txt 与 core48-verification-frontend-tests.txt，摘要及日志摘要值在 core48-verification-regression.json。测试库、HTTP 假服务及身份均为本地合成数据，不代表真实模型/Agent 业务质量。
 
 本次集成回归没有更新已封存的 0.3.0-72 包（Core 46），不能作为新包解包或线上验收。后续仍须完成真实 Agent 查实消费与质量评估、专用任务诊断界面、新包及升级验证、线上旧读者全部停止后的独立切换验收，以及设计容量压测。自动实体/关系语义纠错也不能仅凭结构冲突和通过测试认定完成。
+
+## 查实任务分页入口
+
+verification_list 以 scope 的 read 权限分页返回查实/裁决摘要，支持 assertion_id、stage、存储 state、after 和 limit（1–100）。按 ID 升序续页，不是时间排序；分页期间新增任务可能改变范围，不承诺跨页固定快照。返回 has_more/next_after，不能把当前页当作全部任务。知识过滤先核对该身份属于授权空间，列表不包含报告、证据正文或租约令牌。
+
+current_inputs_checked=false 明确表示只读存储状态；queued/running/succeeded 都不证明任务当前仍有效或结论已采信。当前有效性走 verification_context，历史报告走 verification_get。列表不续租、不失效旧任务、不修改审核；专用 L2 任务列表界面仍待接入。新增本地真实 HTTP/Hermes 路径验证普通 read 身份能列任务、缺少 work 仍无法领取。
