@@ -1,0 +1,83 @@
+"""Explicit host-side verification consumer. No provider, daemon or implicit hooks."""
+import copy
+import json
+import math
+from .client import ClientError
+from .privacy import credential_like
+
+
+class VerificationConsumer:
+    """The host supplies a trusted local evaluator and an existing scoped client.
+
+    Reports are proposals only. An ambiguous report stays in memory for explicit
+    exact retry; never retry a claim or rerun an evaluator to guess its outcome.
+    This object is single-flight and does not persist evidence or credentials.
+    """
+    def __init__(self, client, evaluator, *, lease_seconds=60, evidence_bytes=524288):
+        if (not callable(evaluator) or type(lease_seconds) is not int or not 1<=lease_seconds<=3600
+                or type(evidence_bytes) is not int or not 1<=evidence_bytes<=1048576):
+            raise ClientError('CLIENT_CONFIGURATION')
+        self.client=client;self.evaluator=evaluator;self.lease_seconds=lease_seconds
+        self.evidence_bytes=evidence_bytes;self._pending=None;self._busy=False
+
+    def _submit(self):
+        # Copy on every attempt so a transport cannot mutate the saved request.
+        result=self.client.call('verification_report',copy.deepcopy(self._pending))
+        if (not isinstance(result,dict) or result.get('id')!=self._pending['job_id']
+                or result.get('state') not in ('succeeded','superseded')
+                or (result.get('result') is not None and (not isinstance(result['result'],dict) or result['result'].get('applied') is not False))):
+            raise ClientError('CLIENT_RESPONSE_INVALID')
+        self._pending=None
+        return {'state':'reported','job_id':result['id'],'job_state':result['state'],'assessment_applied':False}
+
+    def retry_report(self):
+        if self._busy:raise ClientError('CLIENT_BUSY')
+        if self._pending is None:return {'state':'no_pending_report'}
+        self._busy=True
+        try:return self._submit()
+        finally:self._busy=False
+
+    def run_once(self):
+        if self._busy:raise ClientError('CLIENT_BUSY')
+        if self._pending is not None:return {'state':'report_retry_required'}
+        self._busy=True
+        try:
+            job=self.client.call('verification_claim',{'stage':'verify','lease_seconds':self.lease_seconds})
+            if job is None:return {'state':'idle'}
+            identity={'job_id':job['id'],'fencing_token':job['fencing_token']}
+            def retry(code):
+                result=self.client.call('verification_retry',{**identity,'error_code':code,'retryable':True})
+                return {'state':'deferred','job_id':job['id'],'job_state':result['state'],'reason':code}
+            context=self.client.call('verification_context',{'job_id':job['id']})
+            if not context['task_versions_current']:return retry('TASK_INPUT_CHANGED')
+            refs=context['assertion']['evidence']
+            if not refs or len(refs)>98:return retry('EVIDENCE_BUDGET')
+            evidence=[];size=0
+            for ref in refs:
+                source=self.client.call('source_get',{'source_id':ref['source_id'],'source_revision':ref['source_revision']})
+                size+=len(json.dumps(source,ensure_ascii=False).encode())
+                if size>self.evidence_bytes:return retry('EVIDENCE_BUDGET')
+                evidence.append(source)
+            def heartbeat():
+                self.client.call('verification_heartbeat',{**identity,'lease_seconds':self.lease_seconds})
+            heartbeat()
+            try:proposal=self.evaluator(copy.deepcopy(context),copy.deepcopy(evidence),heartbeat)
+            except Exception:return retry('EVALUATOR_FAILED')
+            if (not isinstance(proposal,dict) or set(proposal)!={'outcome','confidence','evidence','reason'}
+                    or proposal['outcome'] not in ('verified','rejected','uncertain')
+                    or type(proposal['confidence']) not in (int,float) or not math.isfinite(proposal['confidence'])
+                    or not 0<=proposal['confidence']<=1 or not isinstance(proposal['reason'],str)
+                    or not proposal['reason'].strip() or len(proposal['reason'])>2000
+                    or not isinstance(proposal['evidence'],list) or not proposal['evidence'] or len(proposal['evidence'])>98):
+                return retry('EVALUATOR_OUTPUT_INVALID')
+            if credential_like(proposal['reason']):return retry('EVALUATOR_OUTPUT_INVALID')
+            allowed={(r['source_id'],r['source_revision']) for r in refs};seen=set()
+            for ref in proposal['evidence']:
+                if (not isinstance(ref,dict) or set(ref)!={'source_id','source_revision'}
+                        or not isinstance(ref['source_id'],str) or type(ref['source_revision']) is not int):return retry('EVALUATOR_OUTPUT_INVALID')
+                key=(ref['source_id'],ref['source_revision'])
+                if key not in allowed or key in seen:return retry('EVALUATOR_EVIDENCE_INVALID')
+                seen.add(key)
+            self._pending={**identity,**copy.deepcopy(proposal),'apply_assessment':False}
+            return self._submit()
+        finally:self._busy=False
