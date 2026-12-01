@@ -216,3 +216,24 @@ class IndexedRetrievalTests(unittest.TestCase):
         self.assertEqual(self.compare('new-proof',layer='L2')['items'][0]['revision'],2)
         self.assertEqual(self.compare('renamed',layer='L2')['total'],0)
         self.assertEqual(self.fast._entity_names(self.scope,'[]'),{})
+
+    def test_nonlexical_and_structural_scans_do_not_load_or_normalize_entity_names(self):
+        subject=self.store.create_entity(self.admin,self.scope,namespace='name-test',external_key='structural',
+            type_key='host',name='Current structural name',operation_id='structural-entity')['entity_id']
+        fact,_=self.add('canonical evidence',subject_id=subject,predicate='online',object_value={'type':'boolean','value':True})
+        self.store.accept(self.admin,self.scope,fact['assertion_id'],assertion_revision=1,
+            expected_assertion_revision=1,expected_acceptance_revision=0,reason='Synthetic acceptance',operation_id='structural-accept')
+        expected={}
+        with self.store.transaction(read_only=True):
+            for layer in ('L2','L3'):
+                expected[layer]=self.fast._eligible(self.agent,self.scope,layer,None)
+            before=self.store.db.total_changes
+            with patch.object(Retrieval,'_entity_names',side_effect=AssertionError('Nonlexical scan read entity names')), \
+                 patch('seraph_platform.retrieval.normalized',side_effect=AssertionError('Nonlexical scan built search text')):
+                for layer in ('L2','L3'):
+                    self.assertEqual(self.fast._eligible(self.agent,self.scope,layer,None),expected[layer])
+                    rows=self.fast._eligible(self.agent,self.scope,layer,None,
+                        _promotion_conflicts=True,_subject_id=subject)
+                    self.assertEqual([r['assertion_id'] for r in rows],[fact['assertion_id']])
+                    self.assertEqual(rows[0]['score'],0)
+            self.assertEqual(self.store.db.total_changes,before)

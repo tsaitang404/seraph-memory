@@ -177,7 +177,8 @@ class Retrieval:
             sql+=' AND a.id=?';params+=( _assertion_id,)
         if _promotion_conflicts:
             sql+=" AND json_extract(r.body_json,'$.subject_id')=? LIMIT 501";params+=(_subject_id,)
-        names=self._entity_names(scope_id,candidates_json)
+        # Semantic and structural scans do not match or score lexical terms.
+        names=self._entity_names(scope_id,candidates_json) if terms is not None else {}
         now = datetime.fromtimestamp(self.store.clock(), timezone.utc)
         found = [];examined=0
         # Reuse only within this transaction snapshot, never across searches.
@@ -205,7 +206,7 @@ class Retrieval:
             body = json.loads(row['body_json'])
             # Pure lexical rejection precedes expensive gates; matching records still
             # pass every evidence gate. Semantic/conflict scans use terms=None.
-            searchable = normalized(' '.join([body['text'], body.get('predicate',''), names.get(body.get('subject_id'),''), names.get(body.get('object_entity_id'),'')]))
+            searchable = normalized(' '.join([body['text'], body.get('predicate',''), names.get(body.get('subject_id'),''), names.get(body.get('object_entity_id'),'')])) if terms is not None else ''
             if terms is not None and not all(term in searchable for term in terms):
                 continue
             # Imported evidence remains auditable, but must not enter normal Agent recall.
