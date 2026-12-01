@@ -305,3 +305,16 @@ ResourceWarning 严格模式下核心、检索、向量/混合、晋升/冲突�
 初次去重测试发现新 operation_id 改变 payload 使原队列 fingerprint 冲突；修复为先回读验证既有任务和 owner 收据再复用，不覆盖任务输入。随后相关核心/检索/索引/队列/Web/MCP 等 295 项 ResourceWarning 严格回归通过（lexical-jobs-final-regression.txt）；后续含 owner ceiling、有限重试、多 workspace 拒绝的 59 项队列/核心专项通过（lexical-jobs-final-tests.txt），集合重叠不相加。测试还覆盖第二 Store 重启运行、完成重放不重复 effect、领取前后代次变化、失效租约恢复、执行中过期回滚、伪造请求、共享 scope 与新增 work 授权后的拒绝。
 
 没有注册 PipelineWorker 默认消费者、HTTP/MCP 工具或服务自动循环，也没有执行线上任务。正式 schema migration、统一维护 anchor、定时/失效触发策略、终态恢复和默认索引启用仍未完成。Core 53、82 封存包、线上及 Hermes 保持不变。
+
+
+## 维护队列固定入口与冲突历史
+
+隔离原型的 lexical_canonical_generation 增加可空 queue_scope_id（引用既有 scopes），不创建新 scope。首次成功 owner 入队在同一写事务中绑定私有入口、插入任务与操作收据；失败会一并回滚。后续所有保留类型的队列权限检查均核对固定入口，不因任务完成、取消或清理终态历史自动改选别的范围，因此同代次不能从两个 scope 重复创建维护任务。
+
+未绑定但存在已验证任务/operations 收据时，只认同一历史入口并在显式请求中持久化；有冲突历史时返回 LEXICAL_INDEX_ANCHOR，不按名称、时间或第一条记录猜测，不删除或迁移记录。已固定入口只检查异入口历史，正常同入口任务增长不需逐条重新验证所有收据。格式错误或没有真实 owner 收据的通用队列记录不会被当作合法入口，也不能使历史发现因不合法 SQL 绑定类型崩溃。
+
+旧隔离原型若缺少 queue_scope_id，队列入口会明确要求显式派生结构升级，不在查询中 ALTER 或创建替代；原来只依赖 generation 的词法候选读取仍能工作。此列只在新临时测试库的显式初始化中创建，正式 Core migration 尚未实现，不能视为已升级开发者或线上数据库。
+
+新增测试覆盖跨 scope 重复拒绝且无写入、复用原任务、空配置从已验证历史恢复、首绑定失败回滚、终态任务清理后入口保留、冲突历史原样保留、恶意格式记录处理，以及旧派生结构拒绝静默升级。最终相关核心/检索/索引/队列/Web/MCP 等 305 项 ResourceWarning 严格回归通过（index-anchor-final-regression.txt）；此前 302 项及 85 项专项有重叠，不累加。
+
+没有新增私有范围、授权、应用、云端资源或自动调度，没有默认启用索引。正式 migration、后台调度与终态恢复流程仍未完成；Core 53、82 封存包、线上和 Hermes 未改动。

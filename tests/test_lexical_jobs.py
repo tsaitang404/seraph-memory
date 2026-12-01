@@ -117,3 +117,64 @@ class LexicalJobTests(unittest.TestCase):
         with self.assertRaises(PlatformError) as caught:self.enqueue()
         self.assertEqual(caught.exception.code,'LEXICAL_INDEX_WORKSPACE')
         self.assertEqual(self.store.db.total_changes,before)
+
+    def test_persisted_anchor_prevents_cross_scope_duplicate_requests(self):
+        self.add('original phrase');first=self.enqueue()
+        other=self.store.create_scope(self.owner,'Other private scope')
+        before=self.store.db.total_changes
+        with self.assertRaises(PlatformError) as caught:
+            self.jobs.enqueue(self.owner,other,operation_id='wrong-anchor')
+        self.assertEqual(caught.exception.code,'LEXICAL_INDEX_SCOPE')
+        self.assertEqual(self.store.db.total_changes,before)
+        self.assertEqual(self.enqueue('same-anchor')['id'],first['id'])
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM jobs WHERE kind=?',(KIND,)).fetchone()[0],1)
+        self.assertEqual(self.store.db.execute('SELECT queue_scope_id FROM lexical_canonical_generation').fetchone()[0],self.scope)
+
+    def test_legacy_verified_receipt_restores_anchor_without_new_job(self):
+        first=self.enqueue();other=self.store.create_scope(self.owner,'Other private scope')
+        with self.store.transaction():self.store.db.execute('UPDATE lexical_canonical_generation SET queue_scope_id=NULL')
+        with self.assertRaises(PlatformError):self.jobs.enqueue(self.owner,other,operation_id='do-not-move')
+        self.assertEqual(self.enqueue('adopt-existing')['id'],first['id'])
+        self.assertEqual(self.store.db.execute('SELECT queue_scope_id FROM lexical_canonical_generation').fetchone()[0],self.scope)
+
+    def test_failed_enqueue_rolls_back_first_anchor_binding(self):
+        self.add('original phrase')
+        with patch.object(self.jobs.queue,'_enqueue',side_effect=RuntimeError('synthetic failure')):
+            with self.assertRaises(RuntimeError):self.enqueue()
+        self.assertIsNone(self.store.db.execute('SELECT queue_scope_id FROM lexical_canonical_generation').fetchone()[0])
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM jobs WHERE kind=?',(KIND,)).fetchone()[0],0)
+
+    def test_anchor_survives_terminal_job_history_removal(self):
+        self.enqueue();done=self.jobs.run_one(self.owner,self.scope)
+        with self.store.transaction():self.store.db.execute('DELETE FROM jobs WHERE id=?',(done['id'],))
+        other=self.store.create_scope(self.owner,'Other private scope')
+        with self.assertRaises(PlatformError):self.jobs.enqueue(self.owner,other,operation_id='do-not-replace-anchor')
+
+    def test_conflicting_verified_history_is_reported_without_choosing_or_deleting(self):
+        first=self.enqueue();other=self.store.create_scope(self.owner,'Other private scope')
+        operation='historical-second-anchor'
+        payload={'schema':'seraph.lexical-job/1','generation':self.api._generation(),'mode':'refresh',
+                 'requester':self.owner.principal_id,'operation_id':operation}
+        self.store._command(self.owner,other,'maintenance',operation,'lexical.index.enqueue',{'mode':'refresh'},
+            lambda:self.jobs.queue._enqueue(other,kind=KIND,dedupe_key='historical',payload=payload,input_versions=[]))
+        before=self.store.db.total_changes
+        with self.assertRaises(PlatformError) as caught:self.enqueue('do-not-guess')
+        self.assertEqual(caught.exception.code,'LEXICAL_INDEX_ANCHOR')
+        self.assertEqual(self.store.db.total_changes,before)
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM jobs WHERE kind=?',(KIND,)).fetchone()[0],2)
+        self.assertEqual(self.store.db.execute('SELECT queue_scope_id FROM lexical_canonical_generation').fetchone()[0],self.scope)
+
+    def test_malformed_unverified_history_cannot_crash_anchor_discovery(self):
+        payload={'schema':'seraph.lexical-job/1','generation':0,'mode':'refresh',
+                 'requester':['invalid'],'operation_id':'invalid'}
+        self.jobs.queue.enqueue(self.owner,self.scope,kind=KIND,dedupe_key='malformed',payload=payload)
+        self.assertEqual(self.enqueue()['state'],'queued')
+
+    def test_older_prototype_metadata_is_not_silently_upgraded(self):
+        self.add('original phrase');self.api.rebuild()
+        with self.store.transaction():self.store.db.execute('ALTER TABLE lexical_canonical_generation DROP COLUMN queue_scope_id')
+        before=self.store.db.total_changes
+        with self.assertRaises(PlatformError) as caught:self.enqueue()
+        self.assertEqual(caught.exception.code,'LEXICAL_INDEX_CONFIGURATION')
+        self.assertEqual(self.store.db.total_changes,before)
+        with self.store.transaction(read_only=True):self.assertTrue(self.api.candidates(self.scope,'original'))
