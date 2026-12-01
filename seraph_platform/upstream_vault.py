@@ -29,12 +29,13 @@ class UpstreamVault:
         try:
             self.guards._filesystem()
             version=self.db.execute('PRAGMA user_version').fetchone()[0]
-            if version not in (0,1):raise ValueError('Unknown upstream vault version')
+            if version not in (0,1,2):raise ValueError('Unknown upstream vault version')
             if version==0 and self.db.execute("SELECT 1 FROM sqlite_master WHERE type IN ('table','view') LIMIT 1").fetchone():raise ValueError('Do not reinterpret an unrelated database as a vault')
-            if version==1:
+            if version in (1,2):
                 try:metadata=dict(self.db.execute('SELECT key,value FROM vault_metadata'))
                 except sqlite3.Error:raise ValueError('Use an existing verified vault') from None
                 if metadata!=expected:raise ValueError('Reuse the original vault owner/workspace/schema')
+            self.db.create_function('seraph_upstream_grants_writer',0,lambda:1)
             self.db.execute('PRAGMA foreign_keys=ON');self.db.execute('PRAGMA synchronous=FULL');self.db.execute('PRAGMA journal_mode=DELETE');self.db.execute('PRAGMA secure_delete=ON')
             with self.transaction():
                 version=self.db.execute('PRAGMA user_version').fetchone()[0]
@@ -45,9 +46,48 @@ class UpstreamVault:
                         if sqlite3.complete_statement(statement):self.db.execute(statement);statement=''
                     if statement.strip():raise ValueError('Incomplete vault schema')
                     self.db.executemany('INSERT INTO vault_metadata VALUES (?,?)',expected.items());self.db.execute('PRAGMA user_version=1')
-                elif version!=1:raise ValueError('Unknown upstream vault version')
+                elif version not in (1,2):raise ValueError('Unknown upstream vault version')
                 if dict(self.db.execute('SELECT key,value FROM vault_metadata'))!=expected:raise ValueError('Reuse the original vault owner/workspace/schema')
+                self._initialize_grants()
         except BaseException:self.db.close();raise
+    def _initialize_grants(self):
+        definition=Path(__file__).with_name('upstream_grants.sql').read_text();expected={'format':'upstream-grants/1','schema':hashlib.sha256(definition.encode()).hexdigest()}
+        exists=self.db.execute("SELECT 1 FROM sqlite_master WHERE name='upstream_grants_metadata'").fetchone()
+        if self.db.execute('PRAGMA user_version').fetchone()[0]==2 and not exists:raise ValueError('Grant schema is missing; do not recreate identities')
+        if not exists:
+            if self.db.execute("SELECT 1 FROM upstream_credentials WHERE state IN ('refreshing','authorizing')").fetchone() or self.db.execute("SELECT 1 FROM upstream_refresh_attempts WHERE state='pending'").fetchone():raise ValueError('Finish or recover the original operation before upgrading')
+            statement=''
+            for line in definition.splitlines(True):
+                statement+=line
+                if sqlite3.complete_statement(statement):self.db.execute(statement);statement=''
+            if statement.strip():raise ValueError('Incomplete grant identity schema')
+            self.db.executemany('INSERT INTO upstream_grants_metadata VALUES (?,?)',expected.items())
+        if dict(self.db.execute('SELECT key,value FROM upstream_grants_metadata'))!=expected:raise ValueError('Unknown grant identity schema')
+        self.db.execute('PRAGMA user_version=2')
+    def _grant_id(self,reference):
+        row=self.db.execute('SELECT generation FROM upstream_grant_heads WHERE reference=?',(reference,)).fetchone()
+        return None if row is None else row['generation']
+    def _new_grant(self,reference,credential_revision):
+        generation=identifier()
+        self.db.execute('INSERT INTO upstream_grant_revisions VALUES (?,?,?,?)',(generation,reference,credential_revision,self.clock()))
+        self.db.execute('INSERT INTO upstream_grant_heads VALUES (?,?) ON CONFLICT(reference) DO UPDATE SET generation=excluded.generation',(reference,generation))
+        return generation
+    def _adoption_plan(self,reference,lease):
+        row=self._bound_row(reference,lease)
+        if self._grant_id(reference) is not None or row['state']!='ready' or not bearer(row['access_value']):fail('GATEWAY_OAUTH_GRANT_ADOPTION','Only an existing unbound ready grant can be reviewed')
+        if self.db.execute("SELECT 1 FROM upstream_refresh_attempts WHERE reference=? AND state='pending'",(reference,)).fetchone():fail('GATEWAY_OAUTH_RECOVERY_REQUIRED','Resolve the original unfinished operation first')
+        plan={'reference':reference,'credential_revision':row['revision'],'binding':json.loads(row['binding_json']),'guard_digest':digest(lease.metadata),'activates_gateway':False}
+        return {**plan,'plan_digest':digest(plan)}
+    def grant_adoption_preview(self,session,reference):
+        self._owner(session)
+        with self._lease(reference,time.monotonic(),wait=False) as lease,self.transaction():return self._adoption_plan(reference,lease)
+    def grant_adoption_apply(self,session,reference,*,plan_digest):
+        self._owner(session)
+        with self._lease(reference,time.monotonic(),wait=False) as lease,self.transaction():
+            plan=self._adoption_plan(reference,lease)
+            if plan['plan_digest']!=plan_digest:fail('REVISION_CONFLICT','Review the original grant and guard again')
+            self._new_grant(reference,plan['credential_revision']);self._event(reference,'grant_identity_adopted')
+        return self.status(session,reference)
     def __repr__(self):return '<private upstream OAuth vault>'
     def _check_file(self):
         info=self.path.lstat()
@@ -103,6 +143,7 @@ class UpstreamVault:
                     if self.db.execute('SELECT 1 FROM upstream_credentials WHERE reference=?',(reference,)).fetchone():fail('REVISION_CONFLICT','Reuse the existing authorization')
                     if tokens is not None and tokens.binding!=client.binding():fail('GATEWAY_OAUTH_BINDING','Existing client context changed')
                     self.db.execute('INSERT INTO upstream_credentials VALUES (?,?,?,?,1,?,?,?,?,?)',(reference,key,encode(client.binding()),encode(lease.metadata),'ready' if tokens else 'reauth_required',None if tokens is None else tokens.access_token,None if tokens is None else tokens.refresh_token,0 if tokens is None else tokens.expires_at,encode(() if tokens is None else tokens.scopes)));self._event(reference,'reserved' if tokens is None else 'installed')
+                    if tokens is not None:self._new_grant(reference,1)
             except BaseException:
                 with self._lock:bound=self.db.execute('SELECT 1 FROM upstream_credentials WHERE guard_id=?',(key,)).fetchone()
                 if not bound and lease.host._identity(key,lease.fd,lease.directory)==lease.metadata:os.unlink(key,dir_fd=lease.directory);os.fsync(lease.directory)
@@ -128,7 +169,7 @@ class UpstreamVault:
                 row=self._bound_row(reference,lease)
                 if row['revision']!=expected_revision or row['binding_json']!=encode(tokens.binding):fail('REVISION_CONFLICT','Reuse and review the existing binding')
                 if self.db.execute("SELECT 1 FROM upstream_refresh_attempts WHERE reference=? AND state='pending'",(reference,)).fetchone():fail('GATEWAY_OAUTH_RECOVERY_REQUIRED','Recover the exact unfinished attempt before installing a new grant')
-                self.db.execute("UPDATE upstream_credentials SET revision=revision+1,state='ready',access_value=?,refresh_value=?,expires_at=?,scopes_json=? WHERE reference=?",(tokens.access_token,tokens.refresh_token,tokens.expires_at,encode(tokens.scopes),reference));self._event(reference,'reauthorized')
+                self.db.execute("UPDATE upstream_credentials SET revision=revision+1,state='ready',access_value=?,refresh_value=?,expires_at=?,scopes_json=? WHERE reference=?",(tokens.access_token,tokens.refresh_token,tokens.expires_at,encode(tokens.scopes),reference));self._event(reference,'reauthorized');self._new_grant(reference,expected_revision+1)
         return self.status(session,reference)
     def _authorization_result(self,row,client):
         query={'response_type':'code','client_id':client.client_id,'redirect_uri':row['callback'],'state':row['state_value'],'code_challenge':challenge_verifier(row['verifier']),'code_challenge_method':'S256','resource':client.resource}
@@ -187,7 +228,7 @@ class UpstreamVault:
                     row=self._bound_row(reference,lease)
                     if row['revision']!=saved['credential_revision']+1 or row['state']!='authorizing':fail('REVISION_CONFLICT','Authorization outcome cannot overwrite changed state')
                     self.db.execute("UPDATE upstream_credentials SET access_value=?,refresh_value=?,expires_at=?,scopes_json=?,state='ready',revision=revision+1 WHERE reference=?",(value.access_token,value.refresh_token,value.expires_at,encode(value.scopes),reference))
-                    self.db.execute("UPDATE upstream_authorizations SET state='succeeded',verifier='',state_value='',finished_at=? WHERE id=?",(self.clock(),pending_id));self._event(reference,'authorized')
+                    self.db.execute("UPDATE upstream_authorizations SET state='succeeded',verifier='',state_value='',finished_at=? WHERE id=?",(self.clock(),pending_id));self._event(reference,'authorized');self._new_grant(reference,saved['credential_revision']+2)
             except BaseException as error:
                 if admitted:
                     with self.transaction():
@@ -202,8 +243,8 @@ class UpstreamVault:
         self._owner(session)
         with self.transaction():
             row=self._row(reference);attempts=[dict(v) for v in self.db.execute('SELECT id,credential_revision,state,created_at,finished_at FROM upstream_refresh_attempts WHERE reference=? ORDER BY created_at,id',(reference,))]
-            return {'reference':reference,'revision':row['revision'],'state':row['state'],'binding':json.loads(row['binding_json']),'expires_at':row['expires_at'],'scopes':json.loads(row['scopes_json']),'attempts':attempts,'authorizations':[dict(v) for v in self.db.execute('SELECT id,state,expires_at,finished_at FROM upstream_authorizations WHERE reference=? ORDER BY id',(reference,))]}
-    def resolver(self,client,reference):return VaultResolver(self,client,reference)
+            return {'reference':reference,'grant_id':self._grant_id(reference),'revision':row['revision'],'state':row['state'],'binding':json.loads(row['binding_json']),'expires_at':row['expires_at'],'scopes':json.loads(row['scopes_json']),'attempts':attempts,'authorizations':[dict(v) for v in self.db.execute('SELECT id,state,expires_at,finished_at FROM upstream_authorizations WHERE reference=? ORDER BY id',(reference,))]}
+    def resolver(self,client,reference,*,expected_grant=None):return VaultResolver(self,client,reference,expected_grant=expected_grant)
     def _refresh_failed(self,reference,attempt,revision,state):
         with self.transaction():
             row=self._row(reference)
@@ -232,13 +273,18 @@ class UpstreamVault:
         return self.status(session,reference)
 
 class VaultResolver:
-    def __init__(self,vault,client,reference):self.vault=vault;self.client=client;self.reference=reference
+    def __init__(self,vault,client,reference,*,expected_grant=None):
+        if expected_grant is not None and (not isinstance(expected_grant,str) or not re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}',expected_grant)):raise ValueError('Use an exact reviewed grant identity')
+        self.vault=vault;self.client=client;self.reference=reference;self.expected_grant=expected_grant
+    def _check_grant(self):
+        if self.expected_grant is not None and self.vault._grant_id(self.reference)!=self.expected_grant:fail('GATEWAY_OAUTH_GRANT_CHANGED','The upstream login identity changed; review discovery and tool approvals again')
     def __repr__(self):return '<durable upstream OAuth resolver>'
     def resolve_for_gateway(self,reference,resource,*,deadline,allow_refresh,before_send,execution_fd=None):
         if reference!=self.reference or resource!=self.client.resource:fail('GATEWAY_OAUTH_BINDING','This authorization belongs to another upstream')
         v=self.vault;v._live_owner();before_send()
         with v._lease(reference,deadline) as lease:
-            with v.transaction():row=dict(v._bound_row(reference,lease))
+            with v.transaction():
+                row=dict(v._bound_row(reference,lease));self._check_grant()
             if row['binding_json']!=encode(self.client.binding()):fail('GATEWAY_OAUTH_BINDING','Existing issuer/client/resource binding differs')
             if row['state']!='ready':fail('GATEWAY_OAUTH_RECOVERY_REQUIRED' if row['state'] in ('refreshing','authorizing') else 'GATEWAY_OAUTH_REAUTH_REQUIRED','Existing authorization cannot be replayed')
             tokens=UpstreamTokens(row['access_value'],row['refresh_value'],row['expires_at'],tuple(json.loads(row['scopes_json'])),tuple(json.loads(row['binding_json'])))
@@ -271,10 +317,20 @@ class VaultResolver:
                     state='reauth_required' if isinstance(error,PlatformError) and error.code in ('GATEWAY_OAUTH_INVALID_GRANT','GATEWAY_OAUTH_INVALID_CLIENT') else 'uncertain'
                     v._refresh_failed(reference,attempt,row['revision']+1,state)
                 raise
+    @contextmanager
+    def request_guard(self,reference,resource,token,*,deadline):
+        if reference!=self.reference or resource!=self.client.resource:fail('GATEWAY_OAUTH_BINDING','This request belongs to another upstream')
+        v=self.vault;v._live_owner()
+        with v._lease(reference,deadline) as lease:
+            with v.transaction():
+                row=v._bound_row(reference,lease);self._check_grant()
+                if row['state']!='ready' or row['binding_json']!=encode(self.client.binding()) or not isinstance(token,str) or not isinstance(row['access_value'],str) or not hmac.compare_digest(token,row['access_value']):fail('GATEWAY_OAUTH_GRANT_CHANGED','Credential changed before request admission; do not replay the request')
+            yield lease
     def reject_for_gateway(self,reference,resource,rejected_token):
         if reference!=self.reference or resource!=self.client.resource:fail('GATEWAY_OAUTH_BINDING','This rejection belongs to another upstream')
         v=self.vault;v._live_owner()
         with v._lease(reference,time.monotonic()+1) as lease,v.transaction():
-            row=v._row(reference);lease.check()
+            row=v._bound_row(reference,lease)
+            if self.expected_grant is not None and v._grant_id(reference)!=self.expected_grant:return
             if row['state']!='ready' or not isinstance(rejected_token,str) or not hmac.compare_digest(rejected_token,row['access_value']):return
             v.db.execute("UPDATE upstream_credentials SET state='reauth_required',revision=revision+1 WHERE reference=?",(reference,));v._event(reference,'access_rejected')

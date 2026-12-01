@@ -73,7 +73,7 @@ class UpstreamWeb:
             if error.code!='GATEWAY_OAUTH_REAUTH_REQUIRED':raise
             status={'revision':0,'state':'not_authorized','authorizations':[]}
         if status.get('binding') is not None and encode(status['binding'])!=encode(snapshot['binding']):fail('GATEWAY_OAUTH_BINDING','Existing private authorization belongs to another client/resource')
-        plan={**snapshot,'credential_revision':status['revision'],'credential_state':status['state'],'authorizations':status['authorizations'],'activation_available':False,'gateway_config_changed':False,'reference_coverage':'current_platform_registry'}
+        plan={**snapshot,'credential_revision':status['revision'],'credential_grant_id':status.get('grant_id'),'credential_state':status['state'],'authorizations':status['authorizations'],'activation_available':False,'gateway_config_changed':False,'reference_coverage':'current_platform_registry'}
         binding=digest({'plan':plan,'session_digest':identity['digest'],'account_revision':account['revision']})
         return {**plan,'plan_digest':binding}
     def begin(self,identity,scope,upstream,plan_digest):

@@ -55,6 +55,14 @@ class MCPUpstreamClient:
             if callable(aware):raise
             fail('GATEWAY_CREDENTIAL_UNAVAILABLE','Existing outbound credential is unavailable.')
         except Exception:fail('GATEWAY_CREDENTIAL_UNAVAILABLE','Existing outbound credential is unavailable.')
+    @contextmanager
+    def _credential_guard(self,token,deadline):
+        guard=getattr(self._resolver,'request_guard',None)
+        if self.config['auth']!='bearer' or not callable(guard):
+            yield self._execution_fd;return
+        with guard(self.config['credential_ref'],self.config['endpoint'],token,deadline=deadline) as lease:
+            existing=self._execution_fd if isinstance(self._execution_fd,tuple) else () if self._execution_fd is None else (self._execution_fd,)
+            yield tuple(dict.fromkeys((*existing,lease.fd)))
     def _headers(self,token):
         headers={'Content-Type':'application/json','Accept':'application/json, text/event-stream'}
         if token:headers['Authorization']='Bearer '+token
@@ -70,7 +78,8 @@ class MCPUpstreamClient:
             if before_send is not None:before_send()
         def session(value):self._session=value
         payload={'endpoint':self.config['endpoint'],'method':'POST','data':encode(message),'headers':self._headers(token),'ca_file':self._ca_file,'token':token,'notification':'id' not in message,'initialize':message['method']=='initialize'}
-        try:result=exchange(payload,deadline=self._deadline,before_send=admitted,on_session=session,execution_fd=self._execution_fd)
+        try:
+            with self._credential_guard(token,self._deadline) as execution_fd:result=exchange(payload,deadline=self._deadline,before_send=admitted,on_session=session,execution_fd=execution_fd)
         except PlatformError as error:
             if error.code=='GATEWAY_AUTHENTICATION':
                 rejected=getattr(self._resolver,'reject_for_gateway',None)
@@ -89,7 +98,7 @@ class MCPUpstreamClient:
             def admitted():
                 nonlocal attempted
                 self._guard();attempted=True
-            result=exchange(payload,deadline=deadline,before_send=admitted,on_session=lambda value:None,execution_fd=self._execution_fd)
+            with self._credential_guard(token,deadline) as execution_fd:result=exchange(payload,deadline=deadline,before_send=admitted,on_session=lambda value:None,execution_fd=execution_fd)
             self.cleanup={'outcome':result['cleanup'],'attempted':attempted}
         except PlatformError as error:self.cleanup={'outcome':'deadline' if error.code=='GATEWAY_DEADLINE' else 'failed' if attempted else 'blocked','attempted':attempted}
         finally:self._session=None;self._version=None
