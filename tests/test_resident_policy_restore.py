@@ -53,12 +53,12 @@ class ResidentPolicyRestoreTests(unittest.TestCase):
         finally:db.close()
         upgraded=PlatformStore(path)
         try:
-            self.assertEqual(upgraded.SCHEMA_VERSION,'54');self.assertEqual(path.stat().st_ino,inode)
+            self.assertEqual(upgraded.SCHEMA_VERSION,'55');self.assertEqual(path.stat().st_ino,inode)
             self.assertEqual(upgraded.db.execute('SELECT count(*) FROM resident_summaries').fetchone()[0],1)
             self.assertEqual(ResidentPolicy(upgraded).get(f.agent,f.scope)['revision'],0)
             self.assertEqual(upgraded.db.execute('PRAGMA foreign_key_check').fetchall(),[])
             self.assertEqual(upgraded.db.execute('PRAGMA integrity_check').fetchone()[0],'ok')
         finally:upgraded.close()
         after=rows();self.assertEqual({k:after[k] for k in before},before)
-        from test_schema_fixture import LEXICAL_TABLES
-        self.assertEqual(set(after)-set(before),{'resident_policy_heads','resident_policy_revisions'}|LEXICAL_TABLES)
+        from test_schema_fixture import LEXICAL_TABLES,LEXICAL_POLICY_TABLES
+        self.assertEqual(set(after)-set(before),{'resident_policy_heads','resident_policy_revisions'}|LEXICAL_TABLES|LEXICAL_POLICY_TABLES)

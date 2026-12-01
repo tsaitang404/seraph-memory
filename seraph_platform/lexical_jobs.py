@@ -189,15 +189,35 @@ class LexicalMaintenanceJobs:
                 return {'state':'scheduled','job_id':job['id'],'job_state':job['state']}
             return {'state':'blocked','reason':'LEXICAL_INDEX_MANUAL_RECOVERY_REQUIRED','job_id':job['id']}
 
-    def step(self, session, scope, *, schedule=False, lease_seconds=60):
+    def schedule_configured(self, session, scope):
+        """Persistently opted-in planning; never cancels already approved work."""
+        from .lexical_policy import LexicalSchedulePolicy
+        with self.store.transaction():
+            policy=LexicalSchedulePolicy(self.store).get(session,scope)
+            if not policy['values']['enabled']:return {'state':'disabled'}
+            state=self.store.db.execute('SELECT last_enqueued_at FROM lexical_schedule_state WHERE scope_id=?',(scope,)).fetchone()
+            now=self.store.clock()
+            if state and now<state[0]+policy['values']['min_interval_seconds']:
+                return {'state':'throttled','eligible_at':state[0]+policy['values']['min_interval_seconds']}
+            generation=self.index._generation()
+            existing=self.store.db.execute('SELECT 1 FROM jobs WHERE scope_id=? AND dedupe_key=?',
+                (scope,f'lexical:{generation}:refresh')).fetchone()
+            planned=self.schedule(session,scope)
+            if planned['state']=='scheduled' and not existing:
+                self.store.db.execute('INSERT INTO lexical_schedule_state VALUES (?,?) ON CONFLICT(scope_id) DO UPDATE SET last_enqueued_at=excluded.last_enqueued_at',(scope,now))
+            return planned
+
+    def step(self, session, scope, *, schedule=False, use_policy=False, lease_seconds=60):
         if type(schedule) is not bool:fail('INPUT_INVALID','Scheduling switch must be boolean.')
+        if type(use_policy) is not bool or (use_policy and schedule):fail('INPUT_INVALID','Select explicit scheduling or persisted policy, not both.')
         if type(lease_seconds) is not int or not 1<=lease_seconds<=3600:fail('INPUT_INVALID','Lease must be 1–3600 seconds.')
         with self.store.transaction():self._authorize(session,scope)
-        planned=self.schedule(session,scope) if schedule else {'state':'disabled'}
+        planner=self.schedule_configured if use_policy else self.schedule
+        planned=planner(session,scope) if schedule or use_policy else {'state':'disabled'}
         job=self.run_one(session,scope,lease_seconds=lease_seconds)
         if job is not None:return {'state':job['state'],'scheduling':planned,'job':job}
         # Another writer/worker may have changed the planned task before claim.
-        if schedule:planned=self.schedule(session,scope)
+        if schedule or use_policy:planned=planner(session,scope)
         if planned['state']=='blocked':return {'state':'blocked','scheduling':planned,'reason':planned['reason']}
         with self.store.transaction(read_only=True):
             self._authorize(session,scope)
@@ -247,7 +267,9 @@ def main(argv=None):
     parser.add_argument('--database',required=True,type=Path)
     parser.add_argument('--principal',required=True)
     parser.add_argument('--scope',required=True)
-    parser.add_argument('--schedule',action='store_true',help='Explicitly enqueue refresh for a changed generation using the existing owner-private anchor.')
+    planning=parser.add_mutually_exclusive_group()
+    planning.add_argument('--schedule',action='store_true',help='Explicitly enqueue refresh for a changed generation using the existing owner-private anchor.')
+    planning.add_argument('--use-policy',action='store_true',help='Honor the persisted enabled switch and enqueue interval; already approved jobs can still run.')
     parser.add_argument('--once',action='store_true')
     parser.add_argument('--poll-seconds',type=float,default=2)
     args=parser.parse_args(argv)
@@ -258,7 +280,7 @@ def main(argv=None):
         for sig in (signal.SIGINT,signal.SIGTERM):handlers[sig]=signal.signal(sig,lambda *_:stop.set())
         store=PlatformStore(args.database);api=LexicalMaintenanceJobs(store);session=Session(args.principal)
         while not stop.is_set():
-            outcome=api.step(session,args.scope,schedule=args.schedule)
+            outcome=api.step(session,args.scope,schedule=args.schedule,use_policy=args.use_policy)
             summary={'state':outcome['state'],'scheduling':outcome['scheduling']['state']}
             if 'reason' in outcome:summary['reason']=outcome['reason']
             if args.once or outcome['state'] in ('failed','blocked'):

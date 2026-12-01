@@ -395,3 +395,19 @@ CanonicalLexicalIndex.rebuild 在原写事务内先检查 FTS external-content �
 新增13项恢复专项，覆盖逐表业务数据不变、准确 L2/L3 修订、恢复后重新打开认证、健康重建不重复修复、中途/最终认证失败回滚、SQL错误脱敏与原任务 failed、租约过期回滚、refresh 不隐式修复、重复损坏后原任务复用/收据重放、旧 fence/变化代次拒绝、禁止把已完成 refresh 改作重建，以及异常类型的恢复收据拒绝。最终相关核心/队列/索引/检索/Web/MCP等266项 ResourceWarning 严格回归通过，无跳过（core54-recovery-verified-regression.txt）。此前265项回归通过；补强收据测试最初误写不可变 operations，触发 immutable record，随后改用模拟读取并完整重跑上述266项，未移除审计保护。未重复宣称前一阶段1808项全量是本次新代码全量结果。
 
 仍未注册用户可调用的恢复工具或操作界面，持久启用/节流策略、已有实验结构采用和新包/线上验收待后续；82封存包、线上和Hermes未改动。
+
+## Core55 持久维护策略与入队节流
+
+新增专用 lexical_policy_revisions/heads 和 lexical_schedule_state，由 migration_v55.sql 标准事务安装并校验摘要，初始三表为空。没有复用摘要的调用者私有偏好或伪装成插件运行状态：索引是全库派生维护，策略仅允许现有全库 owner 在既有私有维护入口读写；未绑定入口只可读默认关闭配置，保存不自行建 scope 或绑定入口。默认 enabled=false、min_interval_seconds=300，允许0–86400秒。策略保存复用 Core operation_id 幂等收据、修订比较、不可变历史和 outbox 事件，记录操作身份/非秘密理由，支持历史读取，不调用模型、开启查询索引或启动 worker。
+
+LexicalMaintenanceJobs.schedule_configured 显式读取持久策略。开关关闭时不排新任务，开启后以持久 last_enqueued_at 限制新 refresh 入队；间隔未到返回 throttled/eligible_at。入队、操作收据和时间戳同一写事务，双连接并发只排一次；已有任务重放或 ready/current 不滑动冷却时间。时间戳独立于 jobs 保留，因此清理完成任务历史不重置间隔。时钟倒退继续等到原到期时间，0秒允许同一时刻的新代次，无自动恢复终态任务或坏索引。
+
+step 增加 use_policy=false；只有宿主显式选择该模式才应用持久策略。CLI 增加 --use-policy，与原 --schedule 互斥。无开关仍只消费既有批准任务；--schedule 保持一次明确立即规划，可绕过自动策略间隔，--use-policy 则遵守开关/冷却。关闭策略只停止新的策略入队，不取消或撤销先前已批准工作；所有消费继续执行当前 owner、全部范围、来源、代次、租约与 fence 校验，不把配置当作权限授予。没有添加 systemd 单元或默认启用循环。
+
+14项策略专项覆盖默认无写入/不绑定、CAS/历史/幂等、跨重启间隔、并发规划去重、时间倒退/零间隔、任务历史清理后冷却、入队状态失败原子回滚、非owner/共享范围拒绝、不可变历史、真实 CLI 双重选择与节流，以及冻结导出/受保护恢复的策略/间隔保留和读取屏障。含非空54模拟库的失败回滚、同 inode 升55、ready索引保留、原表行一致、三新表为空。证据 core55-policy-final-tests.txt；此前13项无并发补强版本有重叠，不累加。
+
+另从真实提交5f33df3e1ec8f5e53642019c4367b5e0901a00eb归档加载Core54，在独立子进程核对模块来源并创建已认证索引、L3 revision1/L2 revision2的非空合成库。由当前源码升级55后156张原非元数据表（含派生/FTS结构）逐表摘要与inode保持，ready索引启动认证通过，策略默认关闭且无修订；实际旧54代码拒绝55，拒绝后原表摘要仍不变。证据 artifacts/retrieval-capacity/core55-source54.json，支架 artifacts/plugin-migration/private/validate-core55-source54.py；旧代码是实际Git提交归档，不是封存pacman包，不能称已验证54包升级。
+
+这是本地核心与前台入口实现，尚未接到设置页、HTTP/MCP配置工具或默认服务；Core54/55未发布新包，82封存包、线上和Hermes未改动。后续需接入受认证工具/界面、确认启用索引读取策略与完成打包验收；已有实验派生结构仍须显式采用，不自动改写。
+
+最终全量Python回归1834项通过，其中13项为既有可选环境跳过（artifacts/packaging/core55-full-python-tests.txt）；并发补强后的14项策略专项另跑全部通过（core55-policy-final-tests.txt），日志均无 ResourceWarning/未关闭资源异常。全量发现时策略模块为13项，随后只增加并发测试断言，没有改运行代码；不将两组重叠结果相加。全量包含之前的恢复专项和新的策略/迁移/CLI/恢复测试，但不等于pacman封存包或线上验收。
