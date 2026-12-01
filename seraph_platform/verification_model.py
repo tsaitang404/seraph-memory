@@ -46,6 +46,14 @@ class VerificationModelEvaluator:
         """Read-only preflight before consuming a lease. Never calls the provider."""
         self.last_run=None
         if not self.transport.enabled:raise ClientError('MODEL_DISABLED')
+        return self.preflight()
+
+    def preflight(self):
+        """Validate explicit metadata/credential resolution without enabling network.
+
+        Does not prove work permission, provider reachability or task suitability.
+        """
+        self.last_run=None
         config=self.client.call('model_configuration_get',{})
         if config.get('revision')!=self.model_revision or config.get('values') is None:raise ClientError('MODEL_CONFIGURATION_CHANGED')
         skill=self.client.call('skill_get',{'skill_id':self.skill_id,'skill_revision':self.skill_revision})

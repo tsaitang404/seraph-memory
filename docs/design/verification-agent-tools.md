@@ -242,3 +242,13 @@ test_verification_corpus 将这些正文送入真实 VerificationModelEvaluator�
 可通过 --min-agreement、--min-decision-coverage、--max-unsafe-decisions 显式指定阈值；默认保持全一致、全判断覆盖、零错误确定判断。退出码 0 表示此输入达到 fixture_gate，3 表示未达到，2 表示输入或阈值无效；输入错误仅输出 QUALITY_INPUT_INVALID，不输出正文或解析异常。任何退出码均不代表模型执行证明、生产质量认可或自动晋升授权。报告始终保留两个 false 边界字段。
 
 新增四项实际子进程验收，与评分及完整案例测试共 11 项通过：达标/未达标不同退出码，重复键/非有限数字/超大输入拒绝且不回显，非法阈值、超大整数置信度不崩溃，以及模型 reason 不进入评分结果。日志 artifacts/packaging/verification-quality-cli-tests.txt。封存的 74 包尚不包含此入口；未安装或部署。
+
+## 查实宿主启动前只读配置检查（75 后源码增量）
+
+现有流水线持本地 Session 操作数据库，独立查实宿主持显式 API 凭据和私有报告日志。不能为了统一轮询而把二者身份、可采信权限或恢复状态隐式合并。调度器和设置页后续接入前，新增 `python -B -m seraph_platform.verification_host --config /绝对路径/host.json check`：只读检查精确模型配置版本、固定发布 Skill/合同/摘要，以及显式模型凭据是否可解析；不要求 --enable-model-network，携带该标记反而拒绝。
+
+VerificationModelEvaluator.preflight 可在模型网络关闭时运行上述检查；原 prepare 仍先拒绝关闭的模型网络，再复用 preflight，因此不放宽正式执行开关。check 不打开/创建/锁定交付日志、不领取/续租/提交任务、不发模型请求、不改变配置。返回 model_revision 与 Skill 标识/版本/摘要，省略端点、凭据引用和值；失败沿用安全固定错误，不回显配置。预检仍需读取平台 API，不等于全离线检查。
+
+preflight_passed 仅证明检查时的配置与凭据解析条件满足；返回 model_network_called=false、work_permission_verified=false、journal_checked=false、provider_quality_proven=false。它不证明 API work 权限、日志可用、模型连通或质量，不允许据此绕过正式领取前的重查。无需交付路径存在，正是因为此命令没有检查日志；正式执行继续保留原文件权限和互斥检查。前端设置、自动调度及统一状态面板仍待实现。
+
+本地宿主/模型专项 36 项以及后补独立凭据专项 1 项通过，日志 verification-host-check-tests.txt、verification-host-check-credential-tests.txt。新增实际子进程案例覆盖不可用交付路径仍只读预检、无任务/数据库变化、过期配置和网络标记拒绝、缺独立模型凭据时失败且不回退 API 凭据，以及显式模型凭据配置后通过且无秘密输出。没有真实模型或线上操作；已封存 75 产物不覆盖，本源码增量尚未打包。

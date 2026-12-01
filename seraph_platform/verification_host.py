@@ -71,7 +71,7 @@ def run_consumer(consumer,stop,*,poll_seconds=2.,emit,check_owner=None):
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config',type=Path,required=True)
-    parser.add_argument('command',choices=['run','run-once','status','retry-report','reconcile-report','abandon-report'])
+    parser.add_argument('command',choices=['check','run','run-once','status','retry-report','reconcile-report','abandon-report'])
     parser.add_argument('--enable-model-network',action='store_true')
     parser.add_argument('--poll-seconds',type=float)
     parser.add_argument('--expected-job-id');parser.add_argument('--expected-fencing-token',type=int)
@@ -87,6 +87,19 @@ def main(argv=None):
         if args.command not in ('run','run-once') and args.enable_model_network:raise ClientError('CLIENT_CONFIGURATION')
         def resolve(reference):return load_secret_map(config['credential_file'])[reference]
         client=PlatformClient(config['endpoint'],config['scope_id'],config['credential_ref'],resolve,timeout=config.get('timeout',30))
+        def model_secret(reference):
+            if 'model_credential_file' not in config:raise ClientError('MODEL_CREDENTIAL_UNCONFIGURED')
+            return load_secret_map(config['model_credential_file'])[reference]
+        evaluator=VerificationModelEvaluator(client,model_revision=config['model_revision'],
+            skill_id=config.get('skill_id','memory.verify'),skill_revision=config.get('skill_revision',0),
+            transport=ModelTransport(enabled=args.command in ('run','run-once') and args.enable_model_network,resolve_secret=model_secret))
+        if args.command=='check':
+            model,skill=evaluator.preflight()
+            print(json.dumps({'state':'preflight_passed','model_revision':model['revision'],
+                'skill':{'skill_id':skill['skill_id'],'revision':skill['revision'],'content_digest':skill['content_digest']},
+                'model_network_called':False,'work_permission_verified':False,'journal_checked':False,
+                'provider_quality_proven':False}))
+            return 0
         delivery=Path(config['delivery_path']);parent=delivery.parent.stat()
         if (delivery.parent.resolve()!=delivery.parent or parent.st_uid!=os.getuid() or stat.S_IMODE(parent.st_mode)!=0o700
                 or delivery in {args.config.absolute(),Path(config['credential_file']),Path(config.get('model_credential_file',config['credential_file']))}):raise ClientError('CLIENT_CONFIGURATION')
@@ -99,12 +112,6 @@ def main(argv=None):
         if args.command=='status' and os.fstat(guard_fd).st_size==0:
             print(json.dumps({'state':'blocked','reason':'JOURNAL_UNINITIALIZED'}));return 3
         journal=VerificationDelivery(config['delivery_path'],client)
-        def model_secret(reference):
-            if 'model_credential_file' not in config:raise ClientError('MODEL_CREDENTIAL_UNCONFIGURED')
-            return load_secret_map(config['model_credential_file'])[reference]
-        evaluator=VerificationModelEvaluator(client,model_revision=config['model_revision'],
-            skill_id=config.get('skill_id','memory.verify'),skill_revision=config.get('skill_revision',0),
-            transport=ModelTransport(enabled=args.command in ('run','run-once') and args.enable_model_network,resolve_secret=model_secret))
         consumer=VerificationConsumer(client,evaluator,lease_seconds=config.get('lease_seconds',60),delivery=journal)
         check_journal(delivery,guard_fd)
         if args.command=='run':

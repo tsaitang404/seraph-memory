@@ -30,6 +30,42 @@ class VerificationHostTests(unittest.TestCase):
         result,data=self.run_host('run-once')
         self.assertEqual(result.returncode,2);self.assertEqual(data['reason'],'MODEL_DISABLED')
         self.assertFalse(self.journal.exists());self.assertEqual(self.fixture.store.db.total_changes,before)
+
+    def test_check_reads_fixed_metadata_without_claim_model_or_journal_access(self):
+        # A deliberately unusable journal location must remain untouched.
+        self.values['delivery_path']=str(self.journal/'absent'/'reports.db');self.save()
+        before=self.fixture.store.db.total_changes
+        result,data=self.run_host('check')
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(data['state'],'preflight_passed');self.assertEqual(data['model_revision'],1)
+        self.assertEqual(data['skill']['skill_id'],'memory.verify')
+        for field in ('model_network_called','work_permission_verified','journal_checked','provider_quality_proven'):
+            self.assertFalse(data[field])
+        self.assertFalse(self.journal.exists());self.assertEqual(self.fixture.store.db.total_changes,before)
+
+    def test_check_rejects_stale_metadata_and_model_network_flag_without_writes(self):
+        before=self.fixture.store.db.total_changes
+        result,data=self.run_host('check','--enable-model-network')
+        self.assertEqual(result.returncode,1);self.assertEqual(data['state'],'failed')
+        self.values['model_revision']=99;self.save()
+        result,data=self.run_host('check')
+        self.assertEqual(result.returncode,1);self.assertEqual(data['state'],'failed')
+        self.assertFalse(self.journal.exists());self.assertEqual(self.fixture.store.db.total_changes,before)
+
+    def test_check_requires_explicit_model_credential_without_api_secret_fallback(self):
+        values=configuration();values['language']['auth']='bearer';values['language']['credential_ref']='secret://model'
+        self.f.settings.configure(self.fixture.owner,self.fixture.scope,values=values,expected_revision=1,
+            reason='Synthetic model credential check',operation_id='check-credential')
+        self.values['model_revision']=2;self.save();before=self.fixture.store.db.total_changes
+        result,data=self.run_host('check')
+        self.assertEqual(result.returncode,1);self.assertEqual(data['state'],'failed')
+        model_secrets=self.config.parent/'model-secrets.json'
+        model_secrets.write_text(json.dumps({'secret://model':'synthetic-model-credential'}));model_secrets.chmod(0o600)
+        self.values['model_credential_file']=str(model_secrets);self.save()
+        result,data=self.run_host('check');self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(data['state'],'preflight_passed')
+        self.assertNotIn('synthetic-model-credential',result.stdout+result.stderr)
+        self.assertFalse(self.journal.exists());self.assertEqual(self.fixture.store.db.total_changes,before)
     def test_empty_status_is_read_only_and_private_configuration_required(self):
         result,data=self.run_host('status');self.assertEqual(result.returncode,0);self.assertEqual(data['state'],'no_pending_report');self.assertFalse(self.journal.exists())
         self.config.chmod(0o644)
