@@ -232,6 +232,34 @@ class WebsiteTests(unittest.TestCase):
         status,body,headers=self.request('/');self.assertEqual(status,200);self.assertIn(b'login-form',body)
         self.assertEqual(headers['Cache-Control'],'no-store');self.assertIn("frame-ancestors 'none'",headers['Content-Security-Policy'])
         for path in ('/api/session','/api/scopes','/api/tools','/api/overview','/api/entities?scope='+self.scope):self.assertEqual(self.request(path)[0],401)
+    def test_authenticated_resident_generation_enqueues_once_and_reads_private_result(self):
+        from seraph_platform.context_pins import ContextPins
+        from seraph_platform.models import ModelConfiguration
+        from seraph_platform.resident_summary import ResidentSummary
+        from test_resident_summary import FakeModel
+        from test_model_transport import configuration
+        content='memory stable knowledge'
+        source=self.store.record_source(self.owner,self.scope,system='fixture',external_id='resident-web',content=content,operation_id='resident-web-source')
+        claim=self.store.create_assertion(self.owner,self.scope,body={'text':content},source_id=source['source_id'],source_revision=1,operation_id='resident-web-fact')['assertion_id']
+        self.store.accept(self.owner,self.scope,claim,assertion_revision=1,expected_assertion_revision=1,expected_acceptance_revision=0,reason='Synthetic acceptance',operation_id='resident-web-accept')
+        ContextPins(self.store).set(self.owner,self.scope,references=[{'assertion_id':claim,'assertion_revision':1,'acceptance_revision':1}],expected_revision=0,reason='Synthetic fixed choice',operation_id='resident-web-pins')
+        ModelConfiguration(self.store).configure(self.owner,self.scope,values=configuration(),expected_revision=0,reason='Synthetic model metadata only',operation_id='resident-web-model')
+        token,csrf=self.login()
+        payload={'name':'resident_summary_enqueue','arguments':{'scope_id':self.scope,'expected_pin_revision':1,'expected_model_revision':1,'target_chars':64,'skill_id':'memory.compress','skill_revision':0,'operation_id':'resident-web-enqueue'}}
+        self.assertEqual(self.request('/api/call',payload)[0],401)
+        self.assertEqual(self.request('/api/call',payload,token=token)[0],403)
+        status,body,_=self.request('/api/call',payload,token=token,csrf=csrf);self.assertEqual(status,200)
+        receipt=json.loads(body)['result'];self.assertEqual(receipt['state'],'queued');self.assertFalse(receipt['model_called'])
+        status,replay,_=self.request('/api/call',payload,token=token,csrf=csrf);self.assertEqual(status,200);self.assertEqual(json.loads(replay)['result'],receipt)
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM resident_summary_requests').fetchone()[0],1)
+        model=FakeModel();self.assertEqual(ResidentSummary(self.store,transport=model).run_one(self.owner,self.scope)['state'],'succeeded')
+        before=self.store.db.total_changes
+        get={'name':'resident_summary_get','arguments':{'scope_id':self.scope}}
+        status,body,_=self.request('/api/call',get,token=token,csrf=csrf);self.assertEqual(status,200)
+        ready=json.loads(body)['result'];self.assertEqual(ready['state'],'ready');self.assertEqual(ready['content'],'stable')
+        self.assertEqual(ready['job_id'],receipt['job_id']);self.assertEqual(self.store.db.total_changes,before)
+        self.assertEqual(model.calls,1)
+
     def test_authenticated_fixed_selection_management_and_live_inspection(self):
         source=self.store.record_source(self.owner,self.scope,system='fixture',external_id='web-fixed',content='Synthetic accepted fixed text',operation_id='web-fixed-source')
         claim=self.store.create_assertion(self.owner,self.scope,body={'text':'Synthetic accepted fixed text'},source_id=source['source_id'],source_revision=1,operation_id='web-fixed-claim')['assertion_id']
@@ -268,7 +296,7 @@ class WebsiteTests(unittest.TestCase):
         self.assertEqual(self.request('/api/call',payload)[0],401)
 
     def test_l1_processing_assets_and_authenticated_full_workbench(self):
-        for path in ('/pins-ui.mjs','/context-ui.mjs','/extraction-ui.mjs','/verification-ui.mjs','/predicate-settings.mjs','/recovery-ui.mjs','/knowledge-withdrawal.mjs','/knowledge-ui.mjs','/plugins-ui.mjs','/profiles-ui.mjs','/settings-ui.mjs','/processing-ui.mjs','/app.js'):
+        for path in ('/resident-ui.mjs','/pins-ui.mjs','/context-ui.mjs','/extraction-ui.mjs','/verification-ui.mjs','/predicate-settings.mjs','/recovery-ui.mjs','/knowledge-withdrawal.mjs','/knowledge-ui.mjs','/plugins-ui.mjs','/profiles-ui.mjs','/settings-ui.mjs','/processing-ui.mjs','/app.js'):
             status,body,_=self.request(path);self.assertEqual(status,200);self.assertNotIn(b'fictional-cache-content',body)
         from seraph_platform.cache import MemoryCache
         created=MemoryCache(self.store).create(self.owner,self.scope,name='memory/FICTIONAL.md',content='fictional-cache-content',auto_compress=False,operation_id='web-fixture')
