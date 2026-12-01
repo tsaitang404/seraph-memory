@@ -117,6 +117,8 @@ class Promotion:
             if not report['enabled']:return {'action':'disabled','report':report}
             if old and (old['status']=='retracted' or (old['status']=='disputed' and not managed)):
                 return {'action':'manual_hold','report':report}
+            from .verification import Verification
+            Verification(self.store)._enqueue_structural(session,scope_id,report)
             target=report['assertion_revision'];action=None
             if report['ready']:
                 if old and old['status']=='accepted' and old['accepted_revision']==target:return {'action':'unchanged','report':report}
@@ -140,7 +142,7 @@ class Promotion:
             cursor=self.store.db.execute('SELECT last_sequence FROM pipeline_cursors WHERE scope_id=? AND consumer=?',(scope_id,consumer)).fetchone()
             after=cursor[0] if cursor else 0
             events=self.store.db.execute('SELECT sequence,aggregate_type FROM outbox WHERE scope_id=? AND sequence>? ORDER BY sequence LIMIT ?',(scope_id,after,limit)).fetchall()
-            relevant=any(row['aggregate_type'] in ('assertion','acceptance','review','source','predicate_policy') for row in events)
+            relevant=any(row['aggregate_type'] in ('assertion','acceptance','review','source','predicate_policy','automation_policy') for row in events)
             job=None
             if events:
                 end=events[-1]['sequence']

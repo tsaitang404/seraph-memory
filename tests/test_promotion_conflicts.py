@@ -30,6 +30,47 @@ class PromotionConflictTests(unittest.TestCase):
     def two_accepted(self,f):
         f.ready();other=self.counterpart(f,other=True);self.assess(f,other)
         self.assertEqual(f.search('Service',layer='L3')['total'],2);return other
+    def test_structural_conflict_queues_once_and_rule_change_supersedes(self):
+        from seraph_platform.verification import Verification
+        f=self.f;f.ready();self.counterpart(f,other=True);self.single(f)
+        before=KnowledgeReview(f.store).get(f.admin,f.scope,f.id)
+        f.promotion.apply(f.admin,f.scope,f.id)
+        f.promotion.apply(f.admin,f.scope,f.id)
+        rows=f.store.db.execute("SELECT id FROM jobs WHERE kind='knowledge.verify' AND dedupe_key LIKE 'structural-verify:%'").fetchall()
+        self.assertEqual(len(rows),1)
+        self.assertEqual(KnowledgeReview(f.store).get(f.admin,f.scope,f.id),before)
+        context=Verification(f.store).context(f.agent,f.scope,rows[0]['id'])
+        self.assertTrue(context['task_versions_current'])
+        verification=Verification(f.store)
+        claimed=verification.claim(f.admin,f.scope)
+        proposal=verification.report(f.admin,f.scope,claimed['id'],claimed['fencing_token'],outcome='uncertain',confidence=.5,evidence=[{'source_id':f.a['source_id'],'source_revision':1}],reason='Fictional unresolved conflict')
+        self.assertFalse(proposal['result']['applied'])
+        self.assertTrue(verification.context(f.admin,f.scope,proposal['result']['adjudication_job_id'])['task_versions_current'])
+        PredicatePolicy(f.store).configure(f.admin,f.scope,values={'predicates':{'runs_on':'multiple'}},expected_revision=1,reason='Multiple hosts permitted',operation_id='allow-many')
+        self.assertFalse(Verification(f.store).context(f.agent,f.scope,rows[0]['id'])['task_versions_current'])
+        self.assertIsNone(Verification(f.store).claim(f.admin,f.scope,stage='adjudicate'))
+        self.assertEqual(Verification(f.store).get(f.admin,f.scope,proposal['result']['adjudication_job_id'])['state'],'superseded')
+        self.assertEqual(Verification(f.store).get(f.admin,f.scope,rows[0]['id'])['state'],'succeeded')
+
+    def test_structural_task_source_change_invalidates_without_rewriting_review(self):
+        from seraph_platform.verification import Verification
+        f=self.f;f.ready();self.counterpart(f,polarity='negative')
+        f.promotion.apply(f.admin,f.scope,f.id)
+        key=f.store.db.execute("SELECT id FROM jobs WHERE dedupe_key LIKE 'structural-verify:%'").fetchone()[0]
+        self.assertTrue(Verification(f.store).context(f.admin,f.scope,key)['task_versions_current'])
+        row=f.store.db.execute('SELECT system,external_id FROM sources WHERE id=?',(f.a['source_id'],)).fetchone()
+        f.store.record_source(f.admin,f.scope,system=row['system'],external_id=row['external_id'],content='Fictional source changed',expected_revision=1,operation_id='structural-source-change')
+        self.assertFalse(Verification(f.store).context(f.admin,f.scope,key)['task_versions_current'])
+        self.assertIsNone(Verification(f.store).claim(f.admin,f.scope))
+
+    def test_structural_conflict_respects_auto_verification_disabled(self):
+        from seraph_platform.automation import AutomationPolicy
+        f=self.f;f.ready();self.counterpart(f,polarity='negative')
+        AutomationPolicy(f.store).configure(f.admin,f.scope,values={'auto_verify':False,'verify_below':.65},expected_revision=0,reason='Manual only',operation_id='disable-verify')
+        f.promotion.apply(f.admin,f.scope,f.id)
+        self.assertEqual(f.store.db.execute("SELECT count(*) FROM jobs WHERE dedupe_key LIKE 'structural-verify:%'").fetchone()[0],0)
+        self.assertEqual(f.search('Service',layer='L3')['total'],0)
+
     def test_verification_context_exposes_current_conflict_without_mutation(self):
         from seraph_platform.verification import Verification
         f=self.f;f.ready();other=self.counterpart(f,polarity='negative')
@@ -72,7 +113,11 @@ class PromotionConflictTests(unittest.TestCase):
         f=self.f;f.ready();self.counterpart(f,polarity='negative')
         old=f.store.db.execute('SELECT revision FROM acceptances WHERE assertion_id=?',(f.id,)).fetchone()[0]
         f.store.accept(f.admin,f.scope,f.id,assertion_revision=1,expected_assertion_revision=1,expected_acceptance_revision=old,reason='Explicit manual decision',operation_id='manual')
-        before=f.store.db.total_changes;self.assertEqual(f.promotion.apply(f.admin,f.scope,f.id)['action'],'blocked')
+        review=KnowledgeReview(f.store).get(f.admin,f.scope,f.id)
+        self.assertEqual(f.promotion.apply(f.admin,f.scope,f.id)['action'],'blocked')
+        self.assertEqual(KnowledgeReview(f.store).get(f.admin,f.scope,f.id),review)
+        self.assertEqual(f.store.db.execute('SELECT revision FROM acceptances WHERE assertion_id=?',(f.id,)).fetchone()[0],old+1)
+        before=f.store.db.total_changes
         result=f.search('Service',layer='L3');self.assertEqual(result['total'],1);self.assertTrue(result['items'][0]['requires_conflict_review']);self.assertEqual(f.store.db.total_changes,before)
     def test_private_eligibility_flags_are_not_public_tool_arguments(self):
         f=self.f;credential=Credential('0'*64,f.agent.principal_id,frozenset([f.scope]),9999999999)

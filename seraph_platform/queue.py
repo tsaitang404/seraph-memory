@@ -47,6 +47,12 @@ class JobQueue:
         if job_blocked(self.store,scope,payload,versions):return False
         from .knowledge_lifecycle import JOB_KINDS,withdrawn
         if kind in JOB_KINDS and isinstance(payload,dict) and isinstance(payload.get('assertion_id'),str) and withdrawn(self.store,scope,payload['assertion_id']):return False
+        if kind in ('knowledge.verify','knowledge.adjudicate') and isinstance(payload,dict) and payload.get('trigger')=='structural_conflict/v1':
+            from .predicate_policy import PredicatePolicy
+            from .automation import AutomationPolicy
+            policy=AutomationPolicy(self.store)._read(scope)
+            if (not policy['values']['auto_verify'] or policy['revision']!=payload.get('automation_policy_revision')
+                    or PredicatePolicy(self.store)._read(scope)['revision']!=payload.get('structural_policy_revision')):return False
         return current
 
     def _enqueue(self, scope_id, *, kind, dedupe_key, payload, input_versions, max_attempts=3, run_after=None):

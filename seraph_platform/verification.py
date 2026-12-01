@@ -42,6 +42,45 @@ class Verification:
                     'verified_contradiction':False,
                     'guidance':'Inspect archived evidence and current counterparts; this snapshot does not claim truth, grant a lease, approve an assessment or resolve conflicts. Report only under the current task lease; stale tasks cannot apply an assessment.'}
 
+    def _enqueue_structural(self, session, scope, report):
+        """Trusted promotion path; does not change review status or scores."""
+        from .automation import AutomationPolicy
+        from .predicate_policy import PredicatePolicy
+        policy=AutomationPolicy(self.store)._read(scope)
+        conflict=report['structural_conflicts']
+        if (not policy['values']['auto_verify'] or not conflict['complete']
+                or conflict['truncated'] or not conflict['conflicts']):return None
+        key=report['assertion_id']
+        state=self.review.get(session,scope,key)
+        refs={('assertion',key):state['assertion_revision']}
+        if state['review_revision']:refs[('review',key)]=state['review_revision']
+        for item in conflict['conflicts']:
+            other=item['assertion_id']
+            current=self.store.get_assertion(session,scope,other)
+            refs[('assertion',other)]=current['current_revision']
+            review=self.review.get(session,scope,other)
+            if review['review_revision']:refs[('review',other)]=review['review_revision']
+            acceptance=self.store.db.execute('SELECT revision FROM acceptances WHERE scope_id=? AND assertion_id=?',(scope,other)).fetchone()
+            if acceptance:refs[('acceptance',other)]=acceptance[0]
+        # Bind source heads for both current knowledge and historical accepted evidence.
+        # Oversized snapshots are not silently shortened into seemingly complete tasks.
+        for (kind,identity),version in list(refs.items()):
+            if kind!='assertion':continue
+            records=[self.store.get_assertion(session,scope,identity)]
+            accepted=self.store.db.execute('SELECT accepted_revision FROM acceptances WHERE scope_id=? AND assertion_id=?',(scope,identity)).fetchone()
+            if accepted:records.append(self.store.get_assertion(session,scope,identity,accepted[0]))
+            for record in records:
+                for source in record['evidence']:
+                    head=self.store.db.execute('SELECT current_revision FROM sources WHERE scope_id=? AND id=?',(scope,source['source_id'])).fetchone()
+                    if head:refs[('source',source['source_id'])]=head[0]
+                    if len(refs)>98:return None
+        payload={'assertion_id':key,'assertion_revision':state['assertion_revision'],
+                 'review_revision':state['review_revision'],'trigger':'structural_conflict/v1',
+                 'structural_policy_revision':PredicatePolicy(self.store)._read(scope)['revision'],
+                 'automation_policy_revision':policy['revision'],'structural_conflicts':conflict}
+        versions=[{'type':kind,'id':identity,'revision':version} for (kind,identity),version in sorted(refs.items())]
+        return self.queue._enqueue(scope,kind='knowledge.verify',dedupe_key='structural-verify:'+digest([payload,versions]),payload=payload,input_versions=versions)
+
     def claim(self, session, scope_id, *, stage='verify', lease_seconds=60):
         if stage not in ('verify','adjudicate'):
             fail('INPUT_INVALID','Unknown verification stage.')
@@ -101,7 +140,9 @@ class Verification:
                         operation_id=f'verification:{job_id}:{fencing_token}')
                     result['applied']=True
                 else:
-                    inputs=job['input_versions'] + [{'type':'source','id':r['source_id'],'revision':r['source_revision']} for r in evidence]
+                    inputs=list(job['input_versions'])
+                    bound={(ref['type'],ref['id']) for ref in inputs}
+                    inputs += [{'type':'source','id':r['source_id'],'revision':r['source_revision']} for r in evidence if ('source',r['source_id']) not in bound]
                     followup=self.queue._enqueue(scope_id,kind='knowledge.adjudicate',dedupe_key=f'adjudicate:{job_id}:{digest(submission)}',
                         payload={**payload,'report_job_id':job_id,'proposal':submission,'reporter_id':session.principal_id},input_versions=inputs)
                     result['adjudication_job_id']=followup['id']
