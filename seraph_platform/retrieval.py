@@ -109,6 +109,11 @@ class Retrieval:
             if credential_like(json.dumps(body,ensure_ascii=False)):continue
             if any(body.get(key) and ((datetime.fromisoformat(body[key].replace('Z','+00:00')) > now) if key=='valid_from' else (datetime.fromisoformat(body[key].replace('Z','+00:00')) <= now)) for key in ('valid_from','valid_until')):
                 continue
+            # Pure lexical rejection precedes source checks; matching records still
+            # pass every evidence gate. Semantic/conflict scans use terms=None.
+            searchable = normalized(' '.join([body['text'], body.get('predicate',''), names.get(body.get('subject_id'),''), names.get(body.get('object_entity_id'),'')]))
+            if terms is not None and not all(term in searchable for term in terms):
+                continue
             evidence = []
             for source in self.store.db.execute('''SELECT v.source_id,v.source_revision,s.current_revision
                     FROM assertion_evidence v JOIN sources s ON s.id=v.source_id AND s.scope_id=v.scope_id
@@ -116,9 +121,6 @@ class Retrieval:
                 if self._source_eligible(scope_id,source['source_id'],source['source_revision'],source['current_revision'],trust):
                     evidence.append({'source_id': source['source_id'], 'source_revision': source['source_revision']})
             if not evidence:
-                continue
-            searchable = normalized(' '.join([body['text'], body.get('predicate',''), names.get(body.get('subject_id'),''), names.get(body.get('object_entity_id'),'')]))
-            if terms is not None and not all(term in searchable for term in terms):
                 continue
             found.append({'assertion_id': row['id'], 'revision': row['revision'],
                           'current_revision': row['current_revision'], 'layer': layer,

@@ -29,6 +29,23 @@ class RetrievalTests(unittest.TestCase):
     def search(self, query='memory', **kwargs):
         return self.retrieval.search(self.agent, self.scope, query=query, **kwargs)
 
+    def test_nonmatches_skip_evidence_but_matches_still_require_current_sources(self):
+        from unittest.mock import patch
+        good, _ = self.add('unique-needle current')
+        self.add('unique-needle stale')
+        for i in range(5): self.add('unrelated '+str(i))
+        self.store.record_source(self.admin, self.scope, system='test', external_id='2',
+            content='changed', expected_revision=1, operation_id='changed-source')
+        before = self.store.db.total_changes
+        with patch.object(self.retrieval, '_source_eligible', wraps=self.retrieval._source_eligible) as check:
+            result = self.search('UNIQUE-NEEDLE')
+            self.assertEqual(check.call_count, 2)
+        self.assertEqual([r['assertion_id'] for r in result['items']], [good['assertion_id']])
+        with patch.object(self.retrieval, '_source_eligible', wraps=self.retrieval._source_eligible) as check:
+            self.assertEqual(self.search('absent')['total'], 0)
+            check.assert_not_called()
+        self.assertEqual(self.store.db.total_changes, before)
+
     def test_current_revision_only_and_read_has_no_business_writes(self):
         fact, source = self.add('memory old')
         self.store.revise_assertion(self.admin, self.scope, fact['assertion_id'], body={'text':'memory corrected'}, source_id=source['source_id'], source_revision=1, expected_revision=1, reason='Correction', operation_id='revise')
