@@ -40,12 +40,25 @@ class WebsiteTests(unittest.TestCase):
         cookie=headers['Set-Cookie'];self.assertIn('Secure',cookie);self.assertIn('HttpOnly',cookie);self.assertIn('SameSite=Strict',cookie)
         token=cookie.split(';')[0].split('=',1)[1];status,body,_=self.request('/api/session',token=token);self.assertEqual(status,200)
         return token,json.loads(body)['csrf']
+    def test_authenticated_withdrawal_preview_and_apply(self):
+        source=self.store.record_source(self.owner,self.scope,system='fixture',external_id='withdrawal',content='Fictional evidence',operation_id='withdrawal-source')
+        claim=self.store.create_assertion(self.owner,self.scope,body={'text':'Fictional knowledge'},source_id=source['source_id'],source_revision=1,operation_id='withdrawal-claim')['assertion_id']
+        token,csrf=self.login()
+        def call(name,args,**headers):
+            return self.request('/api/call',{'name':name,'arguments':{'scope_id':self.scope,**args}},token=token,**headers)
+        status,body,_=call('knowledge_withdraw_preview',{'assertion_id':claim},csrf=csrf)
+        self.assertEqual(status,200);plan=json.loads(body)['result']
+        args=dict(assertion_id=claim,expected_assertion_revision=1,expected_acceptance_revision=0,plan_digest=plan['plan_digest'],reason='Fictional reviewed withdrawal',operation_id='withdrawal-web')
+        self.assertEqual(call('knowledge_withdraw_apply',args)[0],403)
+        status,body,_=call('knowledge_withdraw_apply',args,csrf=csrf)
+        self.assertEqual(status,200);self.assertTrue(json.loads(body)['result']['current_state_is_retracted'])
+        self.assertEqual(self.store.get_assertion(self.owner,self.scope,claim)['body']['text'],'Fictional knowledge')
     def test_anonymous_assets_do_not_include_knowledge(self):
         status,body,headers=self.request('/');self.assertEqual(status,200);self.assertIn(b'login-form',body)
         self.assertEqual(headers['Cache-Control'],'no-store');self.assertIn("frame-ancestors 'none'",headers['Content-Security-Policy'])
         for path in ('/api/session','/api/scopes','/api/tools','/api/overview','/api/entities?scope='+self.scope):self.assertEqual(self.request(path)[0],401)
     def test_l1_processing_assets_and_authenticated_full_workbench(self):
-        for path in ('/plugins-ui.mjs','/profiles-ui.mjs','/settings-ui.mjs','/processing-ui.mjs','/app.js'):
+        for path in ('/knowledge-withdrawal.mjs','/knowledge-ui.mjs','/plugins-ui.mjs','/profiles-ui.mjs','/settings-ui.mjs','/processing-ui.mjs','/app.js'):
             status,body,_=self.request(path);self.assertEqual(status,200);self.assertNotIn(b'fictional-cache-content',body)
         from seraph_platform.cache import MemoryCache
         created=MemoryCache(self.store).create(self.owner,self.scope,name='memory/FICTIONAL.md',content='fictional-cache-content',auto_compress=False,operation_id='web-fixture')
