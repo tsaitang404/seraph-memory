@@ -19,14 +19,17 @@ def normalized(value):
 def results_digest(records):
     """Hash canonical read results without applying the command payload limit.
 
-    iterencode preserves the existing cursor digest bytes for small results and
-    avoids allocating a second complete serialization of large result sets.
+    Encode one result at a time, preserving canonical array bytes and existing
+    cursors without allocating a second serialization of the full result set.
     """
     result = hashlib.sha256()
     encoder = json.JSONEncoder(ensure_ascii=False, sort_keys=True,
                                separators=(',', ':'), allow_nan=False)
-    for chunk in encoder.iterencode(records):
-        result.update(chunk.encode('utf-8'))
+    result.update(b'[')
+    for index, record in enumerate(records):
+        if index:result.update(b',')
+        result.update(encoder.encode(record).encode('utf-8'))
+    result.update(b']')
     return result.hexdigest()
 
 

@@ -199,6 +199,21 @@ class RetrievalTests(unittest.TestCase):
             self.assertEqual(len({r['assertion_id'] for r in result['items']}),2)
             self.assertEqual(guard.call_count,1)
 
+    def test_result_digest_matches_canonical_arrays_for_nested_json_and_large_records(self):
+        import hashlib
+        import json
+        from seraph_platform.retrieval import results_digest
+        cases=[[],[{}],[{'z':[None,True,False,0,-0.0,1e100,1e-100],
+            'a':{'escaped':'line\nquote" slash\\','unicode':'中文 é Ａ 😀'}}],
+            [{'text':'大'*400000}, {'text':'second', 'empty':[]}]]
+        for records in cases:
+            with self.subTest(count=len(records)):
+                canonical=json.dumps(records,ensure_ascii=False,sort_keys=True,
+                    separators=(',',':'),allow_nan=False).encode('utf-8')
+                self.assertEqual(results_digest(records),hashlib.sha256(canonical).hexdigest())
+        for invalid in (float('nan'),float('inf'),float('-inf')):
+            with self.assertRaises(ValueError):results_digest([{'score':invalid}])
+
     def test_current_revision_only_and_read_has_no_business_writes(self):
         fact, source = self.add('memory old')
         self.store.revise_assertion(self.admin, self.scope, fact['assertion_id'], body={'text':'memory corrected'}, source_id=source['source_id'], source_revision=1, expected_revision=1, reason='Correction', operation_id='revise')
