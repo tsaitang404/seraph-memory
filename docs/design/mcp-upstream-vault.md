@@ -36,14 +36,49 @@ begin_authorization 保存回调、scope、state/verifier、五分钟有效期�
 
 本地合成测试覆盖两连接与两进程单次刷新、请求前 durable marker 可见、网络期间可读取状态、发送前与轮换后进程崩溃、换码崩溃、成功提交失败、原锁缺失不重建、双原锁 inode/OFD 继承、重启、CAS、所有者/文件权限、误选数据库、取消/拒绝/过期及回调不重放。独立合成 AS 额外验证重启后 PKCE 和资源，再执行持久化刷新、MCP 调用及重开读取。
 
-仍待完成网页接线运行时启用、已有网关引用与客户端配置的显式接线、完整状态和审计界面、真实供应商互操作、私有库备份/迁移流程及线上验收。文件/主机身份发生变化时当前实现拒绝自动恢复；没有为跨主机/NFS/多副本提供分布式锁。第三方插件隔离仍是单独门槛。不得将本轮本地合成成功等同为正式迁移完成。
+仍待完成授权后的网关路由显式激活、完整状态和审计界面、真实供应商互操作、私有库备份/迁移流程及线上验收。文件/主机身份发生变化时当前实现拒绝自动恢复；没有为跨主机/NFS/多副本提供分布式锁。第三方插件隔离仍是单独门槛。不得将本轮本地合成成功等同为正式迁移完成。
 
-## 本地网页授权接线（尚未启用运行时配置）
+## 本地网页授权接线（显式选择启用）
 
-新增原生 `UpstreamWeb`，仅由受信任启动代码显式注入 `website(..., upstream_authorization=broker)`；必须复用同一 service、账号库和精确 HTTPS origin。映射键为已有空间和 upstream ID，值为已准备元数据的既有客户端及请求 scope。当前没有 CLI 自动启用、动态注册、客户端创建或密钥输入表单。默认网站仅报告未启用，不创建私有库。
+新增原生 `UpstreamWeb`，仅由受信任启动代码显式注入 `website(..., upstream_authorization=broker)`；必须复用同一 service、账号库和精确 HTTPS origin。映射键为已有空间和 upstream ID，值为已准备元数据的既有客户端及请求 scope。默认不启用；没有动态注册、客户端创建或密钥输入表单。默认网站仅报告未启用，不创建私有库。
 
 查看只读；开始前显示现有端点、客户端、回调、权限、凭据修订及当前平台注册的全部共享引用，并绑定计划摘要。只允许实际 vault 所有者的有效 Cookie 会话；账号空间上限、Core 权限和插件修订均再次校验。POST 同源且要求 CSRF。等待流程额外绑定原会话摘要、账号修订和连接快照；另一浏览器不能继续换码。会话失效后，当前有效所有者可明确取消旧等待，保留原 grant。
 
 `upstream_web.sql` 为私有库独立可选扩展，保持既有 vault schema 1 定义不变。回调 GET 只提供静态页，无换码动作；页面先移除地址栏参数，再通过同源 Cookie 获取 CSRF 并 POST 回调。后端拒绝额外字段，页面不显示上游错误详情、code 或 state。成功回调仍只保存授权，不修改网关配置或激活解析器；刷新/换码不会重放旧回调。
 
-本地验证包含虚构 HTTPS 上游、真实 HTTP Cookie/CSRF 路径、重复回调、另一会话、配置变化、重新构造 broker 和前端导航失效。生产启用前仍须完成运行时注入、凭据代数变更后的工具重新审核、反向代理回调查询日志脱敏、浏览器实测、真实供应商互操作及部署验收；这些尚未完成。本段不表示 0.3.0-58 已包含网页接线。
+本地验证包含虚构 HTTPS 上游、真实 HTTP Cookie/CSRF 路径、重复回调、另一会话、配置变化、重新构造 broker 和前端导航失效。生产启用前仍须完成凭据代数变更后的工具重新审核、反向代理回调查询日志脱敏、真实供应商互操作及部署验收；这些尚未完成。本段不表示 0.3.0-58 已包含网页接线。
+
+
+### 显式启动参数
+
+`seraph-memory-web serve` 同时提供 `--upstream-oauth-config`、`--upstream-oauth-vault` 和 `--upstream-oauth-owner` 才启用本地上游授权网页。所有者必须是已有 workspace 管理员。配置文件必须是当前用户或 root 所有的私有普通文件，不能是符号链接/硬链接，不超过 64 KiB；父目录不能由其他用户写入。参数不完整、回调不是精确 HTTPS origin、已有连接不匹配时拒绝启动，不创建替代客户端或连接。授权库目录复用既有 0700 目录；文件按原 vault 规则检查/初始化。
+
+配置格式示例（全部是虚构标识，不能直接用于线上）：
+
+```json
+{
+  "format": "seraph-upstream-web/1",
+  "providers": [{
+    "scope_id": "existing-space-id",
+    "upstream_id": "existing-upstream-id",
+    "resource": "https://notes.example/mcp",
+    "issuer": "https://login.example",
+    "client_id": "existing-client-id",
+    "client_auth": "none",
+    "requested_scopes": ["notes.read"],
+    "approved_origins": [],
+    "metadata": {
+      "issuer": "https://login.example",
+      "authorization_endpoint": "https://login.example/authorize",
+      "token_endpoint": "https://login.example/token",
+      "code_challenge_methods_supported": ["S256"],
+      "response_types_supported": ["code"],
+      "token_endpoint_auth_methods_supported": ["none"]
+    }
+  }]
+}
+```
+
+最多 50 条映射，空间/upstream 不能重复；端点必须与已有 bearer 网关连接精确一致。同一私有凭据引用的多条映射必须具有相同客户端、元数据、scope 和客户端秘密引用。元数据由管理员预先核对并提供，启动和查看不联网发现。confidential client 使用 `client_secret_basic` 或 `client_secret_post` 并给出 `client_secret_ref`，通过既有 `--gateway-secrets` 映射延迟读取；配置禁止明文 `client_secret` 等额外字段。这里没有更改既有 static resolver，保存授权仍不激活网关 OAuth 路由。
+
+本地浏览器已检查已有连接列表、审核弹窗及取消等待的二次确认；HTTP/虚构 TLS 测试负责实际授权协议。浏览器示例没有提交真实授权，也不代表真实供应商验收。

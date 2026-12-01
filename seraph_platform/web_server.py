@@ -182,15 +182,20 @@ def main(argv=None):
     parser.add_argument('--gateway-secrets',type=Path,help='Existing outbound credential reference map; never inbound OAuth tokens')
     parser.add_argument('--gateway-timeout',type=float,default=60)
     parser.add_argument('--gateway-cleanup-timeout',type=float,default=2)
+    parser.add_argument('--upstream-oauth-config',type=Path,help='Explicit private existing-client web authorization configuration; no routing activation')
+    parser.add_argument('--upstream-oauth-vault',type=Path,help='Explicit private local upstream authorization database')
+    parser.add_argument('--upstream-oauth-owner',help='Existing workspace administrator who owns the upstream vault')
     parser.add_argument('--enable-oauth',action='store_true',help='Opt in to local-account OAuth on /mcp')
     parser.add_argument('--oauth-owner',help='Existing workspace administrator principal ID')
     parser.add_argument('--oauth-registration',action='store_true',help='Explicitly enable bounded dynamic client registration')
     parser.add_argument('--oauth-access-seconds',type=int,default=900)
     parser.add_argument('--oauth-refresh-days',type=int,default=90)
-    args=parser.parse_args(argv);store=accounts=server=oauth=None
+    args=parser.parse_args(argv);store=accounts=server=oauth=upstream_vault=None
     try:
         if not args.database.is_file() or args.database.is_symlink():raise ValueError('Explicit existing knowledge database required')
         store=PlatformStore(args.database);accounts=WebAccounts(args.accounts,session_days=args.session_days)
+        upstream_options=(args.upstream_oauth_config,args.upstream_oauth_vault,args.upstream_oauth_owner)
+        if any(upstream_options) and (not all(upstream_options) or args.action!='serve'):raise ValueError('Use all explicit upstream web settings only with serve')
         if args.action!='serve':
             if not args.username:raise ValueError('Username required')
             if not sys.stdin.isatty():raise ValueError('Use an interactive terminal for passwords')
@@ -213,12 +218,24 @@ def main(argv=None):
         elif args.oauth_owner or args.oauth_registration:raise ValueError('OAuth is not enabled')
         from .service import load_secret_map
         resolver=(lambda ref:load_secret_map(args.gateway_secrets).get(ref)) if args.gateway_secrets else None
-        service=ToolService(store,[],gateway_routing_enabled=args.enable_gateway_routing,gateway_resolver=resolver,gateway_timeout=args.gateway_timeout,gateway_cleanup_timeout=args.gateway_cleanup_timeout);server=website(service,accounts,origin=args.origin,port=args.port,oauth=oauth)
+        service=ToolService(store,[],gateway_routing_enabled=args.enable_gateway_routing,gateway_resolver=resolver,gateway_timeout=args.gateway_timeout,gateway_cleanup_timeout=args.gateway_cleanup_timeout)
+        upstream_authorization=None
+        if args.upstream_oauth_config:
+            from .upstream_oauth import endpoint
+            if not isinstance(args.origin,str) or endpoint(args.origin)!=args.origin or args.origin.count('/')!=2:raise ValueError('Use an exact HTTPS upstream callback origin')
+            from .upstream_runtime import prepare_providers
+            from .upstream_vault import UpstreamVault
+            from .upstream_web import UpstreamWeb
+            providers=prepare_providers(service,args.upstream_oauth_config,owner_principal_id=args.upstream_oauth_owner,resolve_secret=resolver)
+            upstream_vault=UpstreamVault(args.upstream_oauth_vault,store,owner_principal_id=args.upstream_oauth_owner)
+            upstream_authorization=UpstreamWeb(service,accounts,upstream_vault,origin=args.origin,providers=providers)
+        server=website(service,accounts,origin=args.origin,port=args.port,oauth=oauth,upstream_authorization=upstream_authorization)
         _serve_until_signal(server);return 0
-    except (ValueError,LoginError,PlatformError):
+    except (ValueError,LoginError,PlatformError,OSError):
         print('无法完成操作，请检查配置、账号及已有身份权限。');return 1
     finally:
         if server is not None:server.server_close()
+        if upstream_vault is not None:upstream_vault.close()
         if oauth is not None:oauth.close()
         if accounts is not None:accounts.close()
         if store is not None:store.close()
