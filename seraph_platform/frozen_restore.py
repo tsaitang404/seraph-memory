@@ -97,7 +97,7 @@ class FrozenRestore:
                             fail('RESTORE_INCOMPLETE','Unexpected pending receipt.')
                         (target/PENDING).unlink();sync_directory(target)
                 finally:reader.rollback()
-            return self._result(target,receipt,True)
+            return self._result(target,receipt,True,verified['recovery_dependencies'])
         target.mkdir(mode=0o700)
         # Unpublished failures remain private, with no success receipt. Replays
         # never erase or replace this potentially valuable recovery evidence.
@@ -116,12 +116,13 @@ class FrozenRestore:
                 os.link(target/PENDING,target/RECEIPT)
                 (target/PENDING).unlink();sync_directory(target)
             finally:writer.rollback() # No target data mutations in validation.
-        return self._result(target,receipt,False)
+        return self._result(target,receipt,False,verified['recovery_dependencies'])
 
     @staticmethod
-    def _result(target,receipt,reused):
+    def _result(target,receipt,reused,dependencies):
         return {'restored':True,'reused':reused,'restore_id':receipt['restore_id'],
             'database':str(target/DB),'database_sha256':receipt['target_database_sha256'],
             'source_manifest_sha256':receipt['source_manifest_sha256'],'maintenance_revisions':receipt['maintenance_revisions'],
-            'frozen_at_restore':True,'identities_and_grants_preserved':True,'requires_target_validation':True,
+            'frozen_at_restore':True,'identities_and_grants_preserved':True,'identity_preservation_scope':'core_database_only',
+            'recovery_dependencies':dependencies,'requires_target_validation':True,
             'ready_for_cutover':False,'service_activation_performed':False,'post_cutover_merge_performed':False}

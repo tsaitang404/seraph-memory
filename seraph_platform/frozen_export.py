@@ -16,6 +16,7 @@ import stat
 from .core import fail,text,revision
 from .maintenance import ScopeMaintenance
 from .privacy import credential_like
+from .recovery_dependencies import inventory as recovery_inventory
 
 SCHEMA='seraph.frozen-export/1'
 DB='platform.db'
@@ -97,6 +98,7 @@ def verify(bundle):
                 if type(expected) is not int or expected<1:fail('EXPORT_MANIFEST_INVALID','Frozen revisions must be positive integers.')
                 state=connection.execute('SELECT r.frozen,r.revision FROM scope_maintenance_heads h JOIN scope_maintenance_revisions r ON r.scope_id=h.scope_id AND r.revision=h.revision WHERE h.scope_id=?',(scope,)).fetchone()
                 if not state or not state[0] or state[1]!=expected:fail('EXPORT_INTEGRITY','Exported scope barrier differs.')
+            dependencies=recovery_inventory(connection)
         pending=bundle/PENDING
         if PENDING in names:
             _private(pending)
@@ -107,7 +109,8 @@ def verify(bundle):
             'database_sha256':data['database_sha256'],'manifest_sha256':manifest_digest,
             'maintenance_revisions':data['maintenance_revisions'],'table_count':len(actual['tables']),
             'rows':sum(table['rows'] for table in actual['tables'].values()),
-            'requires_source_revalidation':True,'ready_for_cutover':False,'pending_publication_cleanup':pending.exists()}
+            'requires_source_revalidation':True,'ready_for_cutover':False,'pending_publication_cleanup':pending.exists(),
+            'recovery_dependencies':dependencies}
     except (KeyError,TypeError,ValueError,UnicodeError,sqlite3.Error):
         fail('EXPORT_MANIFEST_INVALID','Manifest or exported database could not be verified.')
 
@@ -131,7 +134,8 @@ class FrozenExport:
             scopes=[maintenance.get(session,scope) for scope in self._scopes()]
             return {'workspace_id':principal['workspace_id'],'scopes':scopes,
                 'all_active_scopes_frozen':all(scope['frozen'] for scope in scopes),
-                'whole_database':True,'fresh_validation_required':True,'ready_for_cutover':False}
+                'whole_database':True,'fresh_validation_required':True,'ready_for_cutover':False,
+                'recovery_dependencies':recovery_inventory(self.store.db)}
 
     def _barriers(self,session,expected):
         maintenance=ScopeMaintenance(self.store)
