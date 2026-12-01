@@ -135,7 +135,12 @@ class ConsumerTests(unittest.TestCase):
             with self.assertRaises(ClientError):consumer.run_once()
             self.assertEqual(journal.status()['pending'],1)
         finally:journal.close()
-        script="""import json,sys
+        script="""import json,sys,os
+from pathlib import Path
+site=os.environ.get('SERAPH_PLATFORM_TEST_SITE')
+if site:sys.path.insert(0,site)
+import seraph_platform
+if site:assert Path(seraph_platform.__file__).resolve().is_relative_to(Path(site).resolve())
 from seraph_platform.client import PlatformClient
 from seraph_platform.verification_delivery import VerificationDelivery
 from seraph_platform.verification_consumer import VerificationConsumer

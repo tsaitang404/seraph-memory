@@ -14,8 +14,15 @@ class VerificationHostTests(unittest.TestCase):
         self.values={'endpoint':f'http://127.0.0.1:{self.fixture.server.server_port}','scope_id':self.fixture.scope,'credential_ref':'secret://agent','credential_file':str(self.secrets),'delivery_path':str(self.journal),'model_revision':1,'timeout':2}
         self.save()
     def save(self):self.config.write_text(json.dumps(self.values));self.config.chmod(0o600)
+    def host_command(self,*arguments):
+        site=os.environ.get('SERAPH_PLATFORM_TEST_SITE')
+        if site:
+            wrapper="import os,sys; from pathlib import Path; site=Path(os.environ['SERAPH_PLATFORM_TEST_SITE']).resolve(); sys.path.insert(0,str(site)); import seraph_platform; assert Path(seraph_platform.__file__).resolve().is_relative_to(site); from seraph_platform.verification_host import main; raise SystemExit(main())"
+            command=[sys.executable,'-B','-W','error::ResourceWarning','-c',wrapper]
+        else:command=[sys.executable,'-B','-W','error::ResourceWarning','-m','seraph_platform.verification_host']
+        return [*command,'--config',str(self.config),*arguments]
     def run_host(self,*arguments):
-        result=subprocess.run([sys.executable,'-B','-W','error::ResourceWarning','-m','seraph_platform.verification_host','--config',str(self.config),*arguments],cwd=Path(__file__).resolve().parents[1],env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1'},capture_output=True,text=True,timeout=20)
+        result=subprocess.run(self.host_command(*arguments),cwd=Path(__file__).resolve().parents[1],env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1'},capture_output=True,text=True,timeout=20)
         self.assertNotIn(self.fixture.token,result.stdout+result.stderr)
         return result,json.loads(result.stdout)
     def test_default_run_is_disabled_without_creating_journal_or_claiming(self):
@@ -94,7 +101,7 @@ class VerificationHostTests(unittest.TestCase):
     def test_foreground_loop_sigterm_drains_and_exits_without_model_call(self):
         import select
         self.fixture.store.db.execute("UPDATE jobs SET state='superseded' WHERE kind='knowledge.verify'")
-        process=subprocess.Popen([sys.executable,'-B','-m','seraph_platform.verification_host','--config',str(self.config),'run','--enable-model-network','--poll-seconds','60'],cwd=Path(__file__).resolve().parents[1],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        process=subprocess.Popen(self.host_command('run','--enable-model-network','--poll-seconds','60'),cwd=Path(__file__).resolve().parents[1],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         try:
             self.assertTrue(select.select([process.stdout],[],[],10)[0],'Worker did not emit a bounded step')
             first=json.loads(process.stdout.readline());self.assertEqual(first['state'],'idle')
@@ -139,7 +146,7 @@ class VerificationHostTests(unittest.TestCase):
             values=configuration(f'http://127.0.0.1:{server.server_port}/v1');values['language']['timeout']=5
             self.f.settings.configure(self.fixture.owner,self.fixture.scope,values=values,expected_revision=1,reason='In-flight synthetic stop',operation_id='drain-model')
             self.values['model_revision']=2;self.save()
-            process=subprocess.Popen([sys.executable,'-B','-m','seraph_platform.verification_host','--config',str(self.config),'run','--enable-model-network','--poll-seconds','60'],cwd=Path(__file__).resolve().parents[1],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+            process=subprocess.Popen(self.host_command('run','--enable-model-network','--poll-seconds','60'),cwd=Path(__file__).resolve().parents[1],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
             self.assertTrue(entered.wait(5),'Model request was not observed')
             process.terminate();release.set()
             stdout,stderr=process.communicate(timeout=10)
