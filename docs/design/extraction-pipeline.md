@@ -111,3 +111,11 @@ L2 默认查看当前未处理提案，可切换全部原报告；详情同时�
 235 项前端测试、9 项列表/处理/HTTP专项及 1 项实际认证 Web 流程测试通过，日志 extraction-decision-frontend-tests.txt、extraction-decision-count-tests.txt、extraction-decision-web-tests.txt。覆盖先预览后写、必填理由、含糊结果冻结原操作重试、处理后数量/过滤、已处理不重复操作，以及真实 Cookie/CSRF 保护、精确回放与原报告不变/无 L3 采信。
 
 实际浏览器在仅存内存的虚构演示中走通预览、填写理由、确认、刷新退出未处理列表及查看原报告中的已处理记录；截图 artifacts/packaging/extraction-decision-preview.jpg，临时监听已关闭。此浏览器演示不声称写过真实业务数据库，真实认证写入边界由上述 Web 专项独立验证。本轮未做移动视口或生产验收，75 封存包不变，未打包部署或改变 Hermes 访问。
+
+## 非空决定账本的备份与受保护恢复
+
+追加两项完整验收，分别先形成 dismiss 与 link_existing 记录，再冻结全部测试空间、生成 FrozenExport 封存备份，通过 ProtectedRestore 发布到独立目标。发布时读取闸门仍阻止提案处理记录读取；完整的空停止日志清单核验并显式解冻后，原提取报告、不可变决定、全部断言证据行和未处理分页结果与备份前一致。原操作 ID 可精确回放原处理回执，不新增决定、对象或 L3 采信；备份原数据库摘要不变，恢复库完整性与外键正常。
+
+同两项测试分别在当前源码和实际封存 76 包解包运行，无跳过；包内运行核实 29 个已加载平台模块均来自实际安装包。测试文件在 76 封存之后编写，包内验收使用封存源码中的原有夹具加这份单独记录摘要的新测试文件，不声称测试文件原本已在 76 归档内。没有覆盖 76 包、源码或原验收记录。日志 extraction-resolution-restore-tests.txt；独立补充证据 artifacts/packaging/package76-resolution-restore.json。
+
+这是实际导出/受保护恢复路径的合成业务数据证据，不仅是 SQLite 复制或空表恢复；不代表跨主机磁盘故障、真实业务全量或与远端 Trilium/Agent 的恢复已经验收。没有系统安装、线上操作、外部模型调用或 Hermes 访问变更。
