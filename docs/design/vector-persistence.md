@@ -344,3 +344,16 @@ step 的 schedule 默认 False，只消费已有明确批准的维护任务。�
 相关核心/队列/检索/索引/Web/MCP 等 318 项 ResourceWarning 严格回归通过（index-scheduler-final-regression.txt）。随后 33 项任务专项含实际 CLI：不带开关保持 disabled，带开关在没有模型配置时处理新增代次，实际连续子进程维护完成后 SIGTERM 正常退出且清理（index-scheduler-foreground-tests.txt）。另验证无现有入口不建任务、同代次只排一次、失败不自动恢复、显式 rebuild 可继续和代次竞态重新规划。集合重叠，不累加成独立测试数。
 
 此处完成的是手动启用的本地前台维护 worker，尚未配置线上守护进程或默认服务启用；持久化启用策略/节流策略、正式 Core migration、启动完整性与损坏恢复仍待完成。Core 53、82 封存包、线上服务和 Hermes 保持不变。
+
+
+## 版本化接入前的离线 DDL 候选
+
+新增 prototype/lexical-index-schema.sql，明确不注册为 Core migration，也不更新 platform_meta schema_version/digest。候选与运行时 SCHEMA、共享 CANONICAL_SCHEMA 和失效触发器定义逐字对照；包含派生表、FTS、generation/固定队列入口，初始 building 且 normalization 为空，必须显式完整 rebuild 并认证后才可用。没有 Python UDF 依赖，不在旧数据安装阶段伪造已规范化的覆盖。
+
+在非空 Core53 临时库中试验：原知识已手工采信 revision1，当前 L2 为 revision2，实体已更名。事务应用候选后所有原表行与文件 inode 保持一致，未 ready 的显式索引检索完整回退；认证重建后 L2/L3 准确修订仍可读，外键与 SQLite integrity_check 通过。候选 SQL 不完整或缺失 FTS 模块时，整个派生 DDL（含 FTS shadow 结构）回滚，没有半安装。候选加入源码归档白名单以便 makepkg 源码测试，未安装到系统或作为正式启动迁移执行。
+
+另用实际封存 seraph-memory 0.3.0-82 解包模块在隔离子进程创建非空 Core53 库，再由当前代码事务应用候选并认证：149 张原业务表行摘要保持、原 inode 保持。真实旧包新开连接仍能读 L3 revision1/L2 revision2，随后由旧包追加一条合成知识，SQL 触发器正确使索引失效，新路径完整扫描可见该知识，refresh 只补 1 个新修订。两次旧模块来源均核实为解包 site，82 包 SHA-256 `371e3bbd43d779f9c5d2446515a5c8217363dc96a481fd8fa4a4b5d337155951` 前后未变。
+
+证据 index-schema-package82.json，候选 SHA-256 `a3c291edfc1d39273392349f52c0439515b75f8c194120a457656147c898c6ef`；本地合成支架 artifacts/plugin-migration/private/validate-lexical-schema-candidate.py。候选结构/索引/队列/核心/检索/Web/MCP 等 323 项 ResourceWarning 严格回归通过（index-schema-candidate-final-regression.txt）。
+
+这只是保持 Core53 的候选结构兼容试验，不是已实施 Core54 升级，也不能证明未来旧包可以打开真正的 Core54。正式接入还需版本/digest 注册、已有原型结构的明确升级路径、非空备份/恢复与旧版本拒绝新 schema 等完整门槛；FTS 不支持时的正式启动策略也待确定。没有正式 migration、默认启用或线上操作，82 封存包和 Hermes 访问保持不变。

@@ -12,6 +12,12 @@ from .lexical_index import LexicalIndex, NORMALIZATION_VERSION
 from .retrieval import normalized
 
 
+CANONICAL_SCHEMA=(
+    'CREATE TABLE lexical_canonical_generation (id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL CHECK(generation>=0), queue_scope_id TEXT REFERENCES scopes(id))',
+    'INSERT INTO lexical_canonical_generation(id,generation) VALUES(1,0)',
+)
+
+
 def tracking_triggers():
     for table in ('assertion_revisions','entities','entity_revisions'):
         for operation in ('INSERT','UPDATE','DELETE'):
@@ -35,8 +41,7 @@ class CanonicalLexicalIndex:
         """Explicit experiment setup, atomic even when a caller catches failure."""
         with self.store.transaction():
             self.index.initialize()
-            self.db.execute('CREATE TABLE lexical_canonical_generation (id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL CHECK(generation>=0), queue_scope_id TEXT REFERENCES scopes(id))')
-            self.db.execute('INSERT INTO lexical_canonical_generation(id,generation) VALUES(1,0)')
+            for statement in CANONICAL_SCHEMA:self.db.execute(statement)
             for _,statement in tracking_triggers():self.db.execute(statement)
 
     def _tracking_intact(self):
