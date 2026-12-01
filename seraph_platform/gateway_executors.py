@@ -44,6 +44,11 @@ class GatewayExecutors:
         if not re.fullmatch('[0-9a-f]{32}',machine):fail('GATEWAY_EXECUTOR_IDENTITY','A stable Linux host identity is required for local recovery.')
         return {'protocol':'linux-flock/1','filesystem':self._filesystem(),'host':hashlib.sha256(machine.encode()).hexdigest(),'database':str(self.store.path),'database_device':str(database.st_dev),'database_inode':str(database.st_ino),
             'directory_device':str(parent.st_dev),'directory_inode':str(parent.st_ino),'file_device':str(info.st_dev),'file_inode':str(info.st_ino),'nonce_digest':hashlib.sha256(nonce).hexdigest()}
+    def _retirable(self,key,create):
+        with self.store._lock:
+            call=self.store.db.execute('SELECT id FROM gateway_calls WHERE id=?',(key,)).fetchone()
+            done=self.store.db.execute('SELECT 1 FROM gateway_call_results WHERE call_id=?',(key,)).fetchone()
+            return not self.store.db.in_transaction and (done or create and call is None)
     @contextmanager
     def lease(self,key,*,create=False,expected=None):
         if not isinstance(key,str) or not re.fullmatch('[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}',key):fail('GATEWAY_EXECUTOR_IDENTITY','Use an existing exact call identifier.')
@@ -79,10 +84,7 @@ class GatewayExecutors:
             # execute again. Retire only its verified locked inode, not a scan.
             if fd is not None and metadata is not None:
                 try:
-                    with self.store._lock:
-                        call=self.store.db.execute('SELECT id FROM gateway_calls WHERE id=?',(key,)).fetchone()
-                        done=self.store.db.execute('SELECT 1 FROM gateway_call_results WHERE call_id=?',(key,)).fetchone();committed=not self.store.db.in_transaction
-                    if committed and (done or create and call is None) and self._identity(key,fd,directory)==metadata:
+                    if self._retirable(key,create) and self._identity(key,fd,directory)==metadata:
                         os.unlink(key,dir_fd=directory);os.fsync(directory)
                 except (OSError,sqlite3.Error,PlatformError):pass
             if fd is not None:os.close(fd)

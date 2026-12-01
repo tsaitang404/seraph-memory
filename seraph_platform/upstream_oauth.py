@@ -7,7 +7,7 @@ import base64,hashlib,hmac,json,math,os,re,secrets,ssl,threading,time,urllib.req
 from dataclasses import dataclass,field
 from urllib.parse import urlsplit,urlunsplit,urlencode,quote
 from .core import fail,PlatformError
-from .gateway_wire import exchange,_secure_child,_encode
+from .gateway_wire import exchange,_secure_child,_encode,_close_guards
 from .models import strict_json
 from .client import _NoRedirect
 from .oauth_store import redirect_uri
@@ -66,7 +66,7 @@ def _oauth_worker(channel,parent_pid,guard_fd):
         try:channel.send_bytes(_encode({'event':'error','code':'GATEWAY_OAUTH_TRANSPORT'}))
         except Exception:pass
     finally:
-        if guard_fd is not None:os.close(guard_fd)
+        _close_guards(guard_fd)
         channel.close()
 
 
@@ -146,7 +146,7 @@ class UpstreamOAuthClient:
         actual=rights if 'scope' not in body else scopes(body['scope'].split() if isinstance(body['scope'],str) else None)
         if not set(actual)<=set(rights):fail('GATEWAY_OAUTH_SCOPE','Upstream unexpectedly expanded the requested scopes.')
         return UpstreamTokens(token,refresh,issued_at+ttl,actual,self.binding())
-    def complete(self,pending,reply,*,deadline,before_send=lambda:None):
+    def complete(self,pending,reply,*,deadline,before_send=lambda:None,execution_fd=None):
         if type(pending) is not PendingAuthorization or pending.owner is not self or not isinstance(reply,dict):fail('GATEWAY_OAUTH_STATE','Use this exact pending authorization.')
         with pending.lock:
             if pending.used or pending.binding!=self.binding() or pending.expires_at<=self.clock() or not isinstance(reply.get('state'),str) or not re.fullmatch(r'[A-Za-z0-9_-]{43}',reply['state']) or not hmac.compare_digest(reply['state'],pending.state):fail('GATEWAY_OAUTH_STATE','Pending authorization is invalid or consumed.')
@@ -155,7 +155,7 @@ class UpstreamOAuthClient:
             if not opaque(reply.get('code')):fail('GATEWAY_OAUTH_STATE','Missing authorization code.')
             def attempted():before_send();pending.used=True
             issued_at=self.clock()
-            body=self._request(self.metadata['token_endpoint'],deadline=deadline,form={'grant_type':'authorization_code','code':reply['code'],'code_verifier':pending.verifier,'redirect_uri':pending.callback,'resource':self.resource},before_send=attempted)
+            body=self._request(self.metadata['token_endpoint'],deadline=deadline,form={'grant_type':'authorization_code','code':reply['code'],'code_verifier':pending.verifier,'redirect_uri':pending.callback,'resource':self.resource},before_send=attempted,execution_fd=execution_fd)
             return self._tokens(body,pending.scopes,issued_at)
     def refresh(self,tokens,*,deadline,before_send=lambda:None,execution_fd=None):
         if type(tokens) is not UpstreamTokens or tokens.binding!=self.binding() or tokens.refresh_token is None or self.metadata is None:fail('GATEWAY_OAUTH_REAUTH_REQUIRED','A new authorization is required.')
