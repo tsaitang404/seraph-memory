@@ -116,7 +116,9 @@ class ToolService:
         self.gateway_recovery=GatewayRecovery(store,self.gateway_router.executors)
         self.upstream_authorization=None
         self.tools = {
-            'gateway_oauth_activation_preview':(self._oauth_activation_preview,'Original vault owner reviews the complete existing shared-reference set, ready grant identity, exact private guard and all affected Core revisions. No network, registration or route enablement. Requires explicitly configured native host.'),
+            'gateway_oauth_suspension_preview':(self._oauth_suspension_preview,'Original owner reviews complete shared references before local suspension. No upstream revocation or network. Existing issued calls are not declared cancelled.'),
+            'gateway_oauth_suspension_apply':(self._oauth_suspension_apply,'Original owner atomically suspends reviewed existing references and invalidates old routing revisions. No token deletion, remote revocation, new permissions or static fallback. In-flight calls retain native outcome/unknown receipts; resumption requires ready grant review and fresh tool policies.'),
+            'gateway_oauth_activation_preview':(self._oauth_activation_preview,'Original vault owner reviews the complete existing shared-reference set, ready grant identity, exact private guard and all affected Core revisions, including explicit resumption after suspension. No network, registration or route enablement. Requires explicitly configured native host.'),
             'gateway_oauth_activation_apply':(self._oauth_activation_apply,'Original owner applies the exact reviewed activation once under the original private guard. Atomically bumps existing upstream revisions and binds grant identity, invalidating old discovery, policies and approvals. No permission grants, business calls or static fallback; fresh discovery and explicit policy review remain required.'),
             'gateway_call_recovery_preview':(self.gateway_recovery.preview,'Administrator attempts a nonblocking exact recorded local executor lock to preview an abandoned call. Never trusts PID, timeout, missing lock files or legacy unguarded rows. No remote call or receipt mutation.'),
             'gateway_call_recovery_apply':(self.gateway_recovery.apply,'Administrator re-acquires the original host/database/file-bound lock and appends a local recovery receipt. Issued calls remain unknown; no replay, no approval revival, no remote absence/success claim.'),
@@ -346,6 +348,12 @@ class ToolService:
     def _oauth_activation_apply(self,session,scope_id,*,upstream_id,plan_digest,reason,operation_id):
         if self.upstream_authorization is None:fail('GATEWAY_OAUTH_HOST_REQUIRED','Prepare the existing provider in the native host first')
         return self.upstream_authorization.activation_apply(session,scope_id,upstream_id=upstream_id,plan_digest=plan_digest,reason=reason,operation_id=operation_id)
+    def _oauth_suspension_preview(self,session,scope_id,*,upstream_id):
+        if self.upstream_authorization is None:fail('GATEWAY_OAUTH_HOST_REQUIRED','Prepare the original native host first')
+        return self.upstream_authorization.suspension_preview(session,scope_id,upstream_id=upstream_id)
+    def _oauth_suspension_apply(self,session,scope_id,*,upstream_id,plan_digest,reason,operation_id):
+        if self.upstream_authorization is None:fail('GATEWAY_OAUTH_HOST_REQUIRED','Prepare the original native host first')
+        return self.upstream_authorization.suspension_apply(session,scope_id,upstream_id=upstream_id,plan_digest=plan_digest,reason=reason,operation_id=operation_id)
     def _gateway_authorize(self,credential,scope,permission):
         current=credential if credential in self.credentials else self.credential_lookup(credential.digest) if self.credential_lookup is not None else None
         if current!=credential or credential.expires_at<=self.store.clock():fail('UNAUTHENTICATED','Authentication is no longer valid.')
@@ -500,7 +508,7 @@ class ToolService:
         except TypeError: fail('INPUT_INVALID', 'Tool arguments do not match its schema.')
         from .core import request_authority
         permissions=credential.permissions
-        if permissions is None and name in ('gateway_oauth_activation_preview','gateway_oauth_activation_apply'):permissions=frozenset({'read','write','accept','work','maintenance','admin'})
+        if permissions is None and name in ('gateway_oauth_activation_preview','gateway_oauth_activation_apply','gateway_oauth_suspension_preview','gateway_oauth_suspension_apply'):permissions=frozenset({'read','write','accept','work','maintenance','admin'})
         with request_authority(credential.scope_ids,permissions):return method(Session(credential.principal_id), **arguments)
 
 

@@ -31,8 +31,9 @@ class Gateway:
         with self.store.transaction():
             self.store._authorize(session,scope_id,'read');row=self._row(scope_id,upstream_id);plugin=self.plugins.inspect(session,scope_id,plugin_id='gateway')
             observed=self.store.db.execute('SELECT o.* FROM gateway_observations o JOIN gateway_requests r ON r.job_id=o.job_id WHERE r.scope_id=? AND r.upstream_id=? AND r.upstream_revision=? AND r.plugin_revision=? ORDER BY o.rowid DESC LIMIT 1',(scope_id,upstream_id,row['revision'],plugin['revision'])).fetchone()
+            oauth=self.store.db.execute('SELECT state FROM gateway_authorization_bindings WHERE scope_id=? AND upstream_id=? AND upstream_revision=?',(scope_id,upstream_id,row['revision'])).fetchone()
             verified=None if observed is None else self.store.db.execute('SELECT v.verified_at FROM gateway_verifications v JOIN gateway_requests r ON r.job_id=v.job_id JOIN gateway_observations o ON o.job_id=v.discovery_job_id WHERE r.scope_id=? AND r.upstream_id=? AND r.upstream_revision=? AND r.plugin_revision=? AND o.tools_digest=? AND o.server_info_json=? AND o.protocol_version=? ORDER BY v.rowid DESC LIMIT 1',(scope_id,upstream_id,row['revision'],plugin['revision'],observed['tools_digest'],observed['server_info_json'],observed['protocol_version'])).fetchone()
-            return {'upstream_id':upstream_id,'revision':row['revision'],'owner_principal_id':row['owner_principal_id'],'config':json.loads(row['config_json']),
+            return {'oauth_binding_state':None if oauth is None else oauth['state'],'upstream_id':upstream_id,'revision':row['revision'],'owner_principal_id':row['owner_principal_id'],'config':json.loads(row['config_json']),
                 'state':'plugin_disabled' if not plugin['enabled'] else 'call_verified' if verified else 'tools_loaded' if observed else 'configured_not_checked',
                 'discovery_job_id':None if observed is None else observed['job_id'],'tools_count':0 if observed is None else len(json.loads(observed['tools_json'])),
                 'credential_used':None if observed is None else bool(observed['credential_used']),'observed_at':None if observed is None else observed['observed_at'],'verified_at':None if verified is None else verified['verified_at'],
@@ -78,6 +79,8 @@ class Gateway:
             if row['revision']!=expected_revision:fail('REVISION_CONFLICT','Review current upstream configuration.')
             if row['owner_principal_id']!=session.principal_id:fail('GATEWAY_OWNER','Only the configured owner may queue native work.')
             config=json.loads(row['config_json'])
+            from .upstream_activation import authorization_binding
+            authorization_binding(self.store,scope,key)
             if kind=='verify':
                 observed=self._observation(scope,key,discovery_job_id,expected_revision,p['revision'])
                 if not config['verification_tool'] or not any(t['name']==config['verification_tool'] for t in json.loads(observed['tools_json'])):fail('GATEWAY_VERIFICATION_TOOL','Explicitly configure an existing reviewed read-only verification tool first.')

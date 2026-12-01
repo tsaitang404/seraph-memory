@@ -75,30 +75,33 @@ class UpstreamWeb:
         snapshot,account,session=self._snapshot(identity,scope,upstream)
         try:private=self.vault.summary(session,snapshot['reference'])
         except PlatformError as error:
-            if error.code!='GATEWAY_OAUTH_REAUTH_REQUIRED':raise
-            private={'state':'not_authorized','grant_id':None}
+            if error.code=='GATEWAY_OAUTH_REAUTH_REQUIRED':private={'state':'not_authorized','grant_id':None}
+            elif error.code=='GATEWAY_OAUTH_VAULT_IDENTITY':private={'state':'unavailable','grant_id':None}
+            else:raise
+        except (ValueError,OSError,sqlite3.Error):private={'state':'unavailable','grant_id':None}
         with self.service.store.transaction():
             current=self.gateway.get(session,scope,upstream_id=upstream)
-            try:bound=authorization_binding(self.service.store,scope,upstream)
+            try:bound=authorization_binding(self.service.store,scope,upstream,allow_suspended=True)
             except PlatformError as error:
                 if error.code!='GATEWAY_OAUTH_ACTIVATION_REQUIRED':raise
                 bound=None
                 changed=True
             else:changed=False
-            state='configuration_changed' if changed else 'not_activated' if bound is None else 'bound' if bound['grant_id']==private.get('grant_id') else 'identity_changed'
+            state='suspended' if bound is not None and bound['state']=='suspended' else 'authorization_unavailable' if private['state']=='unavailable' else 'configuration_changed' if changed else 'not_activated' if bound is None else 'bound' if bound['grant_id']==private.get('grant_id') else 'authorization_unavailable' if private.get('grant_id') is None else 'identity_changed'
         return {'authorization_state':private['state'],'grant_id':private.get('grant_id'),'activation_state':state,'upstream_revision':current['revision'],'tools_state':current['state'],'binding_metadata_only':True,'business_readiness_verified':False}
-    def _review_signature(self,identity,account,scope,upstream,core_digest,expires_at):
-        value={'scope_id':scope,'upstream_id':upstream,'core_plan_digest':core_digest,'expires_at':expires_at,'account_revision':account['revision']}
+    def _review_signature(self,identity,account,scope,upstream,core_digest,expires_at,transition="activate"):
+        value={'transition':transition,'scope_id':scope,'upstream_id':upstream,'core_plan_digest':core_digest,'expires_at':expires_at,'account_revision':account['revision']}
         return hmac.new(identity['digest'].encode(),encode(value).encode(),hashlib.sha256).hexdigest()
-    def activation_preview(self,identity,scope,upstream):
+    def activation_preview(self,identity,scope,upstream,*,transition="activate"):
         snapshot,account,session=self._snapshot(identity,scope,upstream)
-        plan=self._activation(scope,upstream).preview(session,scope,upstream,allowed_scopes=sorted(json.loads(account['scopes_json'])))
+        api=self._activation(scope,upstream);preview=api.suspension_preview if transition=='suspend' else api.preview
+        plan=preview(session,scope,upstream,allowed_scopes=sorted(json.loads(account['scopes_json'])))
         expires_at=int(self.accounts.clock())+300;core_digest=plan['plan_digest']
-        return {**plan,'core_plan_digest':core_digest,'expires_at':expires_at,'plan_digest':self._review_signature(identity,account,scope,upstream,core_digest,expires_at)}
-    def activation_apply(self,identity,scope,upstream,*,plan_digest,core_plan_digest,expires_at,reason,operation_id):
+        return {**plan,'core_plan_digest':core_digest,'expires_at':expires_at,'plan_digest':self._review_signature(identity,account,scope,upstream,core_digest,expires_at,transition)}
+    def activation_apply(self,identity,scope,upstream,*,plan_digest,core_plan_digest,expires_at,reason,operation_id,transition="activate"):
         snapshot,account,session=self._snapshot(identity,scope,upstream)
         if not isinstance(core_plan_digest,str) or len(core_plan_digest)!=64 or not isinstance(plan_digest,str) or type(expires_at) is not int or not self.accounts.clock()<expires_at<=self.accounts.clock()+300:fail('REVISION_CONFLICT','Review this activation again')
-        expected=self._review_signature(identity,account,scope,upstream,core_plan_digest,expires_at)
+        expected=self._review_signature(identity,account,scope,upstream,core_plan_digest,expires_at,transition)
         if not hmac.compare_digest(expected,plan_digest):fail('GATEWAY_OAUTH_WEB_SESSION','Use the original current browser review')
         @contextmanager
         def authorized():
@@ -112,7 +115,8 @@ class UpstreamWeb:
                     if live['revision']!=account['revision'] or self.accounts.clock()>=expires_at:fail('REVISION_CONFLICT','The account revision or review validity changed')
                     yield
                 finally:self.accounts.db.rollback()
-        receipt=self._activation(scope,upstream).apply(session,scope,upstream,plan_digest=core_plan_digest,reason=reason,operation_id=operation_id,allowed_scopes=sorted(json.loads(account['scopes_json'])),authorization_guard=authorized)
+        api=self._activation(scope,upstream);apply=api.suspension_apply if transition=='suspend' else api.apply
+        receipt=apply(session,scope,upstream,plan_digest=core_plan_digest,reason=reason,operation_id=operation_id,allowed_scopes=sorted(json.loads(account['scopes_json'])),authorization_guard=authorized)
         return {'receipt':receipt,'connection_state':self.connection_state(identity,scope,upstream),'network_request_made':False}
     def connections(self,identity):
         account,session,_=self._identity(identity);items=[]
@@ -191,11 +195,12 @@ class UpstreamWebHTTP:
                     required={'scope_id','upstream_id'}|({'plan_digest'} if path.endswith('/begin') else set())
                     if set(body)!=required:raise ValueError('Fields')
                     result=self.broker.begin(identity,body['scope_id'],body['upstream_id'],body['plan_digest']) if path.endswith('/begin') else self.broker.preview(identity,body['scope_id'],body['upstream_id'])
-                elif path in ('/api/upstream-oauth/activation-preview','/api/upstream-oauth/activation-apply'):
-                    required={'scope_id','upstream_id'}|({'plan_digest','core_plan_digest','expires_at','reason','operation_id'} if path.endswith('/activation-apply') else set())
+                elif path in ('/api/upstream-oauth/activation-preview','/api/upstream-oauth/activation-apply','/api/upstream-oauth/suspension-preview','/api/upstream-oauth/suspension-apply'):
+                    required={'scope_id','upstream_id'}|({'plan_digest','core_plan_digest','expires_at','reason','operation_id'} if path.endswith('-apply') else set())
                     if set(body)!=required:raise ValueError('Fields')
                     values=dict(body);scope=values.pop('scope_id');upstream=values.pop('upstream_id')
-                    result=self.broker.activation_apply(identity,scope,upstream,**values) if path.endswith('/activation-apply') else self.broker.activation_preview(identity,scope,upstream)
+                    transition='suspend' if '/suspension-' in path else 'activate'
+                    result=self.broker.activation_apply(identity,scope,upstream,transition=transition,**values) if path.endswith('-apply') else self.broker.activation_preview(identity,scope,upstream,transition=transition)
                 elif path=='/api/upstream-oauth/complete':result=self.broker.complete(identity,body)
                 elif path=='/api/upstream-oauth/cancel':
                     if set(body)!={'pending_id'}:raise ValueError('Fields')

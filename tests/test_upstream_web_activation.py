@@ -56,6 +56,12 @@ class BrowserActivationTests(unittest.TestCase):
             self.assertEqual(post('activation-apply',body,False)[0],403)
             self.assertEqual(post('activation-apply',{**body,'grant_id':'forged'})[0],400)
             status,result=post('activation-apply',body);self.assertEqual(status,200);self.assertEqual(result['connection_state']['activation_state'],'bound')
+            self.assertEqual(post('suspension-preview',scope,False)[0],403)
+            status,stop_plan=post('suspension-preview',scope);self.assertEqual(status,200)
+            stop_body={**scope,**{k:stop_plan[k] for k in ('plan_digest','core_plan_digest','expires_at')},'reason':'Reviewed local stop','operation_id':'http-suspension'}
+            self.assertEqual(post('suspension-apply',stop_body,False)[0],403)
+            self.assertEqual(post('activation-apply',stop_body)[0],403)
+            status,result=post('suspension-apply',stop_body);self.assertEqual(status,200);self.assertEqual(result['connection_state']['activation_state'],'suspended')
         finally:server.shutdown();thread.join(5);server.server_close()
     def test_account_revoked_after_grant_read_is_rechecked_before_commit(self):
         from unittest.mock import patch

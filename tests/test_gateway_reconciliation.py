@@ -80,7 +80,7 @@ class ReconciliationTests(unittest.TestCase):
     def test_schema38_upgrade_preserves_unknown_call_and_does_not_clear_it(self):
         c=self.unknown();path=Path(self.f.http.temp.name)/'schema38.db';db=sqlite3.connect(path);self.store.db.backup(db)
         for table in ('gateway_authorization_bindings','gateway_session_cleanups','gateway_call_executors','gateway_approval_reconciliations','gateway_call_reconciliations'):db.execute('DROP TABLE '+table)
-        db.execute("DELETE FROM platform_meta WHERE key='migration_42_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_41_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_40_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_39_digest'");db.execute("UPDATE platform_meta SET value='38' WHERE key='schema_version'");db.commit();db.close();reopened=PlatformStore(path)
+        db.execute("DELETE FROM platform_meta WHERE key='migration_43_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_42_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_41_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_40_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_39_digest'");db.execute("UPDATE platform_meta SET value='38' WHERE key='schema_version'");db.commit();db.close();reopened=PlatformStore(path)
         try:
             api=GatewayRouting(reopened);r=api.call_status(self.agent,self.scope,call_id=c['id']);self.assertEqual(r['result']['outcome'],'unknown');self.assertIsNone(r['manual_reconciliation']);self.assertEqual(api.uncertain_calls(self.scope,self.agent.principal_id,'synthetic','inspect',c['args_digest'],'new'),[c['id']])
         finally:reopened.close()
