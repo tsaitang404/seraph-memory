@@ -14,7 +14,7 @@ checkdepends=('nodejs' 'python-yaml' 'git' 'openssl')
 optdepends=('nodejs: generate optional Trilium backend script modules' 'git: native HTTPS Skill repository reads and explicitly approved publication')
 options=('!strip')
 source=("${pkgname}-${pkgver}-${pkgrel}.tar.gz")
-sha256sums=('a1307b373afaf06ff7d6871c0107fc12c20a5a3d84ff81547b0f3edbbce158aa')
+sha256sums=('5d876d4d5fcce7376a242d2430cd9a7fe2e993a3ceb66bc7f51e4ee40e0a3e2a')
 
 check() {
   cd "${srcdir}/${pkgname}-${pkgver}"
