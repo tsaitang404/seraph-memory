@@ -33,3 +33,5 @@ report 要求 outcome（verified/rejected/uncertain）、有限 0..1 的 confide
 新增只读 verification_context(scope_id, job_id)，在同一读取事务返回当前知识、审核、任务版本是否仍匹配及有界结构冲突候选。沿用任务同 scope 的 read 授权，不领取或续租任务、不创建查实任务、不修改审核或采信。候选仅含关联知识 ID/修订及原因，正文和来源仍经已有授权接口读取。
 
 当前快照不是任务历史证据，不保证后续提交时仍有效；task_versions_current=false 时应重新取得有效任务，不能据此对旧任务应用结论。complete=false 或 truncated=true 明确表示检查范围不足；无冲突候选不等于语义一致。普通报告和特权裁决仍走原有租约、版本核对和证据校验。尚未自动创建结构冲突查实任务或接入真实 Agent 消费者。
+
+上下文有效性同时采用队列的输入版本、来源隔离和知识撤回检查。尤其裁决任务绑定的来源更新后，即使知识与审核修订未变，也报告 task_versions_current=false；只读查询保留 queued 等实际状态，后续领取按原规则将失效任务标为 superseded，不在读取时改写任务。

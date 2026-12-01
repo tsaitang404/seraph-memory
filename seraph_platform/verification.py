@@ -34,7 +34,8 @@ class Verification:
             record=self.store.get_assertion(session,scope_id,payload['assertion_id'])
             review=self.review.get(session,scope_id,payload['assertion_id'])
             matches=(record['current_revision']==payload['assertion_revision']
-                     and review['review_revision']==payload['review_revision'])
+                     and review['review_revision']==payload['review_revision']
+                     and self.queue._input_current(scope_id,job['kind'],payload,job['input_versions']))
             return {'job_id':job_id,'state':job['state'],
                     'task_versions_current':matches,'assertion':record,'review':review,
                     'structural_conflicts':PromotionConflicts(self.store).check(session,scope_id,record),
