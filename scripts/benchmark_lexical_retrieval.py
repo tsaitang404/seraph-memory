@@ -76,7 +76,7 @@ def read_phase(processes, timeout=120):
 
 def main():
  benchmark_sha=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
- parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--baseline',required=True);parser.add_argument('--rows',type=int,default=1000);parser.add_argument('--repeats',type=int,default=5);parser.add_argument('--output',type=Path,required=True);parser.add_argument('--facts-per-source',type=int,default=1);parser.add_argument('--readers',type=int,default=1);parser.add_argument('--entities',type=int,default=0);parser.add_argument('--cases',default='L2_selective,L2_broad,L3_selective,L3_broad');parser.add_argument('--candidate-index',action='store_true');args=parser.parse_args()
+ parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--baseline',required=True);parser.add_argument('--rows',type=int,default=1000);parser.add_argument('--repeats',type=int,default=5);parser.add_argument('--output',type=Path,required=True);parser.add_argument('--facts-per-source',type=int,default=1);parser.add_argument('--readers',type=int,default=1);parser.add_argument('--entities',type=int,default=0);parser.add_argument('--cases',default='L2_selective,L2_broad,L3_selective,L3_broad');parser.add_argument('--candidate-index',action='store_true');parser.add_argument('--baseline-index',action='store_true');args=parser.parse_args()
  cases=args.cases.split(',')
  if not cases or len(set(cases))!=len(cases) or set(cases)-{'L2_selective','L2_broad','L3_selective','L3_broad','L2_entity'}:parser.error('Use unique known case names.')
  if not 0<=args.entities<=10000:parser.error('Use 0..10000 entities.')
@@ -116,7 +116,7 @@ def main():
    assert s.db.execute('SELECT count(*) FROM assertions').fetchone()[0]==args.rows
    assert s.db.execute('SELECT count(*) FROM entities').fetchone()[0]==args.entities
    index_build=None
-   if args.candidate_index:
+   if args.candidate_index or args.baseline_index:
     from seraph_platform.lexical_canonical import CanonicalLexicalIndex
     started=time.perf_counter();adapter=CanonicalLexicalIndex(s);adapter.initialize()
     index_build={**adapter.rebuild(),'seconds':time.perf_counter()-started}
@@ -124,7 +124,7 @@ def main():
   finally:s.close()
   def run(site):
    command=[sys.executable,'-I','-B','-c',RUNNER,str(site),str(db),owner.principal_id,scope,str(args.repeats),json.dumps(cases)]
-   env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1','TMPDIR':str(work),'SERAPH_BENCH_GATE':'1','SERAPH_BENCH_INDEX':'1' if args.candidate_index and site==ROOT else '0'}
+   env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1','TMPDIR':str(work),'SERAPH_BENCH_GATE':'1','SERAPH_BENCH_INDEX':'1' if (args.candidate_index if site==ROOT else args.baseline_index) else '0'}
    processes=[]
    try:
     for _ in range(args.readers):
@@ -170,7 +170,7 @@ def main():
     else:recovered.append(name)
    else:
     assert case['result_digest']==current['result_digest'];comparable.append(name)
-  report={'benchmark_script_sha256':benchmark_sha,'runner_sha256':hashlib.sha256(RUNNER.encode()).hexdigest(),'synthetic_only':True,'rows':args.rows,'entities':args.entities,'structured_assertions':bool(args.entities),'requested_cases':cases,'facts_per_source':args.facts_per_source,'repeats':args.repeats,'reader_processes':args.readers,'candidate_index_requested':args.candidate_index,'candidate_index_build':index_build,'schema':schema,'baseline_commit':baseline,'current_base_commit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),'working_tree_modified':bool(subprocess.check_output(['git','status','--porcelain'],cwd=ROOT,text=True).strip()),'all_cases_succeeded':all('error_code' not in case for result in (before,after) for case in result['cases'].values()),'comparable_result_digests_equal':True,'compared_cases':comparable,'recovered_baseline_errors':recovered,'before':before,'after':after,'real_model_called':False,'production_changed':False,'limitations':['warm local samples only','sample p95 only; not production p95', 'separate process connections; no HTTP or model workload','not a full target capacity acceptance']}
+  report={'benchmark_script_sha256':benchmark_sha,'runner_sha256':hashlib.sha256(RUNNER.encode()).hexdigest(),'synthetic_only':True,'rows':args.rows,'entities':args.entities,'structured_assertions':bool(args.entities),'requested_cases':cases,'facts_per_source':args.facts_per_source,'repeats':args.repeats,'reader_processes':args.readers,'candidate_index_requested':args.candidate_index,'baseline_index_requested':args.baseline_index,'candidate_index_build':index_build,'schema':schema,'baseline_commit':baseline,'current_base_commit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),'working_tree_modified':bool(subprocess.check_output(['git','status','--porcelain'],cwd=ROOT,text=True).strip()),'all_cases_succeeded':all('error_code' not in case for result in (before,after) for case in result['cases'].values()),'comparable_result_digests_equal':True,'compared_cases':comparable,'recovered_baseline_errors':recovered,'before':before,'after':after,'real_model_called':False,'production_changed':False,'limitations':['warm local samples only','sample p95 only; not production p95', 'separate process connections; no HTTP or model workload','not a full target capacity acceptance']}
  output.parent.mkdir(parents=True,exist_ok=True)
  with output.open('x') as f:f.write(json.dumps(report,indent=2)+'\n')
  print(json.dumps({'output':str(output),'compared_cases':comparable,'recovered_baseline_errors':recovered,'before':before['cases'],'after':after['cases']},indent=2))

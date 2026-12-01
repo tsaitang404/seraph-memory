@@ -65,6 +65,28 @@ class LexicalIndexTests(unittest.TestCase):
         self.load([('s',str(i),1,{'text':'common searchable text'}) for i in range(1005)])
         self.assertEqual(len(self.query('searchable')),1005)
 
+    def test_candidate_memory_budget_requests_complete_scan_instead_of_partial_results(self):
+        self.load([('s',str(i),1,{'text':'common phrase'}) for i in range(6)])
+        self.assertIsNone(self.index.candidates('s','common',expected_watermark=7,max_candidates=5))
+        self.assertEqual(len(self.index.candidates('s','common',expected_watermark=7,max_candidates=6)),6)
+        self.assertEqual(len(self.query('common')),6)
+        for invalid in (0,-1,True,1.5,1000001):
+            with self.assertRaises(PlatformError):
+                self.index.candidates('s','common',expected_watermark=7,max_candidates=invalid)
+
+    def test_broad_body_probe_requests_scan_before_materializing_field_unions(self):
+        self.load([('s',str(i),1,{'text':'common phrase'}) for i in range(10)])
+        statements=[];self.db.set_trace_callback(statements.append)
+        try:
+            self.assertIsNone(self.index.candidates('s','common',expected_watermark=7,max_candidates=1))
+        finally:self.db.set_trace_callback(None)
+        self.assertTrue(any('FROM lexical_fts CROSS JOIN lexical_documents' in sql for sql in statements))
+        self.assertFalse(any(sql.startswith('WITH t0') for sql in statements))
+
+    def test_budget_applies_after_intersection_not_to_individual_term_matches(self):
+        self.load([('s',str(i),1,{'text':'common '+('selected' if i==9 else 'ordinary')}) for i in range(10)])
+        self.assertEqual(self.index.candidates('s','common selected',expected_watermark=7,max_candidates=1),{('9',1)})
+
     def test_successful_rebuild_removes_old_fts_postings(self):
         self.load([('s','a',1,{'text':'previous text'})])
         self.index.rebuild([('s','b',1,{'text':'replacement text'})],[],watermark=8)

@@ -48,6 +48,10 @@ class IndexedRetrievalTests(unittest.TestCase):
         second=self.compare('common',limit=100,cursor=first['next_cursor'])
         self.assertEqual(len(second['items']),100)
         self.assertFalse({r['assertion_id'] for r in first['items']} & {r['assertion_id'] for r in second['items']})
+        bounded=CanonicalLexicalIndex(self.store,candidate_budget=5)
+        with self.store.transaction(read_only=True):self.assertIsNone(bounded.candidates(self.scope,'common'))
+        self.fast=Retrieval(self.store,candidate_index=bounded)
+        self.assertEqual(self.compare('common',limit=100),first)
 
     def test_current_l2_and_historical_l3_use_exact_index_revision(self):
         fact,source=self.add('original phrase')

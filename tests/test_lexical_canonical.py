@@ -37,6 +37,12 @@ class CanonicalLexicalIndexTests(unittest.TestCase):
         self.assertEqual(self.store.db.total_changes,before)
         self.assertFalse(self.store.db.execute("SELECT name FROM sqlite_master WHERE name='lexical_index_meta'").fetchone())
 
+    def test_invalid_memory_budget_is_rejected_without_maintenance_writes(self):
+        before=self.store.db.total_changes
+        for invalid in (0,True,-1,1.5,1000001):
+            with self.assertRaises(PlatformError):CanonicalLexicalIndex(self.store,candidate_budget=invalid)
+        self.assertEqual(self.store.db.total_changes,before)
+
     def test_failed_initialization_leaves_no_partial_derived_schema(self):
         fact,_=self.add('original phrase')
         with patch('seraph_platform.lexical_canonical.tracking_triggers',side_effect=RuntimeError('synthetic failure')):

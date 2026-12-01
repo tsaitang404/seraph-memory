@@ -115,17 +115,20 @@ class LexicalIndex:
         for record in entities:self.put_entity(*record)
         self.seal(watermark)
 
-    def candidates(self, scope, query, *, expected_watermark):
+    def candidates(self, scope, query, *, expected_watermark, max_candidates=None):
         """Return a superset of exact (assertion_id,revision), or None for scan.
 
         Long terms may match different fields/names. Remaining short/control
         terms must still be tested by canonical lexical matching afterwards.
-        No top-k cap may silently discard candidates.
+        Optional memory budget returns None for a complete scan when exceeded;
+        no top-k cap may silently discard candidates.
         """
         self._transaction()
         if not isinstance(scope,str) or not scope or not isinstance(query,str) or not query.strip() or len(query)>500:
             fail('INPUT_INVALID','Invalid candidate query.')
         if type(expected_watermark) is not int or expected_watermark<0:fail('INPUT_INVALID','Invalid index watermark.')
+        if max_candidates is not None and (type(max_candidates) is not int or not 1<=max_candidates<=1000000):
+            fail('INPUT_INVALID','Invalid candidate memory budget.')
         try:
             head=self.db.execute('SELECT format,state,watermark,normalization FROM lexical_index_meta WHERE id=1').fetchone()
         except sqlite3.DatabaseError:
@@ -155,7 +158,20 @@ class LexicalIndex:
         # Parenthesize each term's union via CTEs before intersecting terms.
         ctes=','.join(f't{i} AS ({part})' for i,part in enumerate(parts))
         sql='WITH '+ctes+' '+' INTERSECT '.join(f'SELECT object_id,revision FROM t{i}' for i in range(len(parts)))
+        if max_candidates is not None:
+            sql+=' LIMIT ?';arguments.append(max_candidates+1)
         try:
-            return {(row[0],row[1]) for row in self.db.execute(sql,arguments)}
+            if max_candidates is not None:
+                # A bounded direct-body intersection is a lower bound on the
+                # union-of-fields candidate set. If it already exceeds budget,
+                # avoid materializing the full union and request the same scan.
+                expression=' AND '.join('"'+term.replace('"','""')+'"' for term in usable)
+                probe='''SELECT 1 FROM lexical_fts CROSS JOIN lexical_documents d
+                    WHERE lexical_fts MATCH ? AND d.rowid=lexical_fts.rowid
+                    AND d.scope_id=? AND d.kind='assertion' LIMIT ?'''
+                if sum(1 for _ in self.db.execute(probe,(expression,scope,max_candidates+1)))>max_candidates:
+                    return None
+            result={(row[0],row[1]) for row in self.db.execute(sql,arguments)}
+            return None if max_candidates is not None and len(result)>max_candidates else result
         except sqlite3.DatabaseError:
             fail('LEXICAL_INDEX_UNAVAILABLE','Candidate index cannot be read; use canonical retrieval.')

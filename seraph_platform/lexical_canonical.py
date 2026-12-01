@@ -23,7 +23,10 @@ def tracking_triggers():
 
 
 class CanonicalLexicalIndex:
-    def __init__(self, store):
+    def __init__(self, store, *, candidate_budget=4096):
+        if type(candidate_budget) is not int or not 1<=candidate_budget<=1000000:
+            fail('INPUT_INVALID','Invalid candidate memory budget.')
+        self.candidate_budget=candidate_budget
         self.store=store
         self.db=store.db
         self.index=LexicalIndex(self.db)
@@ -108,7 +111,7 @@ class CanonicalLexicalIndex:
         self.index._transaction()
         try:
             if not self._tracking_intact():return None
-            return self.index.candidates(scope,query,expected_watermark=self._generation())
+            return self.index.candidates(scope,query,expected_watermark=self._generation(),max_candidates=self.candidate_budget)
         except sqlite3.DatabaseError:
             return None
         except PlatformError as error:
