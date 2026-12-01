@@ -1,5 +1,6 @@
 """Explicit foreground verification host. No daemon, discovery or automatic model network."""
 import argparse,json,os,stat,sqlite3,signal,threading,math,fcntl
+from contextlib import contextmanager
 from pathlib import Path
 from .client import PlatformClient,ClientError
 from .core import PlatformError
@@ -68,6 +69,39 @@ def run_consumer(consumer,stop,*,poll_seconds=2.,emit,check_owner=None):
     return 0
 
 
+def configured_client(config,*,enabled=False):
+    def resolve(reference):return load_secret_map(config['credential_file'])[reference]
+    client=PlatformClient(config['endpoint'],config['scope_id'],config['credential_ref'],resolve,timeout=config.get('timeout',30))
+    def model_secret(reference):
+        if 'model_credential_file' not in config:raise ClientError('MODEL_CREDENTIAL_UNCONFIGURED')
+        return load_secret_map(config['model_credential_file'])[reference]
+    evaluator=VerificationModelEvaluator(client,model_revision=config['model_revision'],
+        skill_id=config.get('skill_id','memory.verify'),skill_revision=config.get('skill_revision',0),
+        transport=ModelTransport(enabled=enabled,resolve_secret=model_secret))
+    return client,evaluator
+
+
+@contextmanager
+def open_consumer(path,*,scope_id,enable_model_network=False):
+    """Explicit pipeline attachment, retaining the existing actual-journal lock."""
+    config=load_configuration(path)
+    if config['scope_id']!=scope_id:raise ClientError('CLIENT_CONFIGURATION')
+    if enable_model_network is not True:raise ClientError('MODEL_DISABLED')
+    client,evaluator=configured_client(config,enabled=True)
+    delivery=Path(config['delivery_path']);parent=delivery.parent.stat()
+    if (delivery.parent.resolve()!=delivery.parent or parent.st_uid!=os.getuid() or stat.S_IMODE(parent.st_mode)!=0o700
+            or delivery in {Path(path).absolute(),Path(config['credential_file']),Path(config.get('model_credential_file',config['credential_file']))}):raise ClientError('CLIENT_CONFIGURATION')
+    fd=lock_journal(delivery);journal=None
+    try:
+        journal=VerificationDelivery(delivery,client)
+        consumer=VerificationConsumer(client,evaluator,lease_seconds=config.get('lease_seconds',60),delivery=journal)
+        yield consumer,lambda:check_journal(delivery,fd)
+    finally:
+        try:
+            if journal is not None:journal.close()
+        finally:os.close(fd)
+
+
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config',type=Path,required=True)
@@ -85,14 +119,7 @@ def main(argv=None):
         if args.command in ('run','run-once') and not args.enable_model_network:
             print(json.dumps({'state':'blocked','reason':'MODEL_DISABLED'}));return 2
         if args.command not in ('run','run-once') and args.enable_model_network:raise ClientError('CLIENT_CONFIGURATION')
-        def resolve(reference):return load_secret_map(config['credential_file'])[reference]
-        client=PlatformClient(config['endpoint'],config['scope_id'],config['credential_ref'],resolve,timeout=config.get('timeout',30))
-        def model_secret(reference):
-            if 'model_credential_file' not in config:raise ClientError('MODEL_CREDENTIAL_UNCONFIGURED')
-            return load_secret_map(config['model_credential_file'])[reference]
-        evaluator=VerificationModelEvaluator(client,model_revision=config['model_revision'],
-            skill_id=config.get('skill_id','memory.verify'),skill_revision=config.get('skill_revision',0),
-            transport=ModelTransport(enabled=args.command in ('run','run-once') and args.enable_model_network,resolve_secret=model_secret))
+        client,evaluator=configured_client(config,enabled=args.command in ('run','run-once') and args.enable_model_network)
         if args.command=='check':
             model,skill=evaluator.preflight()
             print(json.dumps({'state':'preflight_passed','model_revision':model['revision'],

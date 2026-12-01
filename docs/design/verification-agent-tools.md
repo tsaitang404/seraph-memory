@@ -278,3 +278,13 @@ PipelineWorker 新增可选 verification_consumer 依赖，由受信任宿主显
 查实报告交付出现 ClientError 时，重新读取本地 pending 状态，返回固定失败原因；若已有未确认报告，后续循环停在原报告之前。此前流水线步骤各自已经提交，不虚称整轮原子撤销；返回 pipeline_effects_committed=true 与原流水线结果，供宿主分辨部分完成。实际报告成功但响应丢失时，只能显式对账或原样恢复；不会另建任务、重新生成报告或自动确认。私有日志互斥和进程停止排空仍须由持有消费者的宿主负责，此库级组合不自动获得独立 CLI 的文件锁。
 
 36 项流水线/消费者组合回归及后补 1 项模型关闭测试通过，日志 pipeline-verification-regression-tests.txt、pipeline-verification-disabled-tests.txt。新增五个案例使用真实本地 API 与合成模型，覆盖组合提交仍 applied=false/无 L3 采信、pending 前置阻断且无数据库变化、空间不符拒绝、提交成功后模拟响应丢失阻断下一轮并显式恢复，以及模型关闭不领取查实任务。当前完成的是可注入的库级调度入口；现有 worker CLI、设置页启动控制和生产服务尚未装配此入口，不能称为已上线自动查实。未封包或部署，75 产物与 Hermes 访问不变。
+
+### 现有流水线 CLI 显式挂接
+
+worker 现在接受 `--verification-config /绝对路径/host.json`，配置合同与独立 verification_host 一致；同时必须显式提供 --enable-model-network，否则在打开数据库/报告日志前返回 blocked/MODEL_DISABLED（退出 2）。不指定此参数仍为原流水线。模型和 API 身份分别使用既有独立凭据文件，不推断或复制本地 Session 身份；配置 scope 必须等于 --scope。该校验只验证声明的空间匹配，不证明远端 API 和本地数据库是同一个存储，调用方仍须配置正确目标。
+
+新增 open_consumer 上下文装配器，复用相同的客户端/模型构造、私有日志合同、实际 inode 排他 flock 和路径身份重查；锁从装配一直持有到整个 worker 退出，独立宿主不能同时接管同日志。每轮流水线前核对路径身份。退出时关闭交付日志并释放文件描述符，包括本地数据库关闭异常路径；没有旁路锁文件、新服务或隐藏后台进程。既有信号处理等待在途同步步骤结束，不承诺严格墙钟取消。
+
+--once 返回独立 verification 结果，若流水线此前已提交而查实交付失败则保留 pipeline_effects_committed=true。pending 返回退出 3，忙锁也返回 blocked/VERIFICATION_HOST_BUSY（退出 3）；连续模式遇到 pending 停止，不自动重发、放弃或生成替代报告。查实步骤失败退出 1；已有模型关闭等阻塞继续退出 2。一次执行遇到查实 deferred 返回 3，连续模式仍按既有间隔等待，依赖队列重试计划；没有特殊恢复重试。恢复使用原独立宿主的 status/reconcile-report/retry-report。
+
+43 项宿主/流水线/组合相关测试通过，日志 artifacts/packaging/pipeline-verification-cli-all-tests.txt。四项新增真实子进程测试覆盖无网络显式启用时零数据库/日志变化、同日志竞争及释放后接管、原 pending 阻断流水线并保留精确请求，以及真实本地合成 HTTP 模型完成流水线和普通查实提案、无 L3 采信。设置页进程启动控制、安装服务和真实模型质量仍未完成；75 封存产物保持原样，本增量未封包或部署，Hermes 访问不变。

@@ -209,51 +209,72 @@ def main(argv=None):
     import signal
     import sys
     import threading
+    from contextlib import ExitStack
     from .core import PlatformStore, Session
+    from .client import ClientError
     parser=argparse.ArgumentParser(description='Foreground Seraph memory pipeline worker; no system installation or daemon setup.')
     parser.add_argument('--database',required=True,type=Path)
     parser.add_argument('--principal',required=True)
     parser.add_argument('--scope',required=True)
     parser.add_argument('--enable-model-network',action='store_true')
     parser.add_argument('--model-secrets',type=Path)
+    parser.add_argument('--verification-config',type=Path,help='Explicit same-scope verification host configuration; requires model network opt-in.')
     parser.add_argument('--once',action='store_true')
     parser.add_argument('--poll-seconds',type=float,default=2.)
     args=parser.parse_args(argv)
-    store=None;handlers={};stop=threading.Event()
+    store=None;handlers={};stop=threading.Event();resources=ExitStack();check_owner=None
     try:
         if not args.database.is_file() or args.database.is_symlink() or not math.isfinite(args.poll_seconds) or not .1<=args.poll_seconds<=60:
             raise ValueError('An existing explicit database and bounded polling interval are required')
+        consumer=None
+        if args.verification_config is not None:
+            if not args.enable_model_network:
+                print(json.dumps({'state':'blocked','reason':'MODEL_DISABLED'}));return 2
+            from .verification_host import open_consumer
+            consumer,check_owner=resources.enter_context(open_consumer(args.verification_config,scope_id=args.scope,enable_model_network=True))
         secrets={} if args.model_secrets is None else load_secret_map(args.model_secrets)
         transport=ModelTransport(enabled=args.enable_model_network,resolve_secret=lambda ref:secrets.get(ref))
         store=PlatformStore(args.database)
-        worker=PipelineWorker(store,transport=transport);session=Session(args.principal)
+        worker=PipelineWorker(store,transport=transport,verification_consumer=consumer);session=Session(args.principal)
         for sig in (signal.SIGINT,signal.SIGTERM):
             handlers[sig]=signal.signal(sig,lambda *_:stop.set())
         while not stop.is_set():
+            if check_owner is not None:check_owner()
             outcome=worker.step(session,args.scope)
             if args.once:
                 summary={'state':outcome['state']}
                 if 'reason' in outcome: summary['reason']=outcome['reason']
                 for kind in ('extraction','embedding','rebuild','compression','promotion'):
                     if kind in outcome: summary[kind]=outcome[kind]['state']
+                if 'verification' in outcome:summary['verification']=outcome['verification']
+                if 'pipeline_effects_committed' in outcome:summary['pipeline_effects_committed']=outcome['pipeline_effects_committed']
                 print(json.dumps(summary,sort_keys=True))
+                if outcome.get('reason')=='VERIFICATION_REPORT_PENDING':return 3
+                if outcome.get('reason')=='VERIFICATION_STEP_FAILED':return 1
                 if outcome['state']!='stepped': return 2
                 states=[outcome[kind]['state'] for kind in ('extraction','embedding','rebuild','compression','promotion') if kind in outcome]
                 if 'failed' in states: return 1
                 if 'retry_wait' in states: return 3
+                if outcome.get('verification',{}).get('state')=='deferred':return 3
                 return 0
             if outcome['state']=='blocked':
                 print(outcome['reason'],file=sys.stderr)
-                return 2
+                return 3 if outcome['reason']=='VERIFICATION_REPORT_PENDING' else 1 if outcome['reason']=='VERIFICATION_STEP_FAILED' else 2
             stop.wait(args.poll_seconds)
         return 0
     except PlatformError as exc:
         print(exc.code,file=sys.stderr);return 1
+    except ClientError as exc:
+        if exc.code=='CLIENT_HOST_BUSY':
+            print(json.dumps({'state':'blocked','reason':'VERIFICATION_HOST_BUSY'}));return 3
+        print('WORKER_FAILED',file=sys.stderr);return 1
     except Exception:
         print('WORKER_FAILED',file=sys.stderr);return 1
     finally:
         for sig,handler in handlers.items(): signal.signal(sig,handler)
-        if store is not None: store.close()
+        try:
+            if store is not None: store.close()
+        finally:resources.close()
 
 
 if __name__=='__main__':
