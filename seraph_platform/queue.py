@@ -13,6 +13,11 @@ class JobQueue:
     def __init__(self, store: PlatformStore):
         self.store = store
 
+    def _maintenance_authority(self, session, scope_id, kind):
+        if kind=='index.lexical.v1':
+            from .lexical_jobs import LexicalMaintenanceJobs
+            LexicalMaintenanceJobs(self.store)._authorize(session,scope_id)
+
     def _versions(self, scope_id, versions):
         if not isinstance(versions, list) or len(versions) > 100:
             fail('INPUT_INVALID', 'Input versions must be a list of at most 100 references.')
@@ -43,6 +48,9 @@ class JobQueue:
 
     def _input_current(self,scope,kind,payload,versions):
         current=self._versions(scope,versions)
+        if kind=='index.lexical.v1':
+            from .lexical_jobs import inputs_current
+            if not inputs_current(self.store,scope,payload):return False
         from .source_blocks import job_blocked
         if job_blocked(self.store,scope,payload,versions):return False
         from .knowledge_lifecycle import JOB_KINDS,withdrawn
@@ -92,6 +100,7 @@ class JobQueue:
     def enqueue(self, session, scope_id, *, kind, dedupe_key, payload, input_versions=None, max_attempts=3, run_after=None):
         with self.store.transaction():
             self.store._authorize(session, scope_id, 'write')
+            self._maintenance_authority(session,scope_id,kind)
             return self._enqueue(scope_id, kind=kind, dedupe_key=dedupe_key, payload=payload,
                                  input_versions=[] if input_versions is None else input_versions,
                                  max_attempts=max_attempts, run_after=run_after)
@@ -107,7 +116,9 @@ class JobQueue:
     def get(self, session, scope_id, job_id):
         with self.store._lock:
             self.store._authorize(session, scope_id, 'read')
-            return self._read(scope_id, job_id)
+            result=self._read(scope_id, job_id)
+            self._maintenance_authority(session,scope_id,result['kind'])
+            return result
 
     def _read(self, scope_id, job_id):
         # Internal helper only after a caller checked read/work/write permission.
@@ -136,6 +147,7 @@ class JobQueue:
                 params += kinds
             query += ' ORDER BY run_after,created_at,id'
             for row in self.store.db.execute(query, params).fetchall():
+                self._maintenance_authority(session,scope_id,row['kind'])
                 if not self._input_current(scope_id,row['kind'],json.loads(row['payload_json']),json.loads(row['input_versions_json'])):
                     self.store.db.execute("UPDATE jobs SET state='superseded',lease_until=NULL,updated_at=? WHERE id=?", (now, row['id']))
                     continue
@@ -149,6 +161,7 @@ class JobQueue:
         row = self.store.db.execute('SELECT * FROM jobs WHERE id=? AND scope_id=?', (job_id, scope_id)).fetchone()
         if not row:
             fail('NOT_FOUND', 'Task is unavailable.')
+        self._maintenance_authority(session,scope_id,row['kind'])
         if row['lease_owner'] != session.principal_id or row['fencing_token'] != fencing_token:
             fail('STALE_LEASE', 'Worker no longer owns this task generation.')
         return row
@@ -218,6 +231,7 @@ class JobQueue:
         with self.store.transaction():
             self.store._authorize(session, scope_id, 'write')
             row = self._read(scope_id, job_id)
+            self._maintenance_authority(session,scope_id,row['kind'])
             if row['state'] in ('succeeded', 'failed', 'superseded', 'cancelled'):
                 return row
             self.store.db.execute("UPDATE jobs SET state='cancelled',fencing_token=fencing_token+1,lease_until=NULL,updated_at=? WHERE id=?", (self.store.clock(), job_id))

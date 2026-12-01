@@ -290,3 +290,18 @@ ResourceWarning 严格模式下核心、检索、向量/混合、晋升/冲突�
 本地维护对照：先构造 100,000 条结构化属性断言、10,000 实体并完整建索引，再提交一个新原知识修订。refresh 只补 1 个断言文档，维护约 0.665 秒；同一 100,001 断言/10,000 实体语料随后完整重建约 6.738 秒，两者均核对 110,001 个文档和 FTS postings。149 张原业务表的所有行摘要均保持不变；候选准确包含新修订。证据 index-refresh-100000.json，附合成维护支架及生产模块摘要；支架 artifacts/plugin-migration/private/benchmark-index-refresh.py。只各测 1 次本地维护，不是 p95、读取时延、并发或线上容量结论。
 
 仍是显式维护方法，没有自动任务、默认启用、正式 migration 或线上动作；后续需接入可信维护身份、持久化任务/重试和完整性生命周期。Core 53、82 封存包及 Hermes 访问保持不变。
+
+
+## 持久化维护任务原型
+
+新增内部 LexicalMaintenanceJobs，复用 JobQueue 的持久化 jobs、租约、fencing token、延迟重试和原子 completion effect。显式 enqueue 支持 refresh/rebuild；同一队列 scope、generation、mode 复用同一个任务，operation_id 重放保留历史收据，不因任务失败而盲目创建替代。生成代次变化会使旧任务在领取或完成前 superseded；新代次需显式请求，目前没有后台默认调度。
+
+全库派生维护需要专用单 workspace 数据库、现有 owner-private 队列 scope 和所有 scope 的 read/write/work/maintenance 权限。检查现有 admin 身份、令牌 ceiling、冻结/恢复等原有范围门槛，不新增或更改授权。队列 scope 不能授予非 admin 任何范围权限；普通 scope worker 无法经通用 JobQueue 入口领取、查看、完成、续租、重试或取消保留的维护类型。多 workspace 或共享队列范围明确拒绝，不能把它描述为已支持任意多租户部署。
+
+任务 payload 只含固定 schema、模式、代次、请求者和 operation_id。执行前验证真实授权 owner command 的 operations 收据与任务 ID/input fingerprint 关联，通用 enqueue 伪造 requester 不能触发全库维护。任务完成结果不存全库文档数量或正文，只保留模式和处理代次；内部维护诊断仍留在显式维护报告中。当前只在单个固定私有 scope 内去重，跨 scope 的统一 anchor 配置仍需正式接入前完成。
+
+维护 effect 与任务 succeeded 在同一事务中提交，检查运行前后租约/围栏和当前权限。过期围栏不执行；执行过程中租约到期会回滚派生修改与 completion，保留已确认的原知识。覆盖/完整性检查失败有限重试，安全错误码持久化，最多三次；耗尽后保持同一个 failed 历史任务，不默认换 ID 重试。终态后的显式恢复/新轮次操作仍需后续设计，不能声称完整运维界面已完成。
+
+初次去重测试发现新 operation_id 改变 payload 使原队列 fingerprint 冲突；修复为先回读验证既有任务和 owner 收据再复用，不覆盖任务输入。随后相关核心/检索/索引/队列/Web/MCP 等 295 项 ResourceWarning 严格回归通过（lexical-jobs-final-regression.txt）；后续含 owner ceiling、有限重试、多 workspace 拒绝的 59 项队列/核心专项通过（lexical-jobs-final-tests.txt），集合重叠不相加。测试还覆盖第二 Store 重启运行、完成重放不重复 effect、领取前后代次变化、失效租约恢复、执行中过期回滚、伪造请求、共享 scope 与新增 work 授权后的拒绝。
+
+没有注册 PipelineWorker 默认消费者、HTTP/MCP 工具或服务自动循环，也没有执行线上任务。正式 schema migration、统一维护 anchor、定时/失效触发策略、终态恢复和默认索引启用仍未完成。Core 53、82 封存包、线上及 Hermes 保持不变。
