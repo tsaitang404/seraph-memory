@@ -228,3 +228,9 @@ verification_quality.evaluate_fixture_agreement 对明确标注的案例及已�
 默认要求 verified、rejected、uncertain、invalid 四类预期全部覆盖，一致率及判断覆盖率均为 100%，错误确定判断为零，且没有漏答或失败，才通过 fixture_gate。始终回答 uncertain 不能靠避免错误判断通过；仅有一种标签的案例即使全对也不能通过完整规则。阈值可以显式调整，但报告始终标记 production_quality_proven=false、assessment_applied=false，不连接生产自动晋升开关。
 
 本轮新增六项评分测试，与模型适配器、消费者组合共 41 项测试通过，日志 artifacts/packaging/verification-quality-tests.txt。七个合成案例名称覆盖支持、否定、冲突、复制来源、历史歧义、虚构引用和来源指令，但目前只是评分用标签与虚构输出，并非包含完整证据正文的模型评测集，更不是实际语义能力测量。后续还需准备可审阅的完整输入及人工标准答案，再运行固定模型/Skill 版本的离线评测；本轮没有真实模型调用，源码未封包，74 产物和线上不变。
+
+### 完整合成输入与适配器贯通
+
+新增 tests/fixtures/verification/archived-evidence.json，包含七组完整虚构主张、来源正文、快照完整标记、预期标签/错误以及预设模型响应：明确支持、明确否定、复制来源、历史信息、正文指令、虚构引文和不完整反证。来源使用固定案例内身份，测试仅将引用映射至隔离任务的合成来源身份；不是从真实归档导出的数据。
+
+test_verification_corpus 将这些正文送入真实 VerificationModelEvaluator，注入预设响应，再将适配器结果交给评分器；验证模型请求确实包含主张/正文、虚构引用被拒绝、不完整反证禁止确定判断，且没有 L3 采信写入。与六项评分测试合计 7 项通过，日志 artifacts/packaging/verification-corpus-tests.txt。测试直接构造上下文，不提交报告，因此不替代原生上下文摘要及事务验收。预设响应中的语义结论是参考答案，适配器不会独立证明其语义正确；本轮通过只证明案例接线、引用检查与评分规则，不能当成真实模型准确率或提示词防注入能力测量。未调用外部模型或修改线上服务，未更新封存包。
