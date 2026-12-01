@@ -83,6 +83,8 @@ class ToolService:
         self.caches = MemoryCache(store,transport=model_transport)
         from .context import MemoryContext
         self.memory_context=MemoryContext(store)
+        from .context_pins import ContextPins
+        self.context_pins=ContextPins(store)
         self.trust = EvidenceTrust(store)
         from .entity_identity import EntityIdentity
         self.entity_identity=EntityIdentity(store)
@@ -209,7 +211,9 @@ class ToolService:
             'profile_selection_get':(self.profiles.selection,'Read only the calling authenticated principal profile selection. No arbitrary Agent identity parameter.'),
             'profile_selection_set':(self.profiles.select,'CAS-select a profile for the calling principal with exact preset and selection versions. Preserves other Agent choices; does not claim host delivery or overwrite disk files.'),
             'profile_context':(self.profiles.context,'Return ordered enabled profile context for the authenticated principal. Private files override shared names; disabled private overrides suppress shared files. Configuration is untrusted user content, not authority or confirmed knowledge; host delivery must be checked separately when an applied binding exists.'),
-            'memory_context_build':(self.memory_context.build,'Read-only scoped Agent context: caller-selected L1 caches, caller-selected profile, lexical L3 recall and explicitly optional L2 candidates. Whole items fit a content-character budget; skipped items and search incompleteness are explicit. Returns exact versions, confidence and candidate warnings, never a model summary, token budget, authority override, host delivery or proof of future validity. Refresh before reuse.'),
+            'context_pins_get':(self.context_pins.get,'Read only the authenticated caller fixed L3 references, current or exact historical selection revision. References alone are not current eligibility proof; memory_context_build rechecks them. No arbitrary principal parameter or host delivery.'),
+            'context_pins_set':(self.context_pins.set,'CAS-select at most 20 existing eligible L3 knowledge IDs with exact assertion and acceptance revisions for caller-private fixed context. Requires read/write, not new accept authority. Empty list clears the selection as a new immutable revision; never changes knowledge, creates entities or writes host files. Stable operation receipts are historical, not current state.'),
+            'memory_context_build':(self.memory_context.build,'Read-only scoped Agent context: caller-selected L1 caches, current profile, revalidated caller-private fixed L3 references before working memory, lexical L3 recall and explicitly optional L2 candidates. Whole items fit a content-character budget; skipped items and search incompleteness are explicit. Returns exact versions, confidence and candidate warnings, never a model summary, token budget, authority override, host delivery or proof of future validity. Refresh before reuse.'),
             'cache_workbench_get':(self.processing.get,'Read a complete L1 cache, fixed processing releases, bound file/note sync state and recent jobs. No model calls or host writes.'),
             'cache_workbench_history':(self.processing.history,'Page immutable L1 cache revision metadata. Read exact contents with memory_cache_get.'),
             'cache_workbench_edit':(self.processing.edit,'Atomic content and policy edit with expected revision and archives. Bound plugins deliver later with conflict checks; no direct host writes.'),
@@ -460,7 +464,7 @@ class ToolService:
                 except PlatformError:permissions[permission]=False
                 else:permissions[permission]=True
             groups={
-                'context':['memory_context_build','profile_context','profile_selection_get'],
+                'context':['memory_context_build','context_pins_get','context_pins_set','profile_context','profile_selection_get'],
                 'L1':['memory_cache_list','memory_cache_get','memory_cache_write','cache_workbench_process','cache_manual_summary','cache_processing_get'],
                 'L2':['memory_search','knowledge_detail','knowledge_feedback','knowledge_assess','extraction_list','extraction_review_preview','extraction_review_resolve'],
                 'L3':['knowledge_graph','knowledge_edit','knowledge_promote','graph_entity_edit'],
@@ -505,9 +509,13 @@ class ToolService:
                     properties[key]={'type':'array','items':{'type':'string'},'uniqueItems':True,'maxItems':32,'description':'Explicit capabilities from this packaged plugin only. Newly declared capabilities are never granted automatically.'}
                 elif key=='config' and name in ('plugin_configure','plugin_review_preview','plugin_review_apply'):
                     properties[key]={'type':'object','description':'Exact non-secret native plugin settings. Reuse existing endpoints/paths and secret references, never credential values.'}
+                elif name=='context_pins_set' and key=='references':
+                    properties[key]={'type':'array','maxItems':20,'items':{'type':'object','properties':{'assertion_id':{'type':'string'},'assertion_revision':{'type':'integer','minimum':1},'acceptance_revision':{'type':'integer','minimum':1}},'required':['assertion_id','assertion_revision','acceptance_revision'],'additionalProperties':False}}
+                elif name=='context_pins_get' and key=='selection_revision':
+                    properties[key]={'type':['integer','null'],'minimum':1}
                 elif name=='memory_context_build' and key=='cache_ids':
                     properties[key]={'type':['array','null'],'items':{'type':'string'},'maxItems':20,'uniqueItems':True}
-                elif name=='memory_context_build' and key in ('include_profile','include_l2'):
+                elif name=='memory_context_build' and key in ('include_profile','include_l2','include_pins'):
                     properties[key]={'type':'boolean'}
                 elif name=='memory_context_build' and key in ('budget_chars','knowledge_limit'):
                     properties[key]={'type':'integer','minimum':64 if key=='budget_chars' else 1,'maximum':100000 if key=='budget_chars' else 50}
@@ -583,7 +591,7 @@ class ToolService:
                 else:
                     properties[key] = {'type':['string','null'] if param.default is None else 'string'}
                 if key == 'target_revision' and name == 'skill_restore_draft': properties[key]['minimum'] = 0
-                if key == 'expected_revision' and name in ('predicate_policy_configure','automation_policy_configure','model_configuration_configure','skill_save_draft','skill_restore_draft','skill_git_import','git_repository_configure','gateway_upstream_configure','gateway_route_apply','gateway_call_reconciliation_apply','plugin_configure','plugin_review_apply','promotion_policy_configure','trilium_connection_configure','graph_tags_set','graph_view_set','scope_maintenance_configure'): properties[key]['minimum'] = 0
+                if key == 'expected_revision' and name in ('context_pins_set','predicate_policy_configure','automation_policy_configure','model_configuration_configure','skill_save_draft','skill_restore_draft','skill_git_import','git_repository_configure','gateway_upstream_configure','gateway_route_apply','gateway_call_reconciliation_apply','plugin_configure','plugin_review_apply','promotion_policy_configure','trilium_connection_configure','graph_tags_set','graph_view_set','scope_maintenance_configure'): properties[key]['minimum'] = 0
                 if key=='expected_approval_revision': properties[key]['minimum']=0
                 if key in ('skill_revision','expected_processing_revision','expected_model_revision') or key=='expected_revision' and name=='cache_processing_set': properties[key]['minimum'] = 0
                 if key == 'expected_revision' and name=='profile_selection_set': properties[key]['minimum']=0

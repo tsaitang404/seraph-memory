@@ -1,5 +1,11 @@
 """Remove newer extension tables when constructing historical synthetic schemas."""
+def without_context_pins_schema(connection):
+    for table in ('context_pin_heads','context_pin_revisions'):
+        connection.execute('DROP TABLE IF EXISTS '+table)
+    connection.execute("DELETE FROM platform_meta WHERE key='migration_51_digest'")
+
 def without_forgetting_schema(connection):
+    without_context_pins_schema(connection)
     for table in ('extraction_review_events','extraction_review_resolutions','predicate_policy_heads','predicate_policy_revisions','forgetting_recovery_heads','forgetting_recovery_revisions','forgetting_source_blocks','forgetting_local_stops','forgetting_request_targets','forgetting_request_heads','forgetting_request_revisions','forgetting_requests'):
         connection.execute('DROP TABLE IF EXISTS '+table)
     connection.execute("DELETE FROM platform_meta WHERE key='migration_50_digest'")

@@ -14,6 +14,25 @@ ROOT=Path(__file__).resolve().parents[1]
 
 
 class ServiceTests(unittest.TestCase):
+    def test_fixed_context_refs_use_existing_acceptance_and_caller_identity_over_http(self):
+        source=self.store.record_source(self.owner,self.scope,system='fixture',external_id='pin-http',content='Synthetic accepted pin',operation_id='pin-http-source')
+        claim=self.store.create_assertion(self.owner,self.scope,body={'text':'Synthetic accepted pin'},source_id=source['source_id'],source_revision=1,operation_id='pin-http-claim')['assertion_id']
+        self.store.accept(self.owner,self.scope,claim,assertion_revision=1,expected_assertion_revision=1,expected_acceptance_revision=0,reason='Synthetic acceptance',operation_id='pin-http-accept')
+        ref={'assertion_id':claim,'assertion_revision':1,'acceptance_revision':1}
+        status,saved=self.call('context_pins_set',references=[ref],expected_revision=0,reason='Fixed context',operation_id='pin-http-select')
+        self.assertEqual(status,200);self.assertFalse(saved['result']['knowledge_changed'])
+        self.assertEqual(self.call('context_pins_get')[1]['result']['references'],[ref])
+        before=self.store.db.total_changes
+        status,data=self.call('memory_context_build',task='nonmatching')
+        self.assertEqual(status,200);self.assertTrue(data['result']['items'][0]['pinned'])
+        self.assertEqual(self.call('context_pins_get',principal_id=self.owner.principal_id)[0],400)
+        self.assertEqual(self.call('context_pins_get',scope_id=self.private)[0],404)
+        self.assertEqual(self.store.db.total_changes,before)
+        schemas={d['name']:d['inputSchema'] for d in self.service.descriptors()}
+        self.assertEqual(schemas['context_pins_set']['properties']['expected_revision']['minimum'],0)
+        self.assertEqual(schemas['context_pins_set']['properties']['references']['maxItems'],20)
+        self.assertEqual(schemas['memory_context_build']['properties']['include_pins']['type'],'boolean')
+
     def test_memory_capabilities_reports_live_permissions_without_granting_tools(self):
         before=self.store.db.total_changes
         status,data=self.call('memory_capabilities')

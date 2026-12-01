@@ -31,7 +31,7 @@ class Retrieval:
         query_digest = digest({'scope': scope_id, 'query': normalized(query), 'layer': layer, 'limit': limit, 'min_confidence': min_confidence})
         with self.store.transaction():
             self.store._authorize(session, scope_id, 'read')
-            watermark = self.store.db.execute("SELECT COALESCE(MAX(sequence),0) FROM outbox WHERE scope_id=? AND aggregate_type NOT IN ('profile_preset','profile_file','profile_selection','profile_delivery','skill_git','forgetting_request')", (scope_id,)).fetchone()[0]
+            watermark = self.store.db.execute("SELECT COALESCE(MAX(sequence),0) FROM outbox WHERE scope_id=? AND aggregate_type NOT IN ('profile_preset','profile_file','profile_selection','profile_delivery','skill_git','forgetting_request','context_pins')", (scope_id,)).fetchone()[0]
             offset = 0
             page = None
             if cursor is not None:
@@ -67,7 +67,7 @@ class Retrieval:
             WHERE n.scope_id=? AND n.source_id=? AND e.action IN ('historical','retract') LIMIT 1''', (scope_id, source_id)).fetchone()
         return not bool(suppressed)
 
-    def _eligible(self, session, scope_id, layer, min_confidence, terms=None, *, _promotion_conflicts=False, _subject_id=None):
+    def _eligible(self, session, scope_id, layer, min_confidence, terms=None, *, _promotion_conflicts=False, _subject_id=None, _assertion_id=None):
         self.store._authorize(session,scope_id,'read')
         from .trust import EvidenceTrust
         trust=EvidenceTrust(self.store)
@@ -79,6 +79,8 @@ class Retrieval:
         sql += ('c.accepted_revision' if layer == 'L3' else 'a.current_revision')
         sql += ' LEFT JOIN review_revisions v ON v.assertion_id=a.id AND v.assertion_revision=r.revision AND v.revision=(SELECT MAX(rv.revision) FROM review_revisions rv WHERE rv.assertion_id=a.id AND rv.assertion_revision=r.revision) WHERE a.scope_id=?'
         params=(scope_id,)
+        if _assertion_id is not None:
+            sql+=' AND a.id=?';params+=( _assertion_id,)
         if _promotion_conflicts:
             sql+=" AND json_extract(r.body_json,'$.subject_id')=? LIMIT 501";params=(scope_id,_subject_id)
         now = datetime.fromtimestamp(self.store.clock(), timezone.utc)

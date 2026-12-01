@@ -1,3 +1,4 @@
+from test_schema_fixture import without_context_pins_schema
 """Audited correction of dismissals, without silently undoing evidence links."""
 import sqlite3,unittest
 from unittest.mock import patch
@@ -67,6 +68,7 @@ class ExtractionReopenTests(unittest.TestCase):
         from seraph_platform import PlatformStore
         f=self.f;self.h.resolve(self.h.plan(action='dismiss'));path=f.store.path.parent/'review49.db'
         db=sqlite3.connect(path);f.store.db.backup(db)
+        without_context_pins_schema(db)
         db.execute('DROP TABLE extraction_review_events');db.execute("DELETE FROM platform_meta WHERE key='migration_50_digest'")
         db.execute("UPDATE platform_meta SET value='49' WHERE key='schema_version'");db.commit();db.close()
         original=Path.read_text
@@ -82,7 +84,7 @@ class ExtractionReopenTests(unittest.TestCase):
         finally:db.close()
         upgraded=PlatformStore(path)
         try:
-            self.assertEqual(upgraded.SCHEMA_VERSION,'50')
+            self.assertEqual(upgraded.SCHEMA_VERSION,'51')
             self.assertEqual(upgraded.db.execute('SELECT count(*) FROM extraction_review_resolutions').fetchone()[0],1)
             self.assertEqual(upgraded.db.execute('SELECT count(*) FROM extraction_review_events').fetchone()[0],0)
         finally:upgraded.close()

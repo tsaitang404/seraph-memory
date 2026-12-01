@@ -9,10 +9,10 @@ from .privacy import mask_credential_lines
 class MemoryContext:
     def __init__(self,store):self.store=store
 
-    def build(self,session,scope_id,*,task,cache_ids=None,budget_chars=8000,include_profile=True,include_l2=False,knowledge_limit=20):
+    def build(self,session,scope_id,*,task,cache_ids=None,budget_chars=8000,include_profile=True,include_l2=False,include_pins=True,knowledge_limit=20):
         task=text(task,'task',500)
         if type(budget_chars) is not int or not 64<=budget_chars<=100000:fail('INPUT_INVALID','Use a character budget from 64 to 100000.')
-        if type(include_profile) is not bool or type(include_l2) is not bool:fail('INPUT_INVALID','Context switches must be boolean.')
+        if type(include_profile) is not bool or type(include_l2) is not bool or type(include_pins) is not bool:fail('INPUT_INVALID','Context switches must be boolean.')
         if type(knowledge_limit) is not int or not 1<=knowledge_limit<=50:fail('INPUT_INVALID','Use at most 50 knowledge candidates per layer.')
         cache_ids=[] if cache_ids is None else cache_ids
         if not isinstance(cache_ids,list) or len(cache_ids)>20:fail('INPUT_INVALID','Select at most 20 existing caches.')
@@ -38,6 +38,24 @@ class MemoryContext:
                 for file in selected['files']:
                     append('profile',file['content'],{'file_id':file['file_id'],'revision':file['revision']},
                         path=file['path'],authority='user_configuration',truth_assessed=False)
+            def knowledge(layer,record,pinned=False):
+                key=(record['assertion_id'],record['revision'])
+                if key in seen:return
+                seen.add(key)
+                append(layer,record['body']['text'],{'assertion_id':key[0],'revision':key[1]},
+                    authority='accepted_knowledge' if layer=='L3' else 'candidate_knowledge',pinned=pinned,
+                    acceptance_revision=record['acceptance_revision'] if layer=='L3' else None,
+                    current_revision=record['current_revision'],review_status=record['review_status'],
+                    confidence=record['confidence'],evidence=record['evidence'][:20],
+                    evidence_count=len(record['evidence']),evidence_refs_truncated=len(record['evidence'])>20,
+                    needs_verification=layer=='L2')
+            pins=None
+            if include_pins:
+                from .context_pins import ContextPins
+                resolved=ContextPins(self.store).resolve(session,scope_id)
+                pins={'revision':resolved['revision'],'current_eligibility_checked':True}
+                omitted.extend(resolved['omitted'])
+                for record in resolved['items']:knowledge('L3',record,pinned=True)
             caches=MemoryCache(self.store)
             for key in cache_ids:
                 cache=caches.get(session,scope_id,key)
@@ -52,20 +70,11 @@ class MemoryContext:
                 searches.append({'layer':layer,'method':result['method'],'total':result['total'],
                     'selected_candidates':len(result['items']),'more_available':result['next_cursor'] is not None})
                 for record in result['items']:
-                    key=(record['assertion_id'],record['revision'])
-                    if key in seen:continue
-                    seen.add(key)
-                    append(layer,record['body']['text'],{'assertion_id':key[0],'revision':key[1]},
-                        authority='accepted_knowledge' if layer=='L3' else 'candidate_knowledge',
-                        acceptance_revision=record['acceptance_revision'] if layer=='L3' else None,
-                        current_revision=record['current_revision'],review_status=record['review_status'],
-                        confidence=record['confidence'],evidence=record['evidence'][:20],
-                        evidence_count=len(record['evidence']),evidence_refs_truncated=len(record['evidence'])>20,
-                        needs_verification=layer=='L2')
+                    knowledge(layer,record)
             snapshot={'schema':'seraph.memory-context/1','scope_id':scope_id,'task_digest':digest(task),
                 'budget':{'unit':'unicode_characters','limit':budget_chars,'used':used,'content_only':True},
-                'profile':profile,'items':items,'omitted':omitted,'searches':searches,
+                'profile':profile,'pins':pins,'items':items,'omitted':omitted,'searches':searches,
                 'read_only':True,'model_called':False,'agent_load_confirmed':False,'host_files_changed':False,
-                'generated_summary':False,'budget_selection_complete':not omitted and not any(s['more_available'] for s in searches),'selection_order':['profile','L1','L3','L2'],
+                'generated_summary':False,'budget_selection_complete':not omitted and not any(s['more_available'] for s in searches),'selection_order':['profile','pinned_L3','L1','L3','L2'],
                 'valid_at':self.store.clock(),'requires_refresh_before_reuse':True}
             return {**snapshot,'context_digest':digest(snapshot)}
