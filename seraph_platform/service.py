@@ -80,6 +80,8 @@ class ToolService:
         self.skills = SkillRegistry(store)
         self.caches = MemoryCache(store,transport=model_transport)
         self.trust = EvidenceTrust(store)
+        from .entity_identity import EntityIdentity
+        self.entity_identity=EntityIdentity(store)
         self.promotion = Promotion(store)
         from .trilium_connections import TriliumConnections
         from .trilium_mapping import TriliumMapping
@@ -276,6 +278,7 @@ class ToolService:
             'session_part': (self.sessions.part, 'Read one original part of your own snapshot, including ordinal and hash, for lossless reconstruction.'),
             'source_attestation_get': (self.trust.source_get, 'Read source verification and declared origin metadata. Distinct source UUIDs do not prove independence.'),
             'source_attest': (self.trust.source_attest, 'Privileged revision-bound verification of source origin and derivation parents. Requires accept permission and traceable non-secret origin references.'),
+            'entity_identity_lookup':(self.entity_identity.lookup,'Read-only strong-key lookup before registration, sharing entity_create normalization and bounded collision rules. Requires read permission. Domain names use IDNA2008/nontransitional UTS46; other namespaces use exact adapter keys. Returns current matching IDs/types/revisions or explicit ambiguity, without mutation, identity attestation, merge or registration authority. Absence is not proof of distinct identity; creation must recheck. Use existing entity_identity_get for stored keys and attestations; the normalized key may differ from unchanged legacy key bytes.'),
             'entity_identity_get': (self.trust.identity_get, 'Read available stable entity identity keys and current identity verification status.'),
             'entity_identity_attest': (self.trust.identity_attest, 'Privileged identity attestation against an existing external key; never resolves identity from name alone.'),
             'promotion_policy_get': (self.promotion.policy_get, 'Read versioned automatic L3 promotion thresholds.'),

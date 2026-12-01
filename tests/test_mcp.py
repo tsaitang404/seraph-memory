@@ -263,12 +263,30 @@ class MCPTests(ServiceTests):
         self.assertFalse(result['isError'])
         self.assertEqual(json.loads(result['content'][0]['text'])['total'],1)
 
+    def test_mcp_identity_lookup_returns_real_ids_and_ambiguity_without_creating_entities(self):
+        created=self.store.create_entity(self.owner,self.scope,namespace='domain',external_key='EXAMPLE.COM.',type_key='domain',name='Original',operation_id='domain-create')
+        def lookup(scope,limit=20):
+            status,value=self.rpc({'jsonrpc':'2.0','id':73,'method':'tools/call','params':{'name':'entity_identity_lookup','arguments':{'scope_id':scope,'namespace':'domain','external_key':'example.com','type_key':'domain','limit':limit}}})
+            self.assertEqual(status,200);return value['result']
+        before=self.store.db.total_changes;r=lookup(self.scope)
+        self.assertFalse(r['isError']);value=json.loads(r['content'][0]['text'])
+        self.assertEqual(value['status'],'matched');self.assertEqual(value['items'][0]['entity_id'],created['entity_id'])
+        self.assertEqual(self.store.db.total_changes,before)
+        other=self.store.create_entity(self.owner,self.scope,namespace='fixture',external_key='separate-domain',type_key='host',name='Second original',operation_id='second-entity')
+        self.store.db.execute('INSERT INTO entity_keys VALUES (?,?,?,?)',(self.scope,'domain','Example.COM',other['entity_id']))
+        before=self.store.db.total_changes;r=lookup(self.scope,1);value=json.loads(r['content'][0]['text'])
+        self.assertEqual(value['status'],'ambiguous');self.assertEqual(value['matched_entity_count'],2);self.assertTrue(value['has_more'])
+        self.assertEqual(self.store.db.total_changes,before)
+        denied=lookup(self.private);self.assertTrue(denied['isError']);self.assertEqual(denied['content'][0]['text'],'NOT_FOUND')
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM entities').fetchone()[0],2)
+
 
 def load_tests(loader, tests, pattern):
     # Reuse the HTTP fixture without running inherited service tests twice.
     import unittest
     return unittest.TestSuite(MCPTests(name) for name in (
         'test_initialize_notification_tools_and_search',
+        'test_mcp_identity_lookup_returns_real_ids_and_ambiguity_without_creating_entities',
         'test_errors_batch_and_unsupported_version',
         'test_notification_cannot_cause_write',
         'test_mcp_write_retry_and_correction',

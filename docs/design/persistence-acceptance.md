@@ -89,7 +89,7 @@ finally:
 - `Session` 是可信进程内身份，不是 HTTP/MCP 认证。不得直接把客户端传入的 principal_id 包装为 Session。
 - admin 在其 workspace 内有管理权限；普通身份使用 `read / write / accept / work` 显式授权。没有普通 Agent 默认 accept 权限。
 - `accept()` 仅为策略引擎/授权人工编辑提供原子接受原语，本阶段不计算证据分、不自动批准模型结论。
-- `create_entity()` 接收可信 namespace 适配器已规范化的强键；尚未实现名称消歧、领域规范化、自动合并或拆分。
+- `create_entity()` 首阶段接收适配器已规范化的强键；后续 domain 命名空间已增加核心规范化和有界旧键冲突检查，并提供只读 entity_identity_lookup，见 domain-identity.md。其他命名空间仍由可信适配器提供精确键；名称消歧、自动合并或拆分尚未实现。
 - `assertion_evidence` 当前仅绑定同 scope 的完整来源修订，不代表来源已被查实，也没有 strong 或可信度字段。
 - 来源正文首期保存在 SQLite 的不可变修订中，以保证归档与事务一致；后续再接外部内容寻址 blob。未实现附件存储。
 - 当前跨 scope 实体引用全部拒绝；公共身份目录与跨范围授权解析待后续实现。
