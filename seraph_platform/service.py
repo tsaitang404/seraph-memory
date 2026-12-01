@@ -62,6 +62,8 @@ class ToolService:
         self.retrieval = Retrieval(store)
         from .conflicts import KnowledgeConflicts
         self.conflicts = KnowledgeConflicts(store)
+        from .predicate_policy import PredicatePolicy
+        self.predicate_policy=PredicatePolicy(store)
         from .migration_quarantine import MigrationQuarantine
         self.quarantine=MigrationQuarantine(store)
         from .sessions import SessionSnapshots
@@ -318,7 +320,10 @@ class ToolService:
             'knowledge_feedback': (self.review.feedback, 'Submit revision-bound wrong, uncertain or helpful feedback. Negative feedback pauses recall and queues verification; helpful feedback does not raise confidence.'),
             'knowledge_assess': (self.review.assess, 'Privileged evidence-backed confidence assessment with expected review revision. Requires accept grant; does not promote L3 or authorize model self-rating.'),
             'knowledge_review_get': (self.review.get, 'Read confidence and review status for the current knowledge revision; unknown confidence is null.'),
-            'knowledge_conflicts': (self.conflicts.find, 'Read explicit opposite-polarity candidates for the same structured claim in eligible L2 or accepted L3. Exact identities, predicate, typed target, qualifiers and episode must match. Candidates are not verified contradictions; text-only or semantic conflicts are not examined, and zero results do not prove consistency. No confidence changes, feedback, promotion or model calls. Use limit and inspect truncated.'),
+            'predicate_policy_get':(self.predicate_policy.get,'Read explicit scoped predicate cardinality. Unspecified predicates are not assumed single-valued; declarations are not verified semantics.'),
+            'predicate_policy_history':(self.predicate_policy.history,'Read immutable scoped cardinality policy history with bounded pagination. No confidence, evidence or acceptance changes.'),
+            'predicate_policy_configure':(self.predicate_policy.configure,'Administrator replaces the complete bounded predicate single/multiple declarations using expected_revision and operation_id. Does not merge knowledge, enqueue adjudication, change trust or promote L3. Frozen and delegated write restrictions apply.'),
+            'knowledge_conflicts': (self.conflicts.find, 'Read current eligible L2 or accepted L3 conflict candidates under the returned predicate policy revision. Exact opposite-polarity claims remain supported; different positive typed values are candidates only for explicitly single-valued predicates with matching subject, kind, qualifiers and episode. Multiple or unspecified predicates are not assumed single-valued. Candidates are not verified contradictions; zero results do not prove consistency. No confidence changes, feedback, promotion or model calls. Use left/right rows for all pair types and inspect truncated.'),
             'migration_quarantine_list': (self.quarantine.list, 'Inspect retained migration items held for later review. No automatic identity binding, entity creation, promotion, extraction or Trilium writeback. Raw sources remain available for inspection; listing never releases a hold.'),
             'migration_quarantine_get': (self.quarantine.get, 'Read one held item with its current source revision, decision head, exact ledger digest and compact single-item report/pending decision template. This avoids resending an entire migration inventory. Inspect source evidence and explicitly review the decision before resolving; the template is never approval.'),
             'migration_quarantine_resolve': (self.quarantine.resolve, 'Administrator-only explicit review of one held migration item. Supply the complete selected-item evidence report and decision document, expected hold operation/digest, reviewed source revision and current decision head. All other decisions must remain pending. Invalid references can only be retained as historical/retracted evidence. Independent entity creation requires allow_create=true. Resolution is atomic and audited; does not verify dependent knowledge, promote L3, start processing or reuse old sync intents.'),
@@ -475,6 +480,8 @@ class ToolService:
                 elif key in {'evidence','parents'}:
                     properties[key] = {'type':'array','items':{'type':'object','properties':{'source_id':{'type':'string'},'source_revision':{'type':'integer','minimum':1}},'required':['source_id','source_revision'],'additionalProperties':False},'minItems':0 if key=='parents' else 1,'maxItems':16 if key=='parents' else 100}
                     if key=='parents': properties[key]['type']=['array','null']
+                elif key=='values' and name=='predicate_policy_configure':
+                    properties[key]={'type':'object','properties':{'predicates':{'type':'object','maxProperties':100,'propertyNames':{'minLength':1,'maxLength':100},'additionalProperties':{'type':'string','enum':['single','multiple']}}},'required':['predicates'],'additionalProperties':False}
                 elif key == 'values' and name == 'promotion_policy_configure':
                     properties[key] = {'type':'object','properties':{'enabled':{'type':'boolean'},'min_confidence':{'type':'number','minimum':0,'maximum':1},'min_independent_sources':{'type':'integer','minimum':1,'maximum':10},'require_structured':{'type':'boolean'}},'required':['enabled','min_confidence','min_independent_sources','require_structured'],'additionalProperties':False}
                 elif key == 'values' and name == 'model_configuration_configure':
@@ -523,7 +530,7 @@ class ToolService:
                 else:
                     properties[key] = {'type':['string','null'] if param.default is None else 'string'}
                 if key == 'target_revision' and name == 'skill_restore_draft': properties[key]['minimum'] = 0
-                if key == 'expected_revision' and name in ('automation_policy_configure','model_configuration_configure','skill_save_draft','skill_restore_draft','skill_git_import','git_repository_configure','gateway_upstream_configure','gateway_route_apply','gateway_call_reconciliation_apply','plugin_configure','plugin_review_apply','promotion_policy_configure','trilium_connection_configure','graph_tags_set','graph_view_set','scope_maintenance_configure'): properties[key]['minimum'] = 0
+                if key == 'expected_revision' and name in ('predicate_policy_configure','automation_policy_configure','model_configuration_configure','skill_save_draft','skill_restore_draft','skill_git_import','git_repository_configure','gateway_upstream_configure','gateway_route_apply','gateway_call_reconciliation_apply','plugin_configure','plugin_review_apply','promotion_policy_configure','trilium_connection_configure','graph_tags_set','graph_view_set','scope_maintenance_configure'): properties[key]['minimum'] = 0
                 if key=='expected_approval_revision': properties[key]['minimum']=0
                 if key in ('skill_revision','expected_processing_revision','expected_model_revision') or key=='expected_revision' and name=='cache_processing_set': properties[key]['minimum'] = 0
                 if key == 'expected_revision' and name=='profile_selection_set': properties[key]['minimum']=0

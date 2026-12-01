@@ -1,7 +1,8 @@
-"""Remove only newer intent tables when constructing historical synthetic schemas."""
+"""Remove newer extension tables when constructing historical synthetic schemas."""
 def without_forgetting_schema(connection):
-    for table in ('forgetting_recovery_heads','forgetting_recovery_revisions','forgetting_source_blocks','forgetting_local_stops','forgetting_request_targets','forgetting_request_heads','forgetting_request_revisions','forgetting_requests'):
+    for table in ('predicate_policy_heads','predicate_policy_revisions','forgetting_recovery_heads','forgetting_recovery_revisions','forgetting_source_blocks','forgetting_local_stops','forgetting_request_targets','forgetting_request_heads','forgetting_request_revisions','forgetting_requests'):
         connection.execute('DROP TABLE IF EXISTS '+table)
+    connection.execute("DELETE FROM platform_meta WHERE key='migration_47_digest'")
     connection.execute("DELETE FROM platform_meta WHERE key='migration_46_digest'")
     connection.execute("DELETE FROM platform_meta WHERE key='migration_45_digest'")
     connection.execute("DELETE FROM platform_meta WHERE key='migration_44_digest'")

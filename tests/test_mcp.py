@@ -280,12 +280,36 @@ class MCPTests(ServiceTests):
         denied=lookup(self.private);self.assertTrue(denied['isError']);self.assertEqual(denied['content'][0]['text'],'NOT_FOUND')
         self.assertEqual(self.store.db.execute('SELECT count(*) FROM entities').fetchone()[0],2)
 
+    def test_mcp_declared_single_predicate_only_adds_read_only_conflict_candidates(self):
+        import hashlib
+        from seraph_platform.service import Credential
+        subject=self.store.create_entity(self.owner,self.scope,namespace='fixture',external_key='predicate-subject',type_key='service',name='Service',operation_id='subject')['entity_id']
+        source=self.store.record_source(self.owner,self.scope,system='fixture',external_id='cardinality-evidence',content='Fictional source',operation_id='source')
+        ids=[]
+        for i,value in enumerate(('a','b')):
+            ids.append(self.store.create_assertion(self.owner,self.scope,body={'text':'Fictional value '+value,'subject_id':subject,'predicate':'owner','object_value':{'type':'string','value':value}},source_id=source['source_id'],source_revision=1,operation_id='value-'+str(i))['assertion_id'])
+        def tool(name,**args):
+            status,value=self.rpc({'jsonrpc':'2.0','id':88,'method':'tools/call','params':{'name':name,'arguments':{'scope_id':self.scope,**args}}});self.assertEqual(status,200);return value['result']
+        args=dict(values={'predicates':{'owner':'single'}},expected_revision=0,reason='Fictional cardinality',operation_id='configure-cardinality')
+        self.assertEqual(json.loads(tool('knowledge_conflicts')['content'][0]['text'])['count'],0)
+        self.assertEqual(tool('predicate_policy_configure',**args)['content'][0]['text'],'FORBIDDEN')
+        original=self.token;self.token='synthetic-cardinality-owner-1234567890'
+        self.service.credentials=(*self.service.credentials,Credential(hashlib.sha256(self.token.encode()).hexdigest(),self.owner.principal_id,frozenset({self.scope}),self.now+1000))
+        try:self.assertEqual(json.loads(tool('predicate_policy_configure',**args)['content'][0]['text'])['revision'],1)
+        finally:self.token=original
+        before=self.store.db.total_changes;r=json.loads(tool('knowledge_conflicts')['content'][0]['text'])
+        self.assertEqual(r['count'],1);self.assertEqual(r['predicate_policy_revision'],1)
+        self.assertEqual({r['items'][0]['left']['assertion_id'],r['items'][0]['right']['assertion_id']},set(ids))
+        self.assertFalse(r['items'][0]['verified_contradiction']);self.assertEqual(self.store.db.total_changes,before)
+        self.assertEqual(json.loads(tool('predicate_policy_history')['content'][0]['text'])['items'][0]['values'],args['values'])
+
 
 def load_tests(loader, tests, pattern):
     # Reuse the HTTP fixture without running inherited service tests twice.
     import unittest
     return unittest.TestSuite(MCPTests(name) for name in (
         'test_initialize_notification_tools_and_search',
+        'test_mcp_declared_single_predicate_only_adds_read_only_conflict_candidates',
         'test_mcp_identity_lookup_returns_real_ids_and_ambiguity_without_creating_entities',
         'test_errors_batch_and_unsupported_version',
         'test_notification_cannot_cause_write',

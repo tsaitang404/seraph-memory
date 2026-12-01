@@ -1,4 +1,4 @@
-"""Read-only, explicit-polarity conflict candidates; never semantic adjudication."""
+"""Read-only explicit-polarity and declared-cardinality conflict candidates."""
 import json
 from .core import fail,text,digest
 from .retrieval import Retrieval
@@ -15,30 +15,56 @@ class KnowledgeConflicts:
             self.store._authorize(session,scope_id,'read')
             if entity_id is not None:self.store.get_entity(session,scope_id,entity_id)
             rows=Retrieval(self.store)._eligible(session,scope_id,layer,None)
-            groups={};structured=0
+            from .predicate_policy import PredicatePolicy
+            policy=PredicatePolicy(self.store)._read(scope_id)
+            def touches(row):return entity_id is None or entity_id in (row['body'].get('subject_id'),row['body'].get('object_entity_id'))
+            groups={};singles={};structured=0
             for row in sorted(rows,key=lambda row:(row['assertion_id'],row['revision'])):
                 body=row['body']
                 if not body.get('subject_id') or not body.get('predicate'):continue
-                if entity_id is not None and entity_id not in (body['subject_id'],body.get('object_entity_id')):continue
-                structured+=1
+                structured+=int(touches(row))
                 claim={key:body.get(key) for key in ('kind','subject_id','predicate','object_entity_id',
                     'object_value','qualifiers','episode_id')}
                 key=digest(claim)
                 group=groups.setdefault(key,{'claim':claim,'positive':[],'negative':[]})
                 group[body['polarity']].append(row)
+                if body['polarity']=='positive' and policy['values']['predicates'].get(body['predicate'])=='single':
+                    context={key:body.get(key) for key in ('kind','subject_id','predicate','qualifiers','episode_id')}
+                    target={key:body.get(key) for key in ('object_entity_id','object_value')}
+                    bucket=singles.setdefault(digest(context),{'claim':context,'targets':{}})
+                    bucket['targets'].setdefault(digest(target),[]).append(row)
             pairs=[]
             # Enumerate only opposite-polarity buckets, capped at limit+1.
             # Different values on a predicate are not implicitly single-valued.
             for key,group in sorted(groups.items()):
                 for positive in group['positive']:
                     for negative in group['negative']:
+                        if not (touches(positive) or touches(negative)):continue
                         pairs.append({'claim':group['claim'],'positive':positive,'negative':negative,
-                            'reason':'opposite_polarity_same_structured_claim','verified_contradiction':False})
+                            'left':positive,'right':negative,'reason':'opposite_polarity_same_structured_claim','verified_contradiction':False})
                         if len(pairs)>limit:break
                     if len(pairs)>limit:break
                 if len(pairs)>limit:break
+            if len(pairs)<=limit:
+                for _,group in sorted(singles.items()):
+                    buckets=[rows for _,rows in sorted(group['targets'].items())]
+                    related=[i for i,rows in enumerate(buckets) if touches(rows[0])];related_set=set(related)
+                    for i,first in enumerate(buckets):
+                        candidates=range(i+1,len(buckets)) if i in related_set else (j for j in related if j>i)
+                        for j in candidates:
+                            second=buckets[j]
+                            for left in first:
+                                for right in second:
+                                    if not (touches(left) or touches(right)):continue
+                                    pairs.append({'claim':group['claim'],'left':left,'right':right,
+                                        'reason':'different_values_explicit_single_predicate','verified_contradiction':False})
+                                    if len(pairs)>limit:break
+                                if len(pairs)>limit:break
+                            if len(pairs)>limit:break
+                        if len(pairs)>limit:break
+                    if len(pairs)>limit:break
             result={'items':pairs[:limit],'count':min(len(pairs),limit),'truncated':len(pairs)>limit,
-                'layer':layer,'method':'explicit_polarity_candidates/1','eligible_structured_assertions':structured,
+                'layer':layer,'method':'declared_cardinality_candidates/2','predicate_policy_revision':policy['revision'],'predicate_policy_origin':policy['origin'],'temporal_scope':'current_eligible_only','eligible_structured_assertions':structured,
                 'text_only_examined':False,'absence_proves_consistency':False,'automatic_changes':False}
             if len(json.dumps(result,ensure_ascii=False).encode())>750000:
                 fail('CONFLICT_RESPONSE_TOO_LARGE','Reduce the result limit; evidence and claims are never silently truncated.')
