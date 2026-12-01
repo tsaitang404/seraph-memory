@@ -144,7 +144,7 @@ class Retrieval:
             params=(candidates_json,scope_id,scope_id)
         return {r['id']:r['name'] for r in self.store.db.execute(sql,params)}
 
-    def _eligible(self, session, scope_id, layer, min_confidence, terms=None, *, _promotion_conflicts=False, _subject_id=None, _assertion_id=None):
+    def _eligible(self, session, scope_id, layer, min_confidence, terms=None, *, _promotion_conflicts=False, _subject_id=None, _assertion_id=None, _source_checks=None):
         self.store._authorize(session,scope_id,'read')
         from .trust import EvidenceTrust
         trust=EvidenceTrust(self.store)
@@ -182,8 +182,9 @@ class Retrieval:
         now = datetime.fromtimestamp(self.store.clock(), timezone.utc)
         found = [];examined=0
         # Reuse only within this transaction snapshot, never across searches.
+        # Share with child structural checks, not with another top-level call.
         # Bound memory even when every assertion has a distinct source.
-        source_checks = {} if self.store.db.in_transaction else None
+        source_checks = (_source_checks if _source_checks is not None else {}) if self.store.db.in_transaction else None
         for row, sources in self._candidate_evidence(sql, params, scope_id):
             examined+=1
             if _promotion_conflicts and examined>500:fail('PROMOTION_CONFLICT_SCAN_LIMIT','Structural counterpart scan exceeds its budget; do not infer absence')
@@ -216,12 +217,13 @@ class Retrieval:
             evidence = []
             for source in sources((row['id'],row['revision'])):
                 key = (source['source_id'], source['source_revision'], source['current_revision'])
-                if source_checks is not None and key in source_checks:
-                    eligible = source_checks[key]
+                cache_key=(scope_id,*key)
+                if source_checks is not None and cache_key in source_checks:
+                    eligible = source_checks[cache_key]
                 else:
                     eligible = self._source_eligible(scope_id,*key,trust)
                     if source_checks is not None and len(source_checks) < 4096:
-                        source_checks[key] = eligible
+                        source_checks[cache_key] = eligible
                 if eligible:
                     evidence.append({'source_id': source['source_id'], 'source_revision': source['source_revision']})
             if not evidence:
@@ -235,7 +237,7 @@ class Retrieval:
                           'score': sum(searchable.count(term) for term in (terms or []))})
             if layer=='L3' and not managed and not _promotion_conflicts:
                 from .promotion_conflicts import PromotionConflicts
-                structural=PromotionConflicts(self.store,candidate_index=self.candidate_index).check(session,scope_id,found[-1])
+                structural=PromotionConflicts(self.store,candidate_index=self.candidate_index).check(session,scope_id,found[-1],_source_checks=source_checks)
                 if not structural['complete'] or structural['conflicting_counterpart_count']:
                     found[-1].update(requires_conflict_review=True,structural_conflicts=structural)
         return found

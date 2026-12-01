@@ -293,3 +293,45 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual(self.search("' OR 1=1 --")['total'], 0)
         for cursor in ('!', 'e30=', 'bnVsbA=='):
             with self.assertRaises(PlatformError): self.search(cursor=cursor)
+
+    def test_manual_l3_structural_checks_share_source_eligibility_only_inside_one_query(self):
+        from unittest.mock import patch
+        from seraph_platform.trust import EvidenceTrust
+        subject=self.store.create_entity(self.admin,self.scope,namespace='shared-structure',external_key='host',
+            type_key='host',name='Synthetic host',operation_id='shared-structure-host')['entity_id']
+        fact,source=self.add('memory shared structural',subject_id=subject,predicate='online',object_value={'type':'boolean','value':True})
+        ids=[fact['assertion_id']]
+        for number in range(3):
+            ids.append(self.store.create_assertion(self.admin,self.scope,
+                body={'text':'memory shared structural '+str(number),'subject_id':subject,'predicate':'observed_'+str(number),'object_value':{'type':'boolean','value':True}},
+                source_id=source['source_id'],source_revision=1,operation_id='shared-structure-'+str(number))['assertion_id'])
+        for number,key in enumerate(ids):
+            self.store.accept(self.admin,self.scope,key,assertion_revision=1,expected_assertion_revision=1,
+                expected_acceptance_revision=0,reason='Synthetic manual acceptance',operation_id='shared-accept-'+str(number))
+        original=Retrieval._source_eligible;before=self.store.db.total_changes
+        with patch.object(Retrieval,'_source_eligible',autospec=True,side_effect=original) as checked:
+            result=self.search(layer='L3');self.assertEqual(result['total'],4)
+            self.assertEqual(checked.call_count,1)
+        self.assertEqual(self.store.db.total_changes,before)
+        self.assertTrue(all(not row.get('requires_conflict_review') for row in result['items']))
+        with patch.object(Retrieval,'_source_eligible',autospec=True,side_effect=original) as checked:
+            self.assertEqual(self.search(layer='L3'),result);self.assertEqual(checked.call_count,1)
+        EvidenceTrust(self.store).source_attest(self.admin,self.scope,source['source_id'],source_revision=1,
+            expected_attestation_revision=0,status='retracted',origin_family='test',origin_ref='shared-structural',
+            reason='Synthetic evidence stop',operation_id='shared-structure-stop')
+        with patch.object(Retrieval,'_source_eligible',autospec=True,side_effect=original) as checked:
+            self.assertEqual(self.search(layer='L3')['total'],0);self.assertEqual(checked.call_count,1)
+
+    def test_structural_children_without_transaction_do_not_reuse_source_results(self):
+        from unittest.mock import patch
+        subject=self.store.create_entity(self.admin,self.scope,namespace='shared-structure',external_key='host',
+            type_key='host',name='Synthetic host',operation_id='shared-structure-host')['entity_id']
+        fact,_=self.add('memory structural no snapshot',subject_id=subject,predicate='online',object_value={'type':'boolean','value':True})
+        self.store.accept(self.admin,self.scope,fact['assertion_id'],assertion_revision=1,
+            expected_assertion_revision=1,expected_acceptance_revision=0,reason='Synthetic',operation_id='accept-no-snapshot')
+        original=Retrieval._source_eligible
+        self.assertFalse(self.store.db.in_transaction)
+        with patch.object(Retrieval,'_source_eligible',autospec=True,side_effect=original) as checked:
+            self.assertEqual(len(self.retrieval._eligible(self.agent,self.scope,'L3',None)),1)
+            self.assertEqual(checked.call_count,3)  # Outer row plus both structural layers.
+        self.assertFalse(self.store.db.in_transaction)
