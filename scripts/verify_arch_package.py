@@ -51,6 +51,8 @@ def main():
                 assert header[:4]==importlib.util.MAGIC_NUMBER and int.from_bytes(header[4:8],'little')==3
                 assert header[8:16]==importlib.util.source_hash(data),'Bytecode differs from packaged source'
         for relative,sha in manifest['files'].items():
+            if relative.startswith('seraph_platform/web_assets/'):
+                assert hashlib.sha256((site/relative).read_bytes()).hexdigest()==sha
             if relative.startswith('integrations/trilium/') and relative.endswith('.mjs') and not relative.endswith('.test.mjs'):
                 assert hashlib.sha256((extracted/'usr/share/seraph-memory'/relative).read_bytes()).hexdigest()==sha
             if relative.startswith('packaging/hermes/seraph/'):
