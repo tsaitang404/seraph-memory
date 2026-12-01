@@ -68,6 +68,22 @@ class WebsiteTests(unittest.TestCase):
         changed=dict(review,expires_at=review['expires_at']+300)
         self.assertEqual(call('source_forgetting_plan_check',{'review':changed})[0],400)
         self.assertEqual(self.store.db.total_changes,before)
+    def test_authenticated_record_cancel_and_original_receipt_replay(self):
+        source=self.store.record_source(self.owner,self.scope,system='fixture',external_id='intent',content='Fictional intent evidence',operation_id='intent-source')
+        token,csrf=self.login()
+        def call(name,args):
+            status,body,_=self.request('/api/call',{'name':name,'arguments':{'scope_id':self.scope,**args}},token=token,csrf=csrf)
+            self.assertEqual(status,200);return json.loads(body)['result']
+        review=call('source_forgetting_plan_preview',{'source_id':source['source_id']})
+        args={'review':review,'reason':'Fictional intent only','operation_id':'record-intent','confirm_record_only':True}
+        recorded=call('forgetting_request_record',args);key=recorded['receipt']['request_id']
+        self.assertFalse(recorded['current']['deletion_authorized'])
+        cancelled=call('forgetting_request_cancel',{'request_id':key,'expected_revision':1,'reason':'Cancel fictional intent','operation_id':'cancel-intent'})
+        self.assertEqual(cancelled['current']['state'],'cancelled')
+        replay=call('forgetting_request_record',args)
+        self.assertEqual(replay['receipt'],recorded['receipt']);self.assertEqual(replay['current']['state'],'cancelled')
+        self.assertEqual(call('forgetting_request_list',{})['items'][0]['request_id'],key)
+        self.assertEqual(self.store.get_source(self.owner,self.scope,source['source_id'],1)['content'],'Fictional intent evidence')
     def test_anonymous_assets_do_not_include_knowledge(self):
         status,body,headers=self.request('/');self.assertEqual(status,200);self.assertIn(b'login-form',body)
         self.assertEqual(headers['Cache-Control'],'no-store');self.assertIn("frame-ancestors 'none'",headers['Content-Security-Policy'])

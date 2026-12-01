@@ -1,3 +1,4 @@
+from test_schema_fixture import without_forgetting_schema
 """Authenticated MCP aggregation -> reviewed ACL -> actual TLS upstream calls."""
 import hashlib,json,secrets,threading,sqlite3,unittest
 import test_gateway as fixtures
@@ -161,7 +162,7 @@ class RoutingTests(unittest.TestCase):
         from seraph_platform.gateway import Gateway
         path=Path(self.http.temp.name)/'routing-schema37.db';db=sqlite3.connect(path);self.store.db.backup(db)
         for table in ('gateway_authorization_bindings','gateway_session_cleanups','gateway_call_executors','gateway_approval_reconciliations','gateway_call_reconciliations','gateway_call_results','gateway_approval_uses','gateway_call_attempts','gateway_calls','gateway_call_approvals','gateway_route_heads','gateway_route_revisions'):db.execute('DROP TABLE '+table)
-        db.execute("DELETE FROM platform_meta WHERE key='migration_43_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_42_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_41_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_40_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_39_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_38_digest'");db.execute("UPDATE platform_meta SET value='37' WHERE key='schema_version'");db.commit();db.close()
+        without_forgetting_schema(db);db.execute("DELETE FROM platform_meta WHERE key='migration_43_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_42_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_41_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_40_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_39_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_38_digest'");db.execute("UPDATE platform_meta SET value='37' WHERE key='schema_version'");db.commit();db.close()
         reopened=PlatformStore(path)
         try:
             value=Gateway(reopened).get(self.owner,self.scope,upstream_id='synthetic');self.assertEqual(value['discovery_job_id'],self.discovery)

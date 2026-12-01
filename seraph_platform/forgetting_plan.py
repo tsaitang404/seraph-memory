@@ -69,7 +69,7 @@ class ForgettingPlans:
         if total>self.ASSERTION_LIMIT:blocked.append('ASSERTION_LIMIT')
         if len(caches)>500:blocked.append('CACHE_LIMIT')
         if len(maps)>500:blocked.append('MAPPING_LIMIT')
-        watermark=self.store.db.execute('SELECT coalesce(max(sequence),0) FROM outbox WHERE scope_id=?',(scope,)).fetchone()[0]
+        watermark=self.store.db.execute('SELECT coalesce(max(sequence),0) FROM outbox WHERE scope_id=? AND event_type NOT IN ("forgetting.request.recorded","forgetting.request.cancelled")',(scope,)).fetchone()[0]
         return {'scope_id':scope,'source_id':source,'targets':targets,'lineage':graph,'scope_event_watermark':watermark,
             'total_assertions':total,'assertions':assertions[:self.ASSERTION_LIMIT],
             'source_linked_vectors':vectors,'related_l1_caches':caches[:500],'potential_trilium_mappings':maps[:500],

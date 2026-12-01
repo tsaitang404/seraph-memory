@@ -100,6 +100,8 @@ class ToolService:
         self.source_lineage=SourceLineage(store)
         from .forgetting_plan import ForgettingPlans
         self.forgetting_plans=ForgettingPlans(store)
+        from .forgetting_requests import ForgettingRequests
+        self.forgetting_requests=ForgettingRequests(store,self.forgetting_plans)
         from .processing import CacheProcessing
         self.processing=CacheProcessing(store)
         from .profiles import Profiles
@@ -202,6 +204,10 @@ class ToolService:
             'cache_processing_get':(self.processing.bindings_get,'Read exact per-file compression and extraction Skill releases. Missing bindings are effective defaults, not persisted changes.'),
             'cache_processing_set':(self.processing.bindings_set,'CAS-bind both compress and extract purposes to exact published Skill revisions. Drafts cannot run. Existing queued jobs retain their pinned releases.'),
             'skill_history':(self.processing.skill_history,'Page immutable processing Skill draft and publication history; built-in templates remain revision zero.'),
+            'forgetting_request_record':(self.forgetting_requests.record,'Maintenance-only record of current complete signed metadata review and exact target revisions. Explicit confirm_record_only=true records intent, not approval, withdrawal, deletion or cleanup. Refuses changed/incomplete/overlapping active targets. Idempotent original receipt plus current durable state.'),
+            'forgetting_request_get':(self.forgetting_requests.get,'Maintenance-only durable request state, exact targets and immutable non-secret history. Optional metadata snapshot and live comparison. Survives restart; recorded/cancelled are intent states, never erased or approved.'),
+            'forgetting_request_list':(self.forgetting_requests.list,'Maintenance-only bounded scope-local list of durable recorded/cancelled forgetting intents. No deletion or cleanup execution.'),
+            'forgetting_request_cancel':(self.forgetting_requests.cancel,'Revision-checked cancellation of existing recorded intent; preserves targets/history, does not restore or modify knowledge. Idempotent receipt separately from current durable state.'),
             'source_forgetting_plan_preview':(self.forgetting_plans.preview,'Maintenance-only read-only signed five-minute metadata review of exact bounded source revisions, affected assertion revisions, shared evidence, L1 caches and potential sync maps. Server-process and principal bound. Unknown external/backup copies remain unresolved; not deletion permission, durable approval or execution.'),
             'source_forgetting_plan_check':(self.forgetting_plans.check,'Read-only recheck of original unmodified forgetting metadata review in the same service process and identity. Rejects expired/tampered/wrong-space review and reports changed scope metadata or incomplete bounds. Does not authorize, queue or execute deletion.'),
             'source_descendants':(self.source_lineage.descendants,'Maintenance-only bounded read-only downstream provenance inventory across historical attestations, L1 archives/compression, bounded cache restore metadata and legacy ingress. Sources are revision-pinned, scope-isolated and cycles reported separately from shared descendants. Explicit traversal/restore-scan truncation and unknown historical unrecorded restores/free-text/external copies; not a deletion plan or current truth assessment. No network or writes.'),
@@ -415,7 +421,7 @@ class ToolService:
                 if key == 'session': continue
                 if key == 'entities' and name == 'legacy_fact_read':
                     properties[key] = {'type':['array','null'],'items':{'type':'string','minLength':1,'maxLength':500},'minItems':1,'maxItems':20}
-                elif key=='review' and name=='source_forgetting_plan_check':
+                elif key=='review' and name in ('source_forgetting_plan_check','forgetting_request_record'):
                     properties[key]={'type':'object','description':'Original complete signed metadata review from source_forgetting_plan_preview, unchanged. Not deletion authorization.'}
                 elif name=='source_descendants' and key in ('max_nodes','max_edges','max_depth','max_restore_candidates'):
                     properties[key]={'type':'integer','minimum':1,'maximum':{'max_nodes':500,'max_edges':2000,'max_depth':40,'max_restore_candidates':10000}[key]}
@@ -425,7 +431,7 @@ class ToolService:
                     properties[key]={'type':'object','description':'Exact non-secret native plugin settings. Reuse existing endpoints/paths and secret references, never credential values.'}
                 elif key == 'entity_ids':
                     properties[key] = {'type':['array','null'],'items':{'type':'string'},'maxItems':80,'uniqueItems':True}
-                elif key in {'apply_assessment','retryable','published','auto_compress','force','frozen','allow_create','enabled','include_candidates'}:
+                elif key in {'apply_assessment','retryable','published','auto_compress','force','frozen','allow_create','enabled','include_candidates','confirm_record_only','include_snapshot','check_current'}:
                     properties[key] = {'type':'boolean'}
                 elif key in {'lease_seconds','fencing_token'}:
                     properties[key] = {'type':'integer','minimum':1}

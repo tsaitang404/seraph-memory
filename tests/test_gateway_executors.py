@@ -1,3 +1,4 @@
+from test_schema_fixture import without_forgetting_schema
 """Real spawned executors, SIGKILL/SIGSTOP and actual synthetic TLS business calls."""
 import hashlib,json,multiprocessing,os,signal,sqlite3,threading,time,unittest
 from pathlib import Path
@@ -118,7 +119,7 @@ class ExecutorTests(unittest.TestCase):
         r=self.f.rpc('gateway_call_recovery_apply',{**args,'plan_digest':plan['plan_digest'],'reason':'Exact orphan ownership evidence','operation_id':'rpc-recovery'},token=self.f.admin_token);self.assertFalse(r['result']['isError']);self.assertEqual(json.loads(r['result']['content'][0]['text'])['result']['outcome'],'not_sent')
         self.assert_code('GATEWAY_CALL_COMPLETED',lambda:self.recovery.preview(self.owner,self.scope,call_id=call['id']))
     def test_legacy_schema39_upgrade_never_invents_executor_guards(self):
-        process,_,_=self.start();call=self.receipt();self.kill(process);path=self.store.path.parent/'legacy39.db';db=sqlite3.connect(path);self.store.db.backup(db);db.execute('DROP TABLE gateway_authorization_bindings');db.execute('DROP TABLE gateway_session_cleanups');db.execute('DROP TABLE gateway_call_executors');db.execute("DELETE FROM platform_meta WHERE key='migration_43_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_42_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_41_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_40_digest'");db.execute("UPDATE platform_meta SET value='39' WHERE key='schema_version'");db.commit();db.close();legacy=PlatformStore(path)
+        process,_,_=self.start();call=self.receipt();self.kill(process);path=self.store.path.parent/'legacy39.db';db=sqlite3.connect(path);self.store.db.backup(db);db.execute('DROP TABLE gateway_authorization_bindings');db.execute('DROP TABLE gateway_session_cleanups');db.execute('DROP TABLE gateway_call_executors');without_forgetting_schema(db);db.execute("DELETE FROM platform_meta WHERE key='migration_43_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_42_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_41_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_40_digest'");db.execute("UPDATE platform_meta SET value='39' WHERE key='schema_version'");db.commit();db.close();legacy=PlatformStore(path)
         try:
             api=GatewayRecovery(legacy,GatewayExecutors(legacy));self.assertFalse(GatewayRouting(legacy).call_status(self.agent,self.scope,call_id=call['id'])['executor_guarded']);self.assert_code('GATEWAY_RECOVERY_UNPROTECTED',lambda:api.preview(self.owner,self.scope,call_id=call['id']));self.assertEqual(legacy.db.execute('PRAGMA foreign_key_check').fetchall(),[])
         finally:legacy.close()

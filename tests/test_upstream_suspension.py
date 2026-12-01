@@ -1,3 +1,4 @@
+from test_schema_fixture import without_forgetting_schema
 """Suspension is local denial, preserves private state and never revives old trust."""
 import json,os,sqlite3,time,unittest
 from unittest.mock import patch
@@ -54,7 +55,7 @@ class SuspensionTests(unittest.TestCase):
     def test_schema42_upgrade_preserves_existing_active_binding(self):
         from seraph_platform import PlatformStore
         path=self.store.path.parent/'schema42-suspension.db';db=sqlite3.connect(path);self.store.db.backup(db)
-        db.execute('ALTER TABLE gateway_authorization_bindings DROP COLUMN state');db.execute("DELETE FROM platform_meta WHERE key='migration_43_digest'");db.execute("UPDATE platform_meta SET value='42' WHERE key='schema_version'");db.commit();db.close();inode=path.stat().st_ino
+        db.execute('ALTER TABLE gateway_authorization_bindings DROP COLUMN state');without_forgetting_schema(db);db.execute("DELETE FROM platform_meta WHERE key='migration_43_digest'");db.execute("UPDATE platform_meta SET value='42' WHERE key='schema_version'");db.commit();db.close();inode=path.stat().st_ino
         upgraded=PlatformStore(path)
         try:
             with upgraded.transaction():bound=authorization_binding(upgraded,self.scope,'existing')
@@ -86,7 +87,7 @@ class SuspensionTests(unittest.TestCase):
         from pathlib import Path
         from seraph_platform import PlatformStore
         path=self.store.path.parent/'schema42-failed-state.db';db=sqlite3.connect(path);self.store.db.backup(db)
-        db.execute('ALTER TABLE gateway_authorization_bindings DROP COLUMN state');db.execute("DELETE FROM platform_meta WHERE key='migration_43_digest'");db.execute("UPDATE platform_meta SET value='42' WHERE key='schema_version'");db.commit();db.close()
+        db.execute('ALTER TABLE gateway_authorization_bindings DROP COLUMN state');without_forgetting_schema(db);db.execute("DELETE FROM platform_meta WHERE key='migration_43_digest'");db.execute("UPDATE platform_meta SET value='42' WHERE key='schema_version'");db.commit();db.close()
         original=Path.read_text
         def read(source,*args,**kwargs):
             value=original(source,*args,**kwargs)

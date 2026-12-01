@@ -1,3 +1,4 @@
+from test_schema_fixture import without_forgetting_schema
 """Complete existing-reference activation, immutable Core revision and native grant pin."""
 import sqlite3,time,unittest
 import test_upstream_web as fixtures
@@ -158,10 +159,10 @@ class ActivationTests(unittest.TestCase):
     def test_schema41_upgrade_preserves_configuration_and_creates_no_activation(self):
         from seraph_platform import PlatformStore
         path=self.store.path.parent/'schema41-fixture.db';db=sqlite3.connect(path);self.store.db.backup(db)
-        db.execute('DROP TABLE gateway_authorization_bindings');db.execute("DELETE FROM platform_meta WHERE key='migration_43_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_42_digest'");db.execute("UPDATE platform_meta SET value='41' WHERE key='schema_version'");db.commit();db.close();inode=path.stat().st_ino
+        db.execute('DROP TABLE gateway_authorization_bindings');without_forgetting_schema(db);db.execute("DELETE FROM platform_meta WHERE key='migration_43_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_42_digest'");db.execute("UPDATE platform_meta SET value='41' WHERE key='schema_version'");db.commit();db.close();inode=path.stat().st_ino
         reopened=PlatformStore(path)
         try:
-            self.assertEqual(path.stat().st_ino,inode);self.assertEqual(reopened.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()[0],'43')
+            self.assertEqual(path.stat().st_ino,inode);self.assertEqual(reopened.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()[0],'44')
             self.assertEqual(Gateway(reopened).get(self.owner,self.scope,upstream_id='existing'),self.gateway.get(self.owner,self.scope,upstream_id='existing'))
             self.assertEqual(reopened.db.execute('SELECT count(*) FROM gateway_authorization_bindings').fetchone()[0],0)
             self.assertEqual(reopened.db.execute('PRAGMA foreign_key_check').fetchall(),[])
@@ -171,7 +172,7 @@ class ActivationTests(unittest.TestCase):
         from unittest.mock import patch
         from seraph_platform import PlatformStore
         path=self.store.path.parent/'schema41-rollback.db';db=sqlite3.connect(path);self.store.db.backup(db)
-        db.execute('DROP TABLE gateway_authorization_bindings');db.execute("DELETE FROM platform_meta WHERE key='migration_43_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_42_digest'");db.execute("UPDATE platform_meta SET value='41' WHERE key='schema_version'");db.commit();db.close()
+        db.execute('DROP TABLE gateway_authorization_bindings');without_forgetting_schema(db);db.execute("DELETE FROM platform_meta WHERE key='migration_43_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_42_digest'");db.execute("UPDATE platform_meta SET value='41' WHERE key='schema_version'");db.commit();db.close()
         original=Path.read_text
         def read(source,*args,**kwargs):
             value=original(source,*args,**kwargs)
