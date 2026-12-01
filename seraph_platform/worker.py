@@ -16,12 +16,13 @@ EXTRACTABLE_SYSTEMS=(L1_SYSTEM,'trilium.manual/1')
 
 
 class PipelineWorker:
-    def __init__(self, store, *, transport=None):
+    def __init__(self, store, *, transport=None, verification_consumer=None):
         self.store=store;self.transport=ModelTransport() if transport is None else transport
         self.queue=JobQueue(store);self.models=ModelConfiguration(store)
         self.extraction=Extraction(store,transport=self.transport);self.vectors=VectorIndex(store,transport=self.transport)
         self.cache=MemoryCache(store,transport=self.transport)
         self.promotion=Promotion(store)
+        self.verification_consumer=verification_consumer
 
     def _authorize(self, session, scope):
         for permission in ('read','write','work'): self.store._authorize(session,scope,permission)
@@ -142,6 +143,30 @@ class PipelineWorker:
         return {'state':'stepped','reason':status['reason'],'model':status,'promotion':self.promotion.run_one(session,scope_id,limit=min(limit,100))}
 
     def step(self, session, scope_id, *, limit=100):
+        """Optional explicit same-scope consumer; never share its credentials or trust."""
+        if self.verification_consumer is None:return self._pipeline_step(session,scope_id,limit=limit)
+        if type(limit) is not int or not 1<=limit<=1000:fail('INPUT_INVALID','Worker event page size must be from 1 to 1000')
+        with self.store.transaction():self._authorize(session,scope_id)
+        consumer=self.verification_consumer
+        if getattr(consumer.client,'scope_id',None)!=scope_id:fail('INPUT_INVALID','Verification consumer must explicitly bind the same scope.')
+        # Block before further pipeline effects, not just before another model call.
+        pending=consumer.pending_status()
+        if pending.get('state')!='no_pending_report':
+            return {'state':'blocked','reason':'VERIFICATION_REPORT_PENDING','verification':pending}
+        outcome=self._pipeline_step(session,scope_id,limit=limit)
+        if outcome['state']!='stepped' or 'model' in outcome:return outcome
+        from .client import ClientError
+        try:verification=consumer.run_once()
+        except ClientError:
+            pending=consumer.pending_status()
+            return {'state':'blocked','reason':'VERIFICATION_REPORT_PENDING' if pending.get('state')!='no_pending_report' else 'VERIFICATION_STEP_FAILED',
+                'pipeline':outcome,'verification':pending,'pipeline_effects_committed':True}
+        if verification.get('state') in ('report_retry_required','unconfirmed'):
+            return {'state':'blocked','reason':'VERIFICATION_REPORT_PENDING','pipeline':outcome,
+                'verification':verification,'pipeline_effects_committed':True}
+        return {**outcome,'verification':verification}
+
+    def _pipeline_step(self, session, scope_id, *, limit=100):
         if type(limit) is not int or not 1<=limit<=1000:fail('INPUT_INVALID','Worker event page size must be from 1 to 1000')
         with self.store.transaction(): self._authorize(session,scope_id)
         if isinstance(self.transport,ModelTransport) and not self.transport.enabled:

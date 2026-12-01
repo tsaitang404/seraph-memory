@@ -268,3 +268,13 @@ observed_at 是数据库读取时刻；due_waiting 只代表 queued/retry_wait �
 229 项前端测试通过，新增覆盖唯读调用、取消状态、过期租约解释、刷新失败清空、旧失败不覆盖新结果、关闭后的迟到响应和畸形统计拒绝。现有 OAuth 测试的简化节点补齐真实 DOM 已有的 replaceChildren 方法，不修改授权流程或预期。日志 artifacts/packaging/verification-summary-frontend-tests.txt。
 
 实际浏览器通过现有静态资源和虚构只读会话核验设置页展示与刷新；截图 artifacts/packaging/verification-summary-preview.jpg，未保存任何配置。临时环回监听已关闭。本轮未另做移动视口、真实后台调度或真实凭据验收；75 封存包不变，本增量尚未打包、部署。
+
+## 流水线显式组合查实消费者
+
+PipelineWorker 新增可选 verification_consumer 依赖，由受信任宿主显式构造并注入；默认不注入，原有 CLI 和默认 step 行为保持不启用查实消费。不是新的后台服务，不发现配置或凭据，也不把本地 Session 的 accept 权限转移给 API 消费者。组合要求 consumer.client.scope_id 明确等于本轮 scope，先验证本地 read/write/work 权限；不同空间或未声明空间在流水线工作前拒绝。
+
+每轮先检查消费者 pending_status，有待确认报告则返回 blocked/VERIFICATION_REPORT_PENDING，连本轮新增流水线工作也暂停。没有待确认报告时先运行原提取/向量/压缩/晋升步骤，再执行一次查实消费者；流水线模型关闭或配置阻塞时不执行消费者，注入不能绕过模型网络开关。消费者仍使用自己的预检、租约、普通提案和日志；不新增自动重试、恢复或特权裁决。该组合不在外层数据库事务中持有模型/API 网络调用。
+
+查实报告交付出现 ClientError 时，重新读取本地 pending 状态，返回固定失败原因；若已有未确认报告，后续循环停在原报告之前。此前流水线步骤各自已经提交，不虚称整轮原子撤销；返回 pipeline_effects_committed=true 与原流水线结果，供宿主分辨部分完成。实际报告成功但响应丢失时，只能显式对账或原样恢复；不会另建任务、重新生成报告或自动确认。私有日志互斥和进程停止排空仍须由持有消费者的宿主负责，此库级组合不自动获得独立 CLI 的文件锁。
+
+36 项流水线/消费者组合回归及后补 1 项模型关闭测试通过，日志 pipeline-verification-regression-tests.txt、pipeline-verification-disabled-tests.txt。新增五个案例使用真实本地 API 与合成模型，覆盖组合提交仍 applied=false/无 L3 采信、pending 前置阻断且无数据库变化、空间不符拒绝、提交成功后模拟响应丢失阻断下一轮并显式恢复，以及模型关闭不领取查实任务。当前完成的是可注入的库级调度入口；现有 worker CLI、设置页启动控制和生产服务尚未装配此入口，不能称为已上线自动查实。未封包或部署，75 产物与 Hermes 访问不变。
