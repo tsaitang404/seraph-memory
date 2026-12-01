@@ -69,6 +69,34 @@ class RetrievalTests(unittest.TestCase):
             self.assertEqual(caught.exception.code, 'CURSOR_STALE')
         self.assertEqual(self.store.db.total_changes, before)
 
+    def test_shared_source_checks_are_snapshot_local_and_revisions_stay_separate(self):
+        from unittest.mock import patch
+        _, source = self.add('memory shared one')
+        for i in range(4):
+            self.store.create_assertion(self.admin, self.scope, body={'text':'memory shared '+str(i)},
+                source_id=source['source_id'], source_revision=1, operation_id='shared-'+str(i))
+        with patch.object(self.retrieval, '_source_eligible', wraps=self.retrieval._source_eligible) as check:
+            self.assertEqual(self.search()['total'], 5)
+            self.assertEqual(check.call_count, 1)
+        self.assertFalse(self.store.db.in_transaction)
+        with patch.object(self.retrieval, '_source_eligible', wraps=self.retrieval._source_eligible) as check:
+            self.assertEqual(len(self.retrieval._eligible(self.agent,self.scope,'L2',None)), 5)
+            self.assertEqual(check.call_count, 5)  # No snapshot, no memoization.
+        self.store.record_source(self.admin,self.scope,system='test',external_id='1',
+            content='updated source',expected_revision=1,operation_id='shared-update')
+        self.store.create_assertion(self.admin,self.scope,body={'text':'memory shared new revision'},
+            source_id=source['source_id'],source_revision=2,operation_id='shared-new')
+        with patch.object(self.retrieval, '_source_eligible', wraps=self.retrieval._source_eligible) as check:
+            result = self.search()
+            self.assertEqual(check.call_count, 2)
+            self.assertEqual(result['total'], 1)
+            self.assertEqual(result['items'][0]['evidence'][0]['source_revision'], 2)
+        from seraph_platform.trust import EvidenceTrust
+        EvidenceTrust(self.store).source_attest(self.admin,self.scope,source['source_id'],
+            source_revision=2,expected_attestation_revision=0,status='retracted',
+            origin_family='test',origin_ref='synthetic-source',reason='Stop recall',operation_id='shared-stop')
+        self.assertEqual(self.search()['total'], 0)
+
     def test_current_revision_only_and_read_has_no_business_writes(self):
         fact, source = self.add('memory old')
         self.store.revise_assertion(self.admin, self.scope, fact['assertion_id'], body={'text':'memory corrected'}, source_id=source['source_id'], source_revision=1, expected_revision=1, reason='Correction', operation_id='revise')

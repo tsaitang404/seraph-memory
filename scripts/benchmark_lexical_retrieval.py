@@ -44,7 +44,8 @@ finally:s.close()
 '''
 
 def main():
- parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--baseline',required=True);parser.add_argument('--rows',type=int,default=1000);parser.add_argument('--repeats',type=int,default=5);parser.add_argument('--output',type=Path,required=True);args=parser.parse_args()
+ parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--baseline',required=True);parser.add_argument('--rows',type=int,default=1000);parser.add_argument('--repeats',type=int,default=5);parser.add_argument('--output',type=Path,required=True);parser.add_argument('--facts-per-source',type=int,default=1);args=parser.parse_args()
+ if not 1<=args.facts_per_source<=1000:parser.error('Use 1..1000 facts per source.')
  if not 10<=args.rows<=100000 or not 1<=args.repeats<=30:parser.error('Use 10..100000 rows and 1..30 repeats.')
  output=args.output.resolve()
  if not output.is_relative_to(ROOT/'artifacts/retrieval-capacity') or output.exists():parser.error('Use a new output inside artifacts/retrieval-capacity.')
@@ -62,7 +63,8 @@ def main():
     with s.transaction():
      for number in range(batch,min(args.rows,batch+1000)):
       content=f'synthetic memory item {number} '+('needle-unique' if number==args.rows//2 else 'ordinary')
-      source=s.record_source(owner,scope,system='benchmark.synthetic',external_id=str(number),content=content,operation_id='source-'+str(number))
+      if number % args.facts_per_source == 0:
+       source=s.record_source(owner,scope,system='benchmark.synthetic',external_id=str(number),content='Synthetic source group '+str(number),operation_id='source-'+str(number))
       claim=s.create_assertion(owner,scope,body={'text':content},source_id=source['source_id'],source_revision=1,operation_id='fact-'+str(number))
       s.accept(owner,scope,claim['assertion_id'],assertion_revision=1,expected_assertion_revision=1,expected_acceptance_revision=0,reason='Synthetic benchmark acceptance',operation_id='accept-'+str(number))
    schema=s.SCHEMA_VERSION
@@ -79,7 +81,7 @@ def main():
     else:recovered.append(name)
    else:
     assert case['result_digest']==current['result_digest'];comparable.append(name)
-  report={'synthetic_only':True,'rows':args.rows,'repeats':args.repeats,'schema':schema,'baseline_commit':baseline,'current_base_commit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),'working_tree_modified':bool(subprocess.check_output(['git','status','--porcelain'],cwd=ROOT,text=True).strip()),'comparable_result_digests_equal':True,'compared_cases':comparable,'recovered_baseline_errors':recovered,'before':before,'after':after,'real_model_called':False,'production_changed':False,'limitations':['warm local samples only','no p95 or concurrency claim','not a full target capacity acceptance']}
+  report={'synthetic_only':True,'rows':args.rows,'facts_per_source':args.facts_per_source,'repeats':args.repeats,'schema':schema,'baseline_commit':baseline,'current_base_commit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),'working_tree_modified':bool(subprocess.check_output(['git','status','--porcelain'],cwd=ROOT,text=True).strip()),'comparable_result_digests_equal':True,'compared_cases':comparable,'recovered_baseline_errors':recovered,'before':before,'after':after,'real_model_called':False,'production_changed':False,'limitations':['warm local samples only','no p95 or concurrency claim','not a full target capacity acceptance']}
  output.parent.mkdir(parents=True,exist_ok=True)
  with output.open('x') as f:f.write(json.dumps(report,indent=2)+'\n')
  print(json.dumps({'output':str(output),'compared_cases':comparable,'recovered_baseline_errors':recovered,'before':before['cases'],'after':after['cases']},indent=2))

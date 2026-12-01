@@ -100,6 +100,9 @@ class Retrieval:
             sql+=" AND json_extract(r.body_json,'$.subject_id')=? LIMIT 501";params=(scope_id,_subject_id)
         now = datetime.fromtimestamp(self.store.clock(), timezone.utc)
         found = [];examined=0
+        # Reuse only within this transaction snapshot, never across searches.
+        # Bound memory even when every assertion has a distinct source.
+        source_checks = {} if self.store.db.in_transaction else None
         for row in self.store.db.execute(sql, params):
             examined+=1
             if _promotion_conflicts and examined>500:fail('PROMOTION_CONFLICT_SCAN_LIMIT','Structural counterpart scan exceeds its budget; do not infer absence')
@@ -133,7 +136,14 @@ class Retrieval:
             for source in self.store.db.execute('''SELECT v.source_id,v.source_revision,s.current_revision
                     FROM assertion_evidence v JOIN sources s ON s.id=v.source_id AND s.scope_id=v.scope_id
                     WHERE v.assertion_id=? AND v.assertion_revision=?''', (row['id'], row['revision'])):
-                if self._source_eligible(scope_id,source['source_id'],source['source_revision'],source['current_revision'],trust):
+                key = (source['source_id'], source['source_revision'], source['current_revision'])
+                if source_checks is not None and key in source_checks:
+                    eligible = source_checks[key]
+                else:
+                    eligible = self._source_eligible(scope_id,*key,trust)
+                    if source_checks is not None and len(source_checks) < 4096:
+                        source_checks[key] = eligible
+                if eligible:
                     evidence.append({'source_id': source['source_id'], 'source_revision': source['source_revision']})
             if not evidence:
                 continue
