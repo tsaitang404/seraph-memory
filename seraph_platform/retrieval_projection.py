@@ -3,13 +3,20 @@
 No authorization decisions or write operations are cached here. The caller must
 first authorize inside the current managed snapshot and supply its observation.
 """
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
 import hashlib
 from itertools import islice
 import sys
+import zlib
+
+_MAX_RAW_BLOCK = 8*1024*1024
+
+
+class ProjectionUnavailable(Exception):
+    """An internal projection cannot be decoded; use canonical retrieval."""
 
 
 @dataclass(frozen=True)
@@ -21,6 +28,9 @@ class _Projection:
     record_count: int
     result_hash: str
     cost: int
+    codec: str
+    dictionary: bytes
+    raw_lengths: tuple
 
     def time_unchanged(self, timestamp):
         try:now=datetime.fromtimestamp(timestamp,timezone.utc)
@@ -28,10 +38,27 @@ class _Projection:
         return now>=self.evaluated_at and (self.next_transition is None or now<self.next_transition)
 
     def page(self, offset, limit):
-        # Decode only intersecting 64-record batches (at most three for the
-        # native 100-item page limit). Never expose cached mutable containers.
+        # At most three independent blocks for the native 100-record page.
         first=offset//64;last=min(len(self.batches),(offset+limit+63)//64)
-        decoded=[record for batch in self.batches[first:last] for record in json.loads(batch)]
+        decoded=[]
+        try:
+            if len(self.raw_lengths)!=len(self.batches):raise ValueError('Block metadata')
+            for index in range(first,last):
+                expected=self.raw_lengths[index]
+                if type(expected) is not int or not 2<=expected<=_MAX_RAW_BLOCK:raise ValueError('Block bound')
+                data=self.batches[index]
+                if self.codec=='zlib':
+                    decoder=zlib.decompressobj(zdict=self.dictionary)
+                    raw=decoder.decompress(data,expected+1)
+                    if len(raw)!=expected or not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:raise ValueError('Incomplete block')
+                elif self.codec=='json':raw=data
+                else:raise ValueError('Unknown codec')
+                if len(raw)!=expected:raise ValueError('Block length')
+                values=json.loads(raw)
+                if type(values) is not list or len(values)!=min(64,self.record_count-index*64):raise ValueError('Block records')
+                decoded.extend(values)
+        except (zlib.error,ValueError,TypeError,UnicodeError):
+            raise ProjectionUnavailable('Projection decode failed.') from None
         start=offset%64
         return decoded[start:start+limit]
 
@@ -42,13 +69,13 @@ class L2ResultProjections:
             raise ValueError('Use bounded native projection budgets.')
         self.max_bytes=max_bytes;self.max_entries=max_entries
         self._entries=OrderedDict();self._bytes=0;self._version=None
-        self._hits=0;self._misses=0;self._oversized=0;self._version_invalidations=0;self._time_invalidations=0
+        self._hits=0;self._misses=0;self._oversized=0;self._version_invalidations=0;self._time_invalidations=0;self._compression_attempts=0;self._decode_failures=0
 
     def clear(self):
         self._entries.clear();self._bytes=0;self._version=None
 
     def statistics(self):
-        return dict(hits=self._hits,misses=self._misses,oversized=self._oversized,version_invalidations=self._version_invalidations,time_invalidations=self._time_invalidations,entries=len(self._entries),accounted_bytes=self._bytes,max_bytes=self.max_bytes)
+        return dict(hits=self._hits,misses=self._misses,oversized=self._oversized,version_invalidations=self._version_invalidations,time_invalidations=self._time_invalidations,entries=len(self._entries),accounted_bytes=self._bytes,max_bytes=self.max_bytes,compression_attempts=self._compression_attempts,compressed_entries=sum(entry.codec=='zlib' for entry in self._entries.values()),decode_failures=self._decode_failures)
 
     def get(self, key, version, timestamp):
         if self._version is not None and not version.matches_prior(self._version):
@@ -63,23 +90,60 @@ class L2ResultProjections:
         self._entries.move_to_end(key);self._hits+=1
         return entry
 
+    def decode_failed(self, key):
+        entry=self._entries.pop(key,None)
+        if entry is not None:self._bytes-=entry.cost
+        self._decode_failures+=1
+        self._hits=max(0,self._hits-1);self._misses+=1
+
+    @staticmethod
+    def _cost(data, raw_length):
+        return sys.getsizeof(data)+8+sys.getsizeof(raw_length)+8
+
+    @staticmethod
+    def _compress(data, dictionary):
+        compressor=zlib.compressobj(6,zdict=dictionary)
+        return compressor.compress(data)+compressor.flush()
+
     def put(self, key, version, validity, records):
         if not version.active():return None
         if self._version is not None and not version.matches_prior(self._version):self.clear()
-        encoded=[];cost=512;count=0
+        encoded=[];lengths=[];cost=512;count=0;codec='json';dictionary=b'';sources=Counter()
         result=hashlib.sha256();result.update(b'[');iterator=iter(records)
         if cost>self.max_bytes:
             self._oversized+=1;return None
         encoder=json.JSONEncoder(ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False)
         while batch:=list(islice(iterator,64)):
-            data=encoder.encode(batch).encode('utf-8')
-            cost+=sys.getsizeof(data)+8
-            if cost>self.max_bytes:
+            raw=encoder.encode(batch).encode('utf-8');raw_length=len(raw)
+            if raw_length>_MAX_RAW_BLOCK:
                 self._oversized+=1;return None
             if count:result.update(b',')
-            result.update(data[1:-1]);count+=len(batch);encoded.append(data)
+            result.update(raw[1:-1]);count+=len(batch);lengths.append(raw_length)
+            if codec=='json':
+                # Bounded evidence-ID sample, not body text. Most frequent
+                # substrings end the dictionary, as required by zlib.
+                for record in batch:
+                    for ref in record.get('evidence',[]):
+                        sid=ref.get('source_id')
+                        if isinstance(sid,str) and 0<len(sid)<=200 and (sid in sources or len(sources)<4096):sources[sid]+=1
+                encoded.append(raw);cost+=self._cost(raw,raw_length)
+                if cost>self.max_bytes:
+                    self._compression_attempts+=1;codec='zlib'
+                    dictionary=b''.join(encoder.encode(sid).encode('utf-8') for sid in sorted(sources,key=lambda sid:(sources[sid],sid)))[-32768:]
+                    sources.clear();cost=512+sys.getsizeof(dictionary);compressed=[]
+                    for block,size in zip(encoded,lengths):
+                        data=self._compress(block,dictionary);cost+=self._cost(data,size)
+                        if cost>self.max_bytes:
+                            self._oversized+=1;return None
+                        compressed.append(data)
+                    encoded=compressed
+            else:
+                data=self._compress(raw,dictionary);cost+=self._cost(data,raw_length)
+                if cost>self.max_bytes:
+                    self._oversized+=1;return None
+                encoded.append(data)
         result.update(b']')
-        entry=_Projection(version,validity.evaluated_at,validity.next_transition,tuple(encoded),count,result.hexdigest(),cost)
+        entry=_Projection(version,validity.evaluated_at,validity.next_transition,tuple(encoded),count,result.hexdigest(),cost,codec,dictionary,tuple(lengths))
         if key in self._entries:self._bytes-=self._entries.pop(key).cost
         while self._entries and (len(self._entries)>=self.max_entries or self._bytes+cost>self.max_bytes):
             _,old=self._entries.popitem(last=False);self._bytes-=old.cost

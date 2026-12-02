@@ -141,6 +141,63 @@ class ProjectionTests(unittest.TestCase):
                 with self.assertRaises(ValueError):cache.put(('fixture',str(count)),version,window,[{}]*count+[{'score':float('nan')}])
                 self.assertEqual(cache.statistics()['entries'],0)
 
+    def test_compressed_batches_keep_exact_digest_and_random_access_pages(self):
+        from seraph_platform.reader_version import ReaderDatabaseVersion
+        from seraph_platform.retrieval_time import TemporalEligibility
+        from seraph_platform.retrieval import results_digest
+        cache=L2ResultProjections(max_bytes=16384)
+        rows=[{'id':i,'body':{'text':'中文'*1000},'evidence':[{'source_id':'shared-source','source_revision':1}]} for i in range(129)]
+        with self.reader.transaction(read_only=True):
+            version=ReaderDatabaseVersion.capture(self.reader);window=TemporalEligibility(self.reader.clock())
+            entry=cache.put(('fixture','compressed'),version,window,iter(rows))
+            self.assertIsNotNone(entry);self.assertEqual(entry.codec,'zlib');self.assertTrue(entry.dictionary)
+            self.assertEqual(entry.result_hash,results_digest(rows));self.assertLessEqual(entry.cost,16384)
+            for offset in (0,1,63,64,65,127,128,129):
+                for limit in (1,64,100):self.assertEqual(entry.page(offset,limit),rows[offset:offset+limit])
+            self.assertEqual(cache.statistics()['compressed_entries'],1)
+
+    def compressed_native(self):
+        for i in range(4):self.f.add('memory compressed '+str(i)+' 文'*5000)
+        self.fast._projection=L2ResultProjections(max_bytes=4096)
+        expected=self.read(self.reference);self.assertEqual(self.read(),expected)
+        self.assertEqual(self.fast._projection.statistics()['compressed_entries'],1)
+        return expected
+
+    def test_compressed_native_hit_and_source_invalidation_match_canonical(self):
+        expected=self.compressed_native();self.assertEqual(self.read(),expected)
+        self.assertEqual(self.fast._projection.statistics()['hits'],1)
+        self.f.store.record_source(self.f.admin,self.f.scope,system='test',external_id='1',content='Changed synthetic evidence',expected_revision=1,operation_id='compressed-source-change')
+        self.assertEqual(self.read(),self.read(self.reference))
+        self.assertEqual(self.fast._projection.statistics()['version_invalidations'],1)
+
+    def test_corrupt_compressed_blocks_fall_back_to_full_canonical_scan(self):
+        from dataclasses import replace
+        for fault in ('truncated','trailing','dictionary','length','bound','codec'):
+            expected=self.compressed_native();cache=self.fast._projection;key=next(iter(cache._entries));entry=cache._entries[key]
+            if fault=='truncated':bad=replace(entry,batches=(entry.batches[0][:-1],)+entry.batches[1:])
+            elif fault=='trailing':bad=replace(entry,batches=(entry.batches[0]+b'extra',)+entry.batches[1:])
+            elif fault=='dictionary':bad=replace(entry,dictionary=b'wrong dictionary')
+            elif fault=='length':bad=replace(entry,raw_lengths=(entry.raw_lengths[0]-1,)+entry.raw_lengths[1:])
+            elif fault=='bound':bad=replace(entry,raw_lengths=(8*1024*1024+1,)+entry.raw_lengths[1:])
+            else:bad=replace(entry,codec='unknown')
+            cache._entries[key]=bad
+            with patch.object(self.fast,'_eligible',wraps=self.fast._eligible) as scan:
+                self.assertEqual(self.read(),expected);self.assertEqual(scan.call_count,1)
+            self.assertEqual(cache.statistics()['decode_failures'],1);self.assertEqual(cache.statistics()['hits'],0)
+
+    def test_compression_does_not_publish_partial_entries_and_raw_blocks_are_bounded(self):
+        from seraph_platform.reader_version import ReaderDatabaseVersion
+        from seraph_platform.retrieval_time import TemporalEligibility
+        cache=L2ResultProjections(max_bytes=16384)
+        with self.reader.transaction(read_only=True):
+            version=ReaderDatabaseVersion.capture(self.reader);window=TemporalEligibility(self.reader.clock())
+            rows=[{'text':'repeat'*1000} for _ in range(64)]+[{'value':float('nan')}]
+            with self.assertRaises(ValueError):cache.put(('fixture','nan'),version,window,rows)
+            self.assertEqual(cache.statistics()['entries'],0)
+            with patch('seraph_platform.retrieval_projection._MAX_RAW_BLOCK',256):
+                self.assertIsNone(cache.put(('fixture','bound'),version,window,[{'text':'x'*1000}]))
+            self.assertEqual(cache.statistics()['entries'],0)
+
     def test_lru_and_byte_budgets_remain_bounded(self):
         self.fast._projection=L2ResultProjections(max_bytes=4096,max_entries=1)
         self.read();self.read(query='alpha')

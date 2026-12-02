@@ -151,6 +151,12 @@ class Retrieval:
                 from .reader_version import ReaderDatabaseVersion
                 version=ReaderDatabaseVersion.capture(self.store)
                 projection=self._projection.get((session.principal_id,query_digest),version,self.store.clock())
+            if projection is not None:
+                from .retrieval_projection import ProjectionUnavailable
+                try:
+                    items=projection.page(offset,limit);total=projection.record_count;result_hash=projection.result_hash
+                except ProjectionUnavailable:
+                    self._projection.decode_failed((session.principal_id,query_digest));projection=None
             if projection is None:
                 if version is None:found=self._eligible(session,scope_id,layer,min_confidence,terms)
                 else:found=self._eligible(session,scope_id,layer,min_confidence,terms,_time_windows=windows)
@@ -159,8 +165,6 @@ class Retrieval:
                 if version is not None and len(windows)==1:
                     projection=self._projection.put((session.principal_id,query_digest),version,windows[0],found)
                 result_hash=projection.result_hash if projection is not None else results_digest(found)
-            else:
-                result_hash=projection.result_hash;total=projection.record_count;items=projection.page(offset,limit)
             if page is not None and page['results_digest'] != result_hash:
                 fail('CURSOR_STALE', 'Eligible knowledge changed; restart pagination.')
             next_cursor = None
