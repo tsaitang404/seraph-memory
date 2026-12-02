@@ -199,6 +199,17 @@ class RetrievalTests(unittest.TestCase):
             self.assertEqual(len({r['assertion_id'] for r in result['items']}),2)
             self.assertEqual(guard.call_count,1)
 
+    def test_digest_batch_boundaries_and_one_shot_iterators_preserve_exact_bytes(self):
+        import hashlib,json
+        from seraph_platform.retrieval import results_digest
+        for count in (0,1,63,64,65,127,128,129,10000):
+            rows=[{'id':str(i),'body':{'text':'中文 [ ], \" '+str(i),'nested':[None,True,{'z':i,'a':-0.0}]}} for i in range(count)]
+            expected=hashlib.sha256(json.dumps(rows,ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+            self.assertEqual(results_digest(iter(rows)),expected)
+        for count in (63,64,65):
+            rows=[{'value':1} for _ in range(count)]+[{'value':float('nan')}]
+            with self.assertRaises(ValueError):results_digest(iter(rows))
+
     def test_result_digest_matches_canonical_arrays_for_nested_json_and_large_records(self):
         import hashlib
         import json

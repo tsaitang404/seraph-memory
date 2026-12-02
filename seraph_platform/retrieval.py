@@ -21,16 +21,21 @@ def normalized(value):
 def results_digest(records):
     """Hash canonical read results without applying the command payload limit.
 
-    Encode one result at a time, preserving canonical array bytes and existing
+    Encode bounded batches, preserving canonical array bytes and existing
     cursors without allocating a second serialization of the full result set.
     """
     result = hashlib.sha256()
     encoder = json.JSONEncoder(ensure_ascii=False, sort_keys=True,
                                separators=(',', ':'), allow_nan=False)
     result.update(b'[')
-    for index, record in enumerate(records):
-        if index:result.update(b',')
-        result.update(encoder.encode(record).encode('utf-8'))
+    iterator = iter(records)
+    first = True
+    while batch := list(islice(iterator, 64)):
+        if not first:result.update(b',')
+        first = False
+        # Strip only the outer array delimiters; nested values and escaped
+        # strings retain exactly the canonical JSON representation.
+        result.update(encoder.encode(batch)[1:-1].encode('utf-8'))
     result.update(b']')
     return result.hexdigest()
 
