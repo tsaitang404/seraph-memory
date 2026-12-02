@@ -114,7 +114,8 @@ class L2ResultProjections:
             self._oversized+=1;return None
         encoder=json.JSONEncoder(ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False)
         while batch:=list(islice(iterator,64)):
-            raw=encoder.encode(batch).encode('utf-8');raw_length=len(raw)
+            from .read_result_encoding import encode_result_batch
+            raw=encode_result_batch(batch,encoder).encode('utf-8');raw_length=len(raw)
             if raw_length>_MAX_RAW_BLOCK:
                 self._oversized+=1;return None
             if count:result.update(b',')

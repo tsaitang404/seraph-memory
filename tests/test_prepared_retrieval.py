@@ -113,6 +113,25 @@ class PreparedRetrievalTests(unittest.TestCase):
             for query in ('memory','alpha','absent'):
                 self.assertEqual(self.read(api,query=query),self.read(self.reference,query=query))
 
+    def test_only_returned_page_bodies_are_materialized_for_prepared_search(self):
+        from seraph_platform.read_result_encoding import PreparedResultBody
+        calls=[];original=PreparedResultBody.decode
+        def decode(body):calls.append(body);return original(body)
+        with patch.object(PreparedResultBody,'decode',new=decode):
+            first=self.read(limit=1)
+        self.assertEqual(len(calls),1);self.assertEqual(first,self.read(self.reference,limit=1))
+        with self.reader.transaction(read_only=True):
+            rows=self.fast._eligible(self.f.agent,self.f.scope,'L2',None,['memory'])
+        self.assertTrue(all(type(row['body']) is dict for row in rows))
+
+    def test_projection_budget_fallback_still_materializes_only_normal_results(self):
+        from seraph_platform.retrieval_projection import L2ResultProjections
+        api=Retrieval(self.reader,prepared_bodies=True,result_projection=True)
+        api._projection=L2ResultProjections(max_bytes=1)
+        actual=self.read(api,limit=1);self.assertEqual(actual,self.read(self.reference,limit=1))
+        self.assertTrue(all(type(record['body']) is dict for record in actual['items']))
+        self.assertEqual(api._projection.statistics()['oversized'],1)
+
     def test_opt_in_rejects_writers_and_nonboolean_values(self):
         for value in (True,1,'yes'):
             with self.assertRaises(ValueError):Retrieval(self.f.store,prepared_bodies=value)

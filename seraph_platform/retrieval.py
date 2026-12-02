@@ -35,7 +35,8 @@ def results_digest(records):
         first = False
         # Strip only the outer array delimiters; nested values and escaped
         # strings retain exactly the canonical JSON representation.
-        result.update(encoder.encode(batch)[1:-1].encode('utf-8'))
+        from .read_result_encoding import encode_result_batch
+        result.update(encode_result_batch(batch,encoder)[1:-1].encode('utf-8'))
     result.update(b']')
     return result.hexdigest()
 
@@ -48,7 +49,7 @@ def _canonical_query(layer, *, structural=False, prepared=False):
     review_sql = ',v.evidence_json AS review_evidence_json' if layer=='L3' and not structural else ''
     prepared_sql=prepared_join=''
     if prepared:
-        fields=('credential_content','body_lexical_text','subject_id','object_entity_id')
+        fields=('credential_content','body_lexical_text','subject_id','object_entity_id','valid_from','valid_until')
         prepared_sql=','+','.join('pb.'+field+' AS prepared_'+field for field in fields)
         prepared_join=' LEFT JOIN read_body_payloads pb ON pb.scope_id=r.scope_id AND pb.assertion_id=r.assertion_id AND pb.assertion_revision=r.revision'
     body_sql="CASE WHEN pb.credential_content=1 THEN NULL ELSE COALESCE(pb.canonical_json,r.body_json) END" if prepared else 'r.body_json'
@@ -191,8 +192,8 @@ class Retrieval:
                 except ProjectionUnavailable:
                     self._projection.decode_failed((session.principal_id,query_digest));projection=None
             if projection is None:
-                if version is None:found=self._eligible(session,scope_id,layer,min_confidence,terms)
-                else:found=self._eligible(session,scope_id,layer,min_confidence,terms,_time_windows=windows)
+                if version is None:found=self._eligible(session,scope_id,layer,min_confidence,terms,_defer_prepared_body=self.prepared_bodies)
+                else:found=self._eligible(session,scope_id,layer,min_confidence,terms,_time_windows=windows,_defer_prepared_body=self.prepared_bodies)
                 found.sort(key=lambda r: (-r['score'], r['assertion_id']))
                 total=len(found);items=found[offset:offset+limit]
                 if version is not None and len(windows)==1:
@@ -203,6 +204,8 @@ class Retrieval:
             next_cursor = None
             if offset + limit < total:
                 next_cursor = base64.urlsafe_b64encode(json.dumps({'offset': offset+limit, 'watermark': watermark, 'query_digest': query_digest, 'results_digest': result_hash}, sort_keys=True).encode()).decode()
+            from .read_result_encoding import materialize_record
+            items=[materialize_record(record) for record in items]
             return {'items': items, 'total': total, 'next_cursor': next_cursor,
                     'watermark': watermark, 'method': 'lexical', 'layer': layer}
 
@@ -279,7 +282,7 @@ class Retrieval:
             params=(candidates_json,scope_id,scope_id)
         return {r['id']:r['name'] for r in self.store.db.execute(sql,params)}
 
-    def _eligible(self, session, scope_id, layer, min_confidence, terms=None, *, _promotion_conflicts=False, _subject_id=None, _assertion_id=None, _source_checks=None, _exclude_assertion_id=None, _structural_rows=None, _time_windows=None):
+    def _eligible(self, session, scope_id, layer, min_confidence, terms=None, *, _promotion_conflicts=False, _subject_id=None, _assertion_id=None, _source_checks=None, _exclude_assertion_id=None, _structural_rows=None, _time_windows=None, _defer_prepared_body=False):
         self.store._authorize(session,scope_id,'read')
         from .trust import EvidenceTrust
         trust=EvidenceTrust(self.store)
@@ -364,7 +367,8 @@ class Retrieval:
                 continue
             # Imported evidence remains auditable, but must not enter normal Agent recall.
             if not prepared_row and credential_like_json(body,row['body_json']):continue
-            if prepared_row:body=json.loads(row['body_json'])
+            if prepared_row:
+                body=({'valid_from':row['prepared_valid_from'],'valid_until':row['prepared_valid_until']} if _defer_prepared_body else json.loads(row['body_json']))
             if not validity.observe(body):
                 continue
             # A lexical miss cannot be returned. Defer the full managed
@@ -393,6 +397,9 @@ class Retrieval:
                     evidence.append({'source_id': source['source_id'], 'source_revision': source['source_revision']})
             if not evidence:
                 continue
+            if prepared_row and _defer_prepared_body:
+                from .read_result_encoding import PreparedResultBody
+                body=PreparedResultBody(row['body_json'])
             found.append({'assertion_id': row['id'], 'revision': row['revision'],
                           'current_revision': row['current_revision'], 'layer': layer,
                           'acceptance_revision': row['acceptance_revision'], 'body': body,
