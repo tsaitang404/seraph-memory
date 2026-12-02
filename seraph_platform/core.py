@@ -1,7 +1,8 @@
 """Transactional persistence primitives; no HTTP, model calls or legacy store imports.
 
 Sessions are trusted in-process identities, NOT an authentication transport.
-Every access rechecks current database grants, including idempotent replays.
+Every access checks current request authority. Managed read-only snapshots may
+reuse successful database grants; writes and command replays recheck the database.
 """
 from __future__ import annotations
 
@@ -83,6 +84,18 @@ class Session:
     principal_id: str
 
 
+class _ReadAuthoritySnapshot:
+    """Successful read grants in one managed, unchanged, thread-owned snapshot."""
+    def __init__(self,store):
+        self.token=store._transaction_token;self.changes=store.db.total_changes
+        self.thread=threading.get_ident();self.entries={}
+
+    def valid(self,store):
+        return (self.token is not None and store.db.in_transaction
+            and self.thread==threading.get_ident() and self.token is store._transaction_token
+            and self.changes==store.db.total_changes)
+
+
 class PlatformStore:
     SCHEMA_VERSION = '60'
 
@@ -102,6 +115,7 @@ class PlatformStore:
         self._lock = threading.RLock()
         self._depth = 0
         self._transaction_token = None
+        self._read_authority = None
         self._reader = False
         self.db = sqlite3.connect(str(self.path), timeout=5, isolation_level=None, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
@@ -142,7 +156,8 @@ class PlatformStore:
         with self._lock:
             if self._reader:fail('READER_CONTEXT','Create readers only from the validated primary store.')
             reader=object.__new__(PlatformStore)
-            reader.path=self.path;reader.clock=lambda:self.clock();reader._lock=threading.RLock();reader._depth=0;reader._reader=True;reader._transaction_token=None
+            reader.path=self.path;reader.clock=lambda:self.clock();reader._lock=threading.RLock();reader._depth=0;reader._reader=True
+            reader._transaction_token=None;reader._read_authority=None
             reader._file_identity=self._file_identity;reader._schema_identity=self._schema_identity
             reader.lexical_startup_status={'state':'not_checked','code':None}
             reader.db=sqlite3.connect(self.path.as_uri()+'?mode=ro',uri=True,timeout=5,isolation_level=None,check_same_thread=False)
@@ -296,7 +311,9 @@ class PlatformStore:
                 except BaseException:
                     if read_only:self.db.execute(f'PRAGMA query_only={previous_query_only}')
                     raise
-            if not level:self._transaction_token=object()
+            if not level:
+                self._transaction_token=object()
+                self._read_authority=_ReadAuthoritySnapshot(self) if read_only else None
             self._depth += 1
             try:
                 yield
@@ -316,7 +333,8 @@ class PlatformStore:
                 raise
             finally:
                 self._depth -= 1
-                if not level:self._transaction_token=None
+                if not level:
+                    self._transaction_token=None;self._read_authority=None
                 if not level and read_only:
                     self.db.execute(f'PRAGMA query_only={previous_query_only}')
 
@@ -354,11 +372,22 @@ class PlatformStore:
             fail('FORBIDDEN', 'Administrative identity is required.')
         return principal
 
-    def _authorize(self, session, scope_id, permission, *, recovery_metadata=False):
+    def _authorize(self, session, scope_id, permission, *, recovery_metadata=False, _fresh=False):
         ceiling=_authority.get()
         if ceiling is not None:
             if scope_id not in ceiling[0]:fail('NOT_FOUND','Scope is unavailable.')
             if permission not in ceiling[1]:raise TokenScopeError('mcp:read' if permission=='read' else 'mcp:admin' if permission=='maintenance' else 'mcp:write')
+        # The live delegation ceiling above is never memoized. Only successful
+        # database decisions may be reused inside this managed read snapshot.
+        memo=self._read_authority;cache_key=None
+        if (type(session) is Session and type(session.principal_id) is str and type(scope_id) is str
+            and type(permission) is str and permission=='read' and not _fresh and type(recovery_metadata) is bool
+            and memo is not None and memo.thread==threading.get_ident()
+            and self.db.in_transaction and self._transaction_token is not None):
+            if not memo.valid(self):
+                self._read_authority=memo=_ReadAuthoritySnapshot(self)
+            cache_key=(session.principal_id,scope_id,recovery_metadata)
+            if cache_key in memo.entries:return memo.entries[cache_key]
         p = self._principal(session)
         scope = self.db.execute('SELECT * FROM scopes WHERE id=? AND workspace_id=?', (scope_id, p['workspace_id'])).fetchone()
         if not scope:
@@ -377,6 +406,8 @@ class PlatformStore:
             frozen=self.db.execute('SELECT r.frozen FROM scope_maintenance_heads h JOIN scope_maintenance_revisions r ON r.scope_id=h.scope_id AND r.revision=h.revision WHERE h.scope_id=?',(scope_id,)).fetchone()
             if frozen and frozen[0]:fail('SCOPE_FROZEN','This scope is read-only for maintenance; do not retry writes until it is resumed.')
         if permission=='maintenance' and not p['admin']:fail('FORBIDDEN','Administrative identity is required.')
+        if cache_key is not None and memo is self._read_authority and memo.valid(self) and len(memo.entries)<128:
+            memo.entries[cache_key]=p
         return p
 
     def _command(self, session, scope_id, permission, operation_id, kind, payload, action):
@@ -385,7 +416,7 @@ class PlatformStore:
         operation_id = text(operation_id, 'operation_id')
         fingerprint = digest({'kind': kind, 'scope_id': scope_id, 'payload': payload})
         with self.transaction():
-            p = self._authorize(session, scope_id, permission)
+            p = self._authorize(session, scope_id, permission, _fresh=True)
             previous = self.db.execute('SELECT * FROM operations WHERE workspace_id=? AND principal_id=? AND operation_id=?',
                                        (p['workspace_id'], p['id'], operation_id)).fetchone()
             if previous:
