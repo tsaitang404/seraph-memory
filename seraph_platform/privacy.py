@@ -1,5 +1,6 @@
 """Conservative credential labels/common key formats, not complete secret classification."""
 import re
+import json
 
 CREDENTIAL_PATTERN=re.compile(r'(?i)(?:api[_-]?key|(?:access|refresh)[_-]?token|token|secret|password|passphrase|private[_-]?key|密码|密钥)\s*[:=]\s*\S+|Bearer\s+[A-Za-z0-9._-]{16,}|-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----|\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}|\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+')
 
@@ -11,8 +12,7 @@ CREDENTIAL_PATTERN=re.compile(r'(?i)(?:api[_-]?key|(?:access|refresh)[_-]?token|
 _ASCII_MARKERS=('api','token','secret','password','passphrase','private','bearer','sk-','eyj')
 
 
-def credential_like(value):
-    clean=value.replace(chr(34),'')
+def _has_credential_markers(clean):
     if clean.isascii():
         lowered=clean.lower()
         markers=_ASCII_MARKERS
@@ -21,8 +21,24 @@ def credential_like(value):
         # pairs. casefold handles the latter two; map both I variants first.
         lowered=clean.replace('İ','i').replace('ı','i').casefold()
         markers=(*_ASCII_MARKERS,'密码','密钥')
-    if not any(marker in lowered for marker in markers):return False
-    return bool(CREDENTIAL_PATTERN.search(clean))
+    return any(marker in lowered for marker in markers)
+
+
+def credential_like(value):
+    clean=value.replace(chr(34),'')
+    return _has_credential_markers(clean) and bool(CREDENTIAL_PATTERN.search(clean))
+
+
+def credential_like_json(value,serialized):
+    """Conservative negative gate for an object decoded from serialized JSON.
+
+    Callers must pass the exact JSON they decoded. Unicode escapes may hide a
+    marker, so those and every positive marker use the original serialization
+    and classifier. No credential decision is made from raw JSON formatting.
+    """
+    if '\\u' not in serialized and not _has_credential_markers(serialized.replace(chr(34),'')):
+        return False
+    return credential_like(json.dumps(value,ensure_ascii=False))
 
 
 def mask_credential_lines(content):

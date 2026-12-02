@@ -216,19 +216,22 @@ class RetrievalTests(unittest.TestCase):
 
     def test_lexical_prefilter_skips_nonmatches_but_not_privacy_or_time_guards(self):
         from unittest.mock import patch
-        from seraph_platform.privacy import credential_like
+        from seraph_platform.privacy import credential_like_json
         good,_=self.add('needle valid')
         self.add('needle password: synthetic-placeholder-only')
         self.add('needle expired',valid_until='2026-01-01T00:00:00Z')
         self.add('needle future',valid_from='2099-01-01T00:00:00Z')
         for i in range(20):self.add('unrelated '+str(i))
         before=self.store.db.total_changes
-        with patch('seraph_platform.retrieval.credential_like',wraps=credential_like) as guard:
+        with patch('seraph_platform.retrieval.credential_like_json',wraps=credential_like_json) as guard:
             found=self.search('NEEDLE')
             self.assertEqual(guard.call_count,4)
+            import json
+            for checked in guard.call_args_list:
+                self.assertEqual(json.loads(checked.args[1]),checked.args[0])
             self.assertEqual([r['assertion_id'] for r in found['items']],[good['assertion_id']])
         with self.store.transaction(read_only=True):
-            with patch('seraph_platform.retrieval.credential_like',wraps=credential_like) as guard:
+            with patch('seraph_platform.retrieval.credential_like_json',wraps=credential_like_json) as guard:
                 rows=self.retrieval._eligible(self.agent,self.scope,'L2',None)
                 self.assertEqual(guard.call_count,24)  # Semantic scans still guard every candidate.
                 self.assertEqual(len(rows),21)

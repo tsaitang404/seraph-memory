@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 import json
 import unicodedata
 from .core import fail, digest
-from .privacy import credential_like
+from .privacy import credential_like_json
 
 
 def normalized(value):
@@ -289,7 +289,7 @@ class Retrieval:
             if terms is not None and not all(term in searchable for term in terms):
                 continue
             # Imported evidence remains auditable, but must not enter normal Agent recall.
-            if credential_like(json.dumps(body,ensure_ascii=False)):continue
+            if credential_like_json(body,row['body_json']):continue
             if any(body.get(key) and ((datetime.fromisoformat(body[key].replace('Z','+00:00')) > now) if key=='valid_from' else (datetime.fromisoformat(body[key].replace('Z','+00:00')) <= now)) for key in ('valid_from','valid_until')):
                 continue
             # A lexical miss cannot be returned. Defer the full managed

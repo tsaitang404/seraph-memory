@@ -832,3 +832,15 @@ benchmark_http_retrieval新增显式--diagnostics，以只在该进程存活的�
 该合成暖小库扩容样本明确表明单执行位排队不足以解决大范围检索的总工作量；不延长5秒执行等待来隐藏饱和，也不截断结果/省略证据门槛来满足300ms。样本仅30次/案例、机器负载未隔离，无真实Agent/模型或MCP协议质量证明。本轮只改本地基准与测试，未改生产模块、线上/Hermes、权限或安装包。
 
 随后将CLI收尾状态明确化：只要计时或预热存在失败/不一致，先保存完整报告和实际验证数，再返回退出码1；成功响应全部匹配才返回0。独立真实子进程注入HTTP503，确认报告仍保留且responses_verified=0、退出码1，新增后HTTP基准8项通过（http-failure-cli-tests.txt）。上述一万条报告对应2531081支架，其字节与SHA不改写；CLI退出状态增量不作为重测容量证据。
+
+## 正文凭据检查的保守原始 JSON 否定预筛
+
+先以同一原生一万实体/一万断言合成库采样：主连接直接扫描search累计约0.390s，显式索引约0.397s（含分析器开销），两条路径完整响应相同，候选索引不是该次profile的主导成本。JSON编码累计约0.08s、正文凭据检查约0.06s、完整结果摘要约0.06s。报告http-broad-reference-profile-10000.json和http-index-broad-reference-profile-10000.json。另采实际HTTP读取连接的http-reader-broad-profile-10000.json含其他线程selectors/poll条目，调用累计数不宜作为检索线程独占耗时，未据此归因锁/GIL或作容量结论。
+
+Retrieval仍先解析原生body_json，并使用新credential_like_json(body,exact_serialized_json)进行保守否定预筛：只有原文没有Unicode转义且不存在任何凭据标记时，才省略将已解析正文再次json.dumps的步骤。含\\u的原文可能隐藏ASCII或中文标记，始终回到原json.dumps(...,ensure_ascii=False)+credential_like；任何正向标记也保留原完整序列化及正则检查，不直接用原始JSON格式作敏感判定。共用原标记门槛，Unicode特殊大小写覆盖保持，不放松凭据过滤。
+
+新增四项覆盖普通中英正文确实不再次序列化、转义ASCII/中文标签与Bearer不漏掉、正向标记保持原分类、5000组随机嵌套JSON/键/转义/空白格式与旧检查差分。真实检索测试同时验证传给预筛的body与原始JSON绑定，并保留词法不命中跳过及命中/语义扫描逐条保护、时间门槛和零写入断言。105项分类/检索/晋升/混合检索/证据撤回回归通过，随后最终28项分类/检索复跑通过（重叠，不累计）。初轮测试patch仍指向旧导入符号造成一项错误，原日志保留；更换为实际新检查入口，未删原有安全断言。
+
+实际6517341基线与当前源码同库：一万事实/一万实体，每100事实共享来源、无候选索引，暖单读取进程、三次计时。L2全命中中位396.934→350.270ms；单条命中94.584→91.237ms。完整结果/游标摘要一致、SQL均1491/27条、查询total_changes零增长。报告json-credential-prefilter-10000.json SHA-256 0ffccaaf97157c2d3ef0ab44012523499b28d9cc0bb3ecdb48469a68a06e7643；报告内旧版evidence_queries计数模式不识别active_assertion_evidence，不能把其中0当作实际无证据查询，本轮不以此计数推论。基准仅核对读取连接零写入，未宣称该工具执行了全表inventory对账。
+
+验证收据json-credential-prefilter-validation.json SHA-256 110796ba497079be7689522c0c745dabf38835079826c504a47806ab665a99d6，绑定代码/用例、初始/最终日志、profile及基准摘要；新旧检索模块摘要已分别核对实际源码/git。固定基线→当前顺序、其他负载未隔离，不是p95或HTTP并发；350.270ms仍超过300ms，先前一万条HTTP的503未在此修改后重新验收，容量门槛仍false。未打包、安装、推送、改变线上/Hermes/权限或调用真实模型。
