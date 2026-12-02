@@ -27,6 +27,25 @@ class StructuralReadTests(unittest.TestCase):
         f=self.f
         return _StructuralRows(f.store,f.scope,[{'body_json':json.dumps({'subject_id':s})} for s in subjects])
 
+    def test_opt_in_and_default_have_identical_complete_public_results(self):
+        f=self.f
+        for number in range(9):
+            host=self.host('public-'+str(number))
+            fact,_=f.add('memory public '+str(number),subject_id=host,predicate='online',object_value={'type':'boolean','value':True})
+            self.accept(fact,'public-'+str(number))
+        before=f.store.db.total_changes;statements=[]
+        expected=f.search('memory',layer='L3',limit=2)
+        fast=Retrieval(f.store,structural_batch=True)
+        f.store.db.set_trace_callback(statements.append)
+        try:actual=fast.search(f.agent,f.scope,query='memory',layer='L3',limit=2)
+        finally:f.store.db.set_trace_callback(None)
+        self.assertEqual(actual,expected)
+        self.assertTrue(any('UNION ALL' in sql for sql in statements))
+        self.assertEqual(f.store.db.total_changes,before)
+        self.assertEqual(fast.search(f.agent,f.scope,query='memory',layer='L3',limit=2,cursor=actual['next_cursor']),
+            f.search('memory',layer='L3',limit=2,cursor=expected['next_cursor']))
+        with self.assertRaises(ValueError):Retrieval(f.store,structural_batch=1)
+
     def test_native_layers_keep_historical_subject_and_exact_revision(self):
         f=self.f;old=self.host('old');new=self.host('new')
         fact,source=f.add('memory original',subject_id=old,predicate='value',object_value={'type':'number','value':1})
@@ -129,7 +148,7 @@ class StructuralReadTests(unittest.TestCase):
                 body={'text':'memory negative','subject_id':subject,'predicate':'online','object_value':{'type':'boolean','value':True},'polarity':'negative'},
                 source_id=source['source_id'],source_revision=1,operation_id='live-negative')
             self.assertEqual(checker.check(f.agent,f.scope,record,_structural_rows=cache)['checked_counterparts'],0)
-        result=f.search('memory',layer='L3')
+        result=Retrieval(f.store,structural_batch=True).search(f.agent,f.scope,query='memory',layer='L3')
         self.assertEqual(result['total'],1)
         self.assertTrue(result['items'][0]['requires_conflict_review'])
         self.assertEqual(result['items'][0]['structural_conflicts']['conflicting_counterpart_count'],1)

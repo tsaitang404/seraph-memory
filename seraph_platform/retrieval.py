@@ -6,6 +6,7 @@ L3 acceptance revision separately from the current L2 candidate revision.
 import base64
 import hashlib
 from itertools import islice
+from functools import lru_cache
 from datetime import datetime, timezone
 import json
 import unicodedata
@@ -34,6 +35,7 @@ def results_digest(records):
     return result.hexdigest()
 
 
+@lru_cache(maxsize=4)
 def _canonical_query(layer, *, structural=False):
     managed_sql = ('''EXISTS(SELECT 1 FROM promotion_records p WHERE p.scope_id=a.scope_id
                        AND p.assertion_id=a.id AND p.acceptance_revision=c.revision)'''
@@ -47,34 +49,43 @@ def _canonical_query(layer, *, structural=False):
     return sql
 
 
+@lru_cache(maxsize=8)
+def _structural_query(subject_count):
+    """Cache immutable SQL templates only, never scope/data/authorization."""
+    parts=[]
+    for _ in range(subject_count):
+        for layer in ('L2','L3'):
+            base=_canonical_query(layer,structural=True)
+            parts.append("SELECT * FROM (SELECT ? AS batch_subject,? AS batch_layer,"+base[len('SELECT '):]+" AND r.scope_id=? AND json_extract(r.body_json,'$.subject_id')=? LIMIT 501)")
+    return ' UNION ALL '.join(parts)
+
+
 class _StructuralRows:
     """Bounded native row batches, owned by one parent read iterator/snapshot."""
     SUBJECTS = 8
     BODY_BYTES = 2 * 1024 * 1024
 
     def __init__(self,store,scope,rows):
-        self.store=store;self.scope=scope;self.subjects=[];self.group=None;self.cached=None;self.failed=set()
+        self.store=store;self.scope=scope;self.subjects=[];self.positions={};self.group=None;self.cached=None;self.failed=set()
         for row in rows:
             try:subject=json.loads(row['body_json']).get('subject_id')
             except (ValueError,AttributeError):continue
-            if isinstance(subject,str) and subject not in self.subjects:self.subjects.append(subject)
+            if isinstance(subject,str) and subject not in self.positions:
+                self.positions[subject]=len(self.subjects);self.subjects.append(subject)
 
     def rows(self,layer,subject):
-        if not self.store.db.in_transaction or subject not in self.subjects:return None
-        group=self.subjects.index(subject)//self.SUBJECTS
+        if not self.store.db.in_transaction or subject not in self.positions:return None
+        group=self.positions[subject]//self.SUBJECTS
         if group in self.failed:return None
         if group!=self.group:
             self.group=group;self.cached=None
             subjects=self.subjects[group*self.SUBJECTS:(group+1)*self.SUBJECTS]
-            parts=[];arguments=[]
+            arguments=[]
             for current in subjects:
                 for level in ('L2','L3'):
-                    base=_canonical_query(level,structural=True)
-                    # Each independent native scan keeps its original LIMIT.
-                    parts.append("SELECT * FROM (SELECT ? AS batch_subject,? AS batch_layer,"+base[len('SELECT '):]+" AND r.scope_id=? AND json_extract(r.body_json,'$.subject_id')=? LIMIT 501)")
                     arguments.extend((current,level,self.scope,self.scope,current))
             cached={(level,key):[] for key in subjects for level in ('L2','L3')};size=0
-            cursor=self.store.db.execute(' UNION ALL '.join(parts),arguments)
+            cursor=self.store.db.execute(_structural_query(len(subjects)),arguments)
             try:
                 for row in cursor:
                     size+=len(row['body_json'].encode('utf-8'))
@@ -87,8 +98,10 @@ class _StructuralRows:
 
 
 class Retrieval:
-    def __init__(self, store, *, candidate_index=None):
+    def __init__(self, store, *, candidate_index=None, structural_batch=False):
         self.store = store
+        if type(structural_batch) is not bool:raise ValueError('Structural batch opt-in must be boolean.')
+        self.structural_batch=structural_batch
         if candidate_index is not None and getattr(candidate_index,'store',None) is not store:
             raise ValueError('Candidate index must use the same store and transaction.')
         # Trusted host opt-in only. Authorization and canonical gates remain
@@ -279,7 +292,7 @@ class Retrieval:
             # still undergo the same check in this transaction snapshot.
             if layer=='L3' and managed and not _promotion_conflicts:
                 from .promotion import Promotion
-                if not Promotion(self.store).check(session,scope_id,row['id'],assertion_revision=row['revision'],_source_checks=source_checks,_source_provenance=source_provenance,_policy_snapshot=policy_snapshot,_structural_rows=sources.structural_rows())['ready']:
+                if not Promotion(self.store).check(session,scope_id,row['id'],assertion_revision=row['revision'],_source_checks=source_checks,_source_provenance=source_provenance,_policy_snapshot=policy_snapshot,_structural_rows=sources.structural_rows() if self.structural_batch else None)['ready']:
                     continue
             evidence = []
             for source in sources((row['id'],row['revision'])):
@@ -304,7 +317,7 @@ class Retrieval:
                           'score': sum(searchable.count(term) for term in (terms or []))})
             if layer=='L3' and not managed and not _promotion_conflicts:
                 from .promotion_conflicts import PromotionConflicts
-                structural=PromotionConflicts(self.store,candidate_index=self.candidate_index).check(session,scope_id,found[-1],_source_checks=source_checks,_policy_snapshot=policy_snapshot,_structural_rows=sources.structural_rows())
+                structural=PromotionConflicts(self.store,candidate_index=self.candidate_index).check(session,scope_id,found[-1],_source_checks=source_checks,_policy_snapshot=policy_snapshot,_structural_rows=sources.structural_rows() if self.structural_batch else None)
                 if not structural['complete'] or structural['conflicting_counterpart_count']:
                     found[-1].update(requires_conflict_review=True,structural_conflicts=structural)
         return found
