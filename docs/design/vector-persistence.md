@@ -683,3 +683,18 @@ _promotion_conflicts子扫描明确不递归执行managed晋升检查，返回�
 两组性能实验均每查询一次预热、三次计时、另一次SQL计数；旧→新固定顺序、机器其他负载未隔离，不是p95或HTTP并发。完整响应（含游标）摘要一致、全表inventory保持、查询零写入，临时基线导出及合成库已清理。此数据仅每实体一条、来源高度共享；稠密/混合语料的代价未校准，capacity_gate_passed=false。后续应继续减少逐记录资格/诊断读取，而不能仅以SQL语句减少宣布批量化达标。
 
 本地验证收据artifacts/retrieval-capacity/structural-batch-core60-validation.json，SHA-256 `4800903ebd984b6f86f820b93ec8798b6e23fe275a8f9755a92e085dd2e93f14`，绑定最终代码/用例、日志、两份实际对照及支架摘要；封存84/85源码、包与收据摘要再次核实保持不变。本轮没有新包、安装、推送、线上/Hermes、权限或真实模型调用。
+
+
+## Core60 后续：准确断言修订的受控复用
+
+在ac2b7e8中，managed L3晋升复核可借用当前规范查询已经读取的准确body、assertion revision/current revision，以及活动证据边。只替代重复get_assertion原始读取，不替代完整Promotion.check、审核证据成员、来源证明/独立性、实体身份、有效期、结构冲突和策略判断；仍逐次_authorize，包括当前ContextVar委派权限。后台/public直接Promotion.check不提供私有借用对象时保持原读取。
+
+_AssertionReads仅在已授权的当前事务内创建，记录store实例、Session对象、空间、外层事务身份与total_changes；_AssertionRead只匹配准确assertion ID及显式int修订。换连接/主体/空间/修订、隐式当前修订、换事务、退出事务或同连接写入均退回get_assertion。借用对象只含晋升消费的内部字段，不是公共断言详情响应，也不通过MCP/HTTP暴露为输入。证据按准确source ID/revision去重排序，与活动视图的公共读取顺序一致；没有跨请求业务缓存或持久化token。
+
+内容抑制采用保守前提：整个空间forgetting_source_blocks必须为空，才允许借用原始body；任意来源停止标记（包括无关来源）均保留原get_assertion的assertion_blocked及抑制逻辑。该前提仅当前快照有效；没有以“当前记录看似无关”推断无需内容抑制。存在来源停止的空间仍无此加速，这是后续容量范围缺口，不用零停止语料替代其验收。
+
+新增8项边界覆盖：完整晋升诊断与原读取一致且不重读get_assertion；历史L3=1/current L2=2及隐式当前读取分离；借用有效时收紧委派权限仍拒绝；错误主体/空间/修订/身份及旧事务回退；生产API实际停止两来源后保留内容抑制；停止无关来源也回退原路径且不影响原召回；同连接证明写入使借用失效；原生只读连接相同结果且零写入。相关完整集合288项通过，核心/服务/客户端/来源停止/遗忘/上下文229项通过，集合可能重叠、不累计。日志assertion-read-reuse-related-tests.txt与assertion-read-reuse-core-context-tests.txt，无ResourceWarning/Traceback/unclosed匹配。
+
+实际2633bf0→ac2b7e8，同一隔离API合成库、一万实体/一万自动晋升断言、两个独立来源、无来源停止/候选索引，结构批量原型双方均默认关闭。每查询一次预热、三次计时、另一次SQL计数：全命中L3中位1272.849→1102.576ms，SQL290162→250167；选择性66.875→62.905ms、SQL113→114（单条时初始化保护的语句开销不可忽略）；零命中64.836→64.264ms、SQL16保持。完整响应（含游标）摘要一致、全表inventory保持、查询零写入。报告artifacts/retrieval-capacity/managed-l3-assertion-reuse-10000-core60.json，SHA-256 `d02f46dd3b27fe19796b07e329c2622989b1dda94ee43e8d10f2adf1e847dc27`；支架benchmark-managed-l3-assertion-reuse-10000.py。
+
+本地验证收据assertion-read-reuse-core60-validation.json（artifacts/retrieval-capacity），SHA-256 `e73d0fb2a6312bb6e3d7de48435275c2844f349baad83ad6b5aaf251702ba2ae`，绑定最终代码/用例、两组回归、实际基准和支架摘要。上述固定旧→新顺序、暖单进程、机器其他负载未隔离，不是p95、HTTP并发、十万条或真实模型验收。1102.576ms仍高于300ms，capacity_gate_passed=false；稠密主体/混合语料及停止空间需继续验证。结构批量原型默认关闭，不把本项复用收益归给它。临时合成库与基线导出已清理，没有打包、安装、推送、线上/Hermes或权限变更。
