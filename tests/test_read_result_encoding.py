@@ -36,3 +36,34 @@ class ReadResultEncodingTests(unittest.TestCase):
         rows=[{'body':PreparedResultBody('{"text":"synthetic"}')}]
         with self.assertRaises(ValueError):encode_result_batch(rows,json.JSONEncoder())
         with self.assertRaises(ValueError):encode_result_batch([{**rows[0],'score':float('nan')}],self.encoder)
+
+    def test_homogeneous_prepared_batch_encodes_metadata_once_without_body_decoding(self):
+        from unittest.mock import patch
+        rows=[];expected=[]
+        for index in range(129):
+            body={'text':'主机 \"body\":null','nested':{'body':None},'index':index}
+            record={'assertion_id':str(index),'body':body,'confidence':None,'evidence':[{'source_id':'quote\"body\":null','source_revision':1}]}
+            expected.append(record);rows.append({**record,'body':PreparedResultBody(self.encoder.encode(body))})
+        canonical=self.encoder.encode(expected)
+        with patch.object(PreparedResultBody,'decode',side_effect=AssertionError('No eager decode')):
+            with patch.object(self.encoder,'encode',wraps=self.encoder.encode) as encode:
+                self.assertEqual(encode_result_batch(rows,self.encoder),canonical)
+                self.assertEqual(encode.call_count,1)
+        self.assertEqual(results_digest(rows),hashlib.sha256(canonical.encode()).hexdigest())
+
+    def test_any_nested_metadata_marker_keeps_correct_body_to_record_pairing(self):
+        for key in ('aardvark','zebra'):
+            expected=[{'body':{'text':'first'},key:{'body':None}}, {'body':{'text':'second'},key:['\"body\":null',{'body':None}]}]
+            rows=[{**record,'body':PreparedResultBody(self.encoder.encode(record['body']))} for record in expected]
+            self.assertEqual(encode_result_batch(rows,self.encoder),self.encoder.encode(expected))
+
+    def test_random_homogeneous_batches_match_canonical_with_nested_metadata(self):
+        rng=random.Random(121)
+        for _ in range(100):
+            expected=[]
+            for index in range(rng.randrange(1,20)):
+                record={'body':{'text':rng.choice(['\"body\":null','a\x00b','主机']),'index':index}}
+                if rng.choice((True,False)):record[rng.choice(('aaa','zzz'))]={'body':None}
+                expected.append(record)
+            rows=[{**record,'body':PreparedResultBody(self.encoder.encode(record['body']))} for record in expected]
+            self.assertEqual(encode_result_batch(rows,self.encoder),self.encoder.encode(expected))

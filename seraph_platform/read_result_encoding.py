@@ -24,6 +24,19 @@ def encode_result_batch(records, encoder):
         return encoder.encode(records)
     if encoder.ensure_ascii or not encoder.sort_keys or encoder.allow_nan or encoder.item_separator!=',' or encoder.key_separator!=':':
         raise ValueError('Canonical result encoder required.')
+    marker='"body":null'
+    if all(type(record.get('body')) is PreparedResultBody for record in records):
+        raw=encoder.encode([{**record,'body':None} for record in records])
+        parts=raw.split(marker)
+        # Each prepared record contributes exactly one top-level marker. JSON
+        # strings escape quotes; any nested metadata body:null adds a marker.
+        # Exact cardinality therefore proves unambiguous record-order insertion.
+        # Body JSON is inserted only afterwards, so its own nested keys are safe.
+        if len(parts)==len(records)+1:
+            fragments=[parts[0]]
+            for index,record in enumerate(records):
+                fragments.extend(('"body":',record['body'].canonical_json,parts[index+1]))
+            return ''.join(fragments)
     fragments=[]
     for record in records:
         body=record.get('body')
