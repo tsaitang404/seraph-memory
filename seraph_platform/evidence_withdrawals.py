@@ -70,6 +70,7 @@ class EvidenceWithdrawals:
                         fail('EVIDENCE_WITHDRAWAL_REUSED','An existing internal command cannot be adopted as a new withdrawal effect.')
                 self.store.db.execute('INSERT INTO evidence_contribution_withdrawals VALUES (?,?,?,?,?,?,?,?)',
                     (contribution_id,p['workspace_id'],scope_id,session.principal_id,operation_id,preview_digest,reason,self.store.clock()))
+                self.store._event(scope_id,'assertion',c['assertion_id'],c['assertion_revision'],'evidence.contribution_withdrawn',operation_id)
                 feedback=KnowledgeReview(self.store).feedback(session,scope_id,c['assertion_id'],assertion_revision=c['assertion_revision'],
                     kind='uncertain',reason=reason,operation_id=operation+':feedback')
                 acceptance=plan['acceptance'];disputed=None
@@ -77,7 +78,6 @@ class EvidenceWithdrawals:
                     disputed=self.store.accept(session,scope_id,c['assertion_id'],assertion_revision=c['assertion_revision'],
                         expected_assertion_revision=plan['current_assertion_revision'],expected_acceptance_revision=acceptance['revision'],
                         status='disputed',reason=reason,operation_id=operation+':pause')
-                self.store._event(scope_id,'assertion',c['assertion_id'],c['assertion_revision'],'evidence.contribution_withdrawn',operation_id)
                 return {'contribution_id':contribution_id,'assertion_id':c['assertion_id'],'assertion_revision':c['assertion_revision'],
                     'withdrawn':True,'edge_active':plan['edge_active_after'],'physical_edges_deleted':0,'knowledge_paused':True,
                     'feedback':feedback,'acceptance_disputed':disputed,'model_called':False,'requires_refresh_before_reuse':True}

@@ -25,6 +25,17 @@ class Verification:
         with self.store.transaction():
             return self._job(session,scope_id,job_id)
 
+    def evidence_status(self,session,scope_id,job_id):
+        """Live evidence status is separate from stored task/receipt dictionaries."""
+        with self.store.transaction(read_only=True):
+            job=self._job(session,scope_id,job_id);binding=None
+            if isinstance(job['payload'],dict) and 'evidence_epoch' in job['payload']:
+                from .evidence_tasks import epoch,target_revision
+                version=target_revision(job['kind'],job['payload'])
+                binding={'schema':'seraph.evidence-task-binding/1','bound_epoch':job['payload']['evidence_epoch'],
+                    'current_epoch':None if version is None else epoch(self.store,scope_id,job['payload'].get('assertion_id'),version)}
+            return {'schema':'seraph.verification-evidence-status/1','job':job,'evidence_binding':binding,'read_only':True}
+
     def summary(self, session, scope_id):
         """Stored queue counts only; never infer executor health from a lease."""
         states=('queued','running','retry_wait','succeeded','failed','cancelled','superseded')
@@ -159,7 +170,8 @@ class Verification:
                  'structural_policy_revision':PredicatePolicy(self.store)._read(scope)['revision'],
                  'automation_policy_revision':policy['revision'],'structural_conflicts':conflict}
         versions=[{'type':kind,'id':identity,'revision':version} for (kind,identity),version in sorted(refs.items())]
-        job=self.queue._enqueue(scope,kind='knowledge.verify',dedupe_key='structural-verify:'+digest([payload,versions]),payload=payload,input_versions=versions)
+        from .evidence_tasks import enqueue
+        job=enqueue(self.store,scope,kind='knowledge.verify',dedupe_key='structural-verify:'+digest([payload,versions]),payload=payload,input_versions=versions)
         return {'state':'task','job_id':job['id'],'job_state':job['state'],'reason':'STRUCTURAL_CONFLICT'}
 
     def claim(self, session, scope_id, *, stage='verify', lease_seconds=60):

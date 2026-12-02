@@ -57,7 +57,8 @@ class PipelineWorker:
             accepted=self.store.db.execute("SELECT revision FROM acceptances WHERE assertion_id=? AND scope_id=? AND accepted_revision=? AND status='accepted'",(assertion,scope,target)).fetchone()
             if not accepted: return None
             versions.append({'type':'acceptance','id':assertion,'revision':accepted[0]})
-        return self.queue._enqueue(scope,kind='knowledge.embed',dedupe_key='embed:'+digest(payload),payload=payload,input_versions=versions)
+        from .evidence_tasks import enqueue
+        return enqueue(self.store,scope,kind='knowledge.embed',dedupe_key='embed:'+digest(payload),payload=payload,input_versions=versions)
 
     def dispatch(self, session, scope_id, *, limit=100):
         if type(limit) is not int or not 1<=limit<=1000: fail('INPUT_INVALID','Dispatch limit must be 1 to 1000.')
@@ -92,10 +93,10 @@ class PipelineWorker:
                     if cache and cache[0]==event['aggregate_revision']:
                         outcome=self._compress(session,scope_id,key)
                         queued+=int('job_id' in outcome)
-                elif kind in ('assertion.created','assertion.updated'):
+                elif kind in ('assertion.created','assertion.updated','evidence.attached'):
                     row=self.store.db.execute('SELECT current_revision FROM assertions WHERE id=? AND scope_id=?',(key,scope_id)).fetchone()
                     if row and row[0]==event['aggregate_revision']:
-                        self._embed(scope_id,key,config['revision']);queued+=1
+                        if self._embed(scope_id,key,config['revision']):queued+=1
                 elif kind=='acceptance.changed':
                     accepted=self.store.db.execute("SELECT accepted_revision FROM acceptances WHERE assertion_id=? AND scope_id=? AND status='accepted'",(key,scope_id)).fetchone()
                     if accepted and self._embed(scope_id,key,config['revision'],accepted[0]): queued+=1
@@ -159,6 +160,13 @@ class PipelineWorker:
         # Block before further pipeline effects, not just before another model call.
         pending=consumer.pending_status()
         if pending.get('state')!='no_pending_report':
+            from .client import ClientError
+            reconcile=getattr(consumer,'reconcile_evidence_change',None)
+            if callable(reconcile):
+                try:observed=reconcile()
+                except ClientError:observed=None
+                if isinstance(observed,dict) and observed.get('state')=='superseded':
+                    return {'state':'stepped','verification':observed,'pipeline_work_performed':False,'model_called':False}
             return {'state':'blocked','reason':'VERIFICATION_REPORT_PENDING','verification':pending}
         outcome=self._pipeline_step(session,scope_id,limit=limit)
         if outcome['state']!='stepped' or 'model' in outcome:return outcome

@@ -2,7 +2,7 @@
 import json
 import math
 from .core import fail, identifier, text, revision, encode
-from .queue import JobQueue
+from .evidence_tasks import enqueue as enqueue_evidence
 
 
 class KnowledgeReview:
@@ -61,7 +61,7 @@ class KnowledgeReview:
                 if not head or head['assertion_revision'] != assertion_revision or head['status'] != 'needs_review' or head['confidence'] is not None:
                     rev = self._write(session,scope_id,assertion_id,assertion_revision,'needs_review',None,reason,[],operation_id)
                 else: rev = head['revision']
-                job = JobQueue(self.store)._enqueue(scope_id,kind='knowledge.verify',dedupe_key=f'verify:{assertion_id}:{rev}',
+                job = enqueue_evidence(self.store,scope_id,kind='knowledge.verify',dedupe_key=f'verify:{assertion_id}:{rev}',
                     payload={'assertion_id':assertion_id,'assertion_revision':assertion_revision,'review_revision':rev},
                     input_versions=[{'type':'assertion','id':assertion_id,'revision':assertion_revision},
                                     {'type':'review','id':assertion_id,'revision':rev}])
@@ -94,7 +94,7 @@ class KnowledgeReview:
                     fail('REVISION_CONFLICT','Source evidence changed.')
             review_revision = self._write(session,scope_id,assertion_id,assertion_revision,status,confidence,reason,evidence,operation_id)
             if status == 'needs_review':
-                JobQueue(self.store)._enqueue(scope_id,kind='knowledge.verify',dedupe_key=f'verify:{assertion_id}:{review_revision}',
+                enqueue_evidence(self.store,scope_id,kind='knowledge.verify',dedupe_key=f'verify:{assertion_id}:{review_revision}',
                     payload={'assertion_id':assertion_id,'assertion_revision':assertion_revision,'review_revision':review_revision},
                     input_versions=[{'type':'assertion','id':assertion_id,'revision':assertion_revision},
                                     {'type':'review','id':assertion_id,'revision':review_revision}])

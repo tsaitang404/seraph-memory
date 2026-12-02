@@ -84,7 +84,7 @@ class Session:
 
 
 class PlatformStore:
-    SCHEMA_VERSION = '59'
+    SCHEMA_VERSION = '60'
 
     def __init__(self, path, *, clock=time.time):
         # Explicit path only. No Hermes defaults, discovery or automatic old-schema migration.
@@ -196,13 +196,13 @@ class PlatformStore:
             elif 'platform_meta' not in tables:
                 fail('DATABASE_INCOMPATIBLE', 'Existing database is not a Seraph platform database; nothing was migrated.')
             version = self.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()
-            if not version or version[0] not in ('1','2','3','4','5','6','7','8','9','10','11','12','13','14','15','16','17','18','19','20','21','22','23','24','25','26','27','28','29','30','31','32','33','34','35','36','37','38','39','40','41','42','43','44','45','46','47','48','49','50','51','52','53','54','55','56','57','58',self.SCHEMA_VERSION):
+            if not version or version[0] not in ('1','2','3','4','5','6','7','8','9','10','11','12','13','14','15','16','17','18','19','20','21','22','23','24','25','26','27','28','29','30','31','32','33','34','35','36','37','38','39','40','41','42','43','44','45','46','47','48','49','50','51','52','53','54','55','56','57','58','59',self.SCHEMA_VERSION):
                 fail('SCHEMA_VERSION', 'Unsupported platform schema version.')
             checksum = self.db.execute("SELECT value FROM platform_meta WHERE key='schema_digest'").fetchone()
             if not checksum or checksum[0] != schema_digest:
                 fail('SCHEMA_VERSION', 'Schema definition changed without a versioned migration.')
             current = int(version[0])
-            for number in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59):
+            for number in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60):
                 extra_sql = Path(__file__).with_name(f'migration_v{number}.sql').read_text()
                 extra_digest = hashlib.sha256(extra_sql.encode()).hexdigest()
                 if current < number:
@@ -256,6 +256,14 @@ class PlatformStore:
             expected_subject_index="CREATE INDEX assertion_subject_revisions ON assertion_revisions(scope_id,json_extract(body_json,'$.subject_id'),assertion_id,revision)"
             if not subject_index or subject_index[0]!=expected_subject_index:
                 fail('SCHEMA_VERSION','Canonical subject lookup index is missing or incompatible.')
+            evidence_index=self.db.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name='evidence_task_epoch'").fetchone()
+            expected_evidence_index="CREATE INDEX evidence_task_epoch ON outbox(scope_id,aggregate_id,aggregate_revision,sequence) WHERE aggregate_type='assertion' AND event_type IN ('evidence.attached','evidence.contribution_withdrawn')"
+            if not evidence_index or evidence_index[0]!=expected_evidence_index:
+                fail('SCHEMA_VERSION','Evidence task epoch index is missing or incompatible.')
+            task_index=self.db.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name='evidence_task_targets'").fetchone()
+            expected_task_index="CREATE INDEX evidence_task_targets ON jobs(scope_id,json_extract(payload_json,'$.assertion_id'),kind,state) WHERE state IN ('queued','running','retry_wait') AND kind IN ('knowledge.embed','knowledge.verify','knowledge.adjudicate')"
+            if not task_index or task_index[0]!=expected_task_index:
+                fail('SCHEMA_VERSION','Direct evidence task target index is missing or incompatible.')
             view=self.db.execute("SELECT sql FROM sqlite_master WHERE type='view' AND name='active_assertion_evidence'").fetchone()
             expected_view=Path(__file__).with_name('migration_v59.sql').read_text().split('CREATE VIEW ',1)[1].strip().rstrip(';')
             if not view or view[0]!='CREATE VIEW '+expected_view:
@@ -415,8 +423,13 @@ class PlatformStore:
                                 [(principal_id, p['workspace_id'], scope_id, permission) for permission in set(permissions)])
 
     def _event(self, scope_id, aggregate_type, aggregate_id, aggregate_revision, event_type, operation_id):
+        if aggregate_type=='assertion' and event_type in ('evidence.attached','evidence.contribution_withdrawn') and not self.db.in_transaction:
+            raise RuntimeError('Evidence events require the enclosing command transaction')
         self.db.execute('INSERT INTO outbox(event_id,scope_id,aggregate_type,aggregate_id,aggregate_revision,event_type,operation_id,created_at) VALUES (?,?,?,?,?,?,?,?)',
                         (identifier(), scope_id, aggregate_type, aggregate_id, aggregate_revision, event_type, operation_id, self.clock()))
+        if aggregate_type=='assertion' and event_type in ('evidence.attached','evidence.contribution_withdrawn'):
+            from .evidence_tasks import changed
+            changed(self,scope_id,aggregate_id,aggregate_revision,event_type)
 
     def record_source(self, session, scope_id, *, system, external_id, content, operation_id,
                       expected_revision=0, external_revision=None, observed_at=None):

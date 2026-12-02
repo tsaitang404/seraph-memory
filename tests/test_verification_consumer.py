@@ -22,6 +22,38 @@ class ConsumerTests(unittest.TestCase):
         review=self.f.client.call('knowledge_review_get',{'assertion_id':self.claim['assertion_id']})
         self.assertEqual(review['status'],'needs_review')
         self.assertEqual(self.f.fixture.store.db.execute('SELECT count(*) FROM acceptances').fetchone()[0],0)
+    def test_evidence_supersession_reconciles_durable_report_over_HTTP_and_next_generation_runs(self):
+        from pathlib import Path
+        import json
+        from seraph_platform.verification_delivery import VerificationDelivery
+        from seraph_platform.worker import PipelineWorker
+        real=self.f.client;f=self.f.fixture;attempts=[]
+        class BeforeSendFailure:
+            binding_id=real.binding_id
+            scope_id=real.scope_id
+            def call(self,name,args):
+                if name=='verification_report':attempts.append(args['job_id']);raise ClientError('CLIENT_TRANSPORT_ERROR')
+                return real.call(name,args)
+        client=BeforeSendFailure();journal=VerificationDelivery(Path(f.temp.name)/'evidence-report.db',client)
+        try:
+            consumer=VerificationConsumer(client,self.evaluator,delivery=journal)
+            with self.assertRaises(ClientError):consumer.run_once()
+            pending=consumer.pending_status();self.assertIsNotNone(journal.pending_report())
+            extra=real.call('source_record',{'system':'consumer','external_id':'extra','content':'Further fictional evidence','operation_id':'extra-source'})
+            real.call('assertion_create',{'body':{'text':'Fictional claim'},'source_id':extra['source_id'],'source_revision':1,'operation_id':'extra-support'})
+            before=f.store.db.total_changes;worker=PipelineWorker(f.store,verification_consumer=consumer)
+            result=worker.step(f.owner,f.scope)
+            self.assertEqual(result['verification']['state'],'superseded');self.assertFalse(result['model_called'])
+            self.assertEqual(f.store.db.total_changes,before);self.assertIsNone(journal.pending_report());self.assertEqual(attempts,[pending['job_id']])
+            saved=json.loads(journal._db.execute('SELECT receipt FROM deliveries').fetchone()[0]);self.assertEqual(saved['state'],'superseded')
+            def evaluate(context,evidence,heartbeat):
+                self.assertIn(self.ref,context['assertion']['evidence'])
+                return {'outcome':'uncertain','confidence':.2,'evidence':[self.ref],'reason':'Synthetic new context remains uncertain'}
+            replacement=VerificationConsumer(real,evaluate,delivery=journal);outcome=replacement.run_once()
+            self.assertEqual(outcome['state'],'reported');self.assertNotEqual(outcome['job_id'],pending['job_id'])
+            self.assertEqual(f.store.db.execute('SELECT count(*) FROM acceptances').fetchone()[0],0)
+        finally:journal.close()
+
     def test_ambiguous_report_retries_exact_request_without_re_evaluation_or_claim(self):
         real=self.f.client;calls=[]
         class LostResponse:

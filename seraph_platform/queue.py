@@ -48,6 +48,8 @@ class JobQueue:
 
     def _input_current(self,scope,kind,payload,versions):
         current=self._versions(scope,versions)
+        from .evidence_tasks import inputs_current
+        if not inputs_current(self.store,scope,kind,payload):return False
         if kind=='index.lexical.v1':
             from .lexical_jobs import inputs_current
             if not inputs_current(self.store,scope,payload):return False

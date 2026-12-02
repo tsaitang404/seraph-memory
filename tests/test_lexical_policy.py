@@ -180,7 +180,7 @@ class LexicalPolicyMigrationTests(unittest.TestCase):
             with self.assertRaises(PlatformError):PlatformStore(path)
         self.assertEqual(snapshot(),before)
         with closing(PlatformStore(path)) as upgraded:
-            self.assertEqual(upgraded.SCHEMA_VERSION,'59');self.assertEqual(path.stat().st_ino,inode)
+            self.assertEqual(upgraded.SCHEMA_VERSION,'60');self.assertEqual(path.stat().st_ino,inode)
             self.assertEqual(upgraded.lexical_startup_status['state'],'verified')
             self.assertEqual(LexicalSchedulePolicy(upgraded).get(h.h.owner,h.h.scope)['revision'],0)
             self.assertEqual(upgraded.db.execute('PRAGMA foreign_key_check').fetchall(),[])

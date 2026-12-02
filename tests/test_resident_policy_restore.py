@@ -53,7 +53,7 @@ class ResidentPolicyRestoreTests(unittest.TestCase):
         finally:db.close()
         upgraded=PlatformStore(path)
         try:
-            self.assertEqual(upgraded.SCHEMA_VERSION,'59');self.assertEqual(path.stat().st_ino,inode)
+            self.assertEqual(upgraded.SCHEMA_VERSION,'60');self.assertEqual(path.stat().st_ino,inode)
             self.assertEqual(upgraded.db.execute('SELECT count(*) FROM resident_summaries').fetchone()[0],1)
             self.assertEqual(ResidentPolicy(upgraded).get(f.agent,f.scope)['revision'],0)
             self.assertEqual(upgraded.db.execute('PRAGMA foreign_key_check').fetchall(),[])

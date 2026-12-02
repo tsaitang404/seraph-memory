@@ -28,6 +28,19 @@ class PipelineVerificationTests(unittest.TestCase):
         self.assertEqual(result['reason'],'VERIFICATION_REPORT_PENDING')
         self.assertEqual(self.native.store.db.total_changes,before)
         self.assertFalse(hasattr(self.f,'request'))
+    def test_proven_evidence_supersession_retires_pending_before_any_new_model_work(self):
+        consumer=VerificationConsumer(self.client,self.f.adapter());consumer._pending={'job_id':'synthetic-fenced','fencing_token':1}
+        reads=[]
+        def reconcile():
+            reads.append('read');consumer._pending=None
+            return {'state':'superseded','job_id':'synthetic-fenced','job_state':'superseded','assessment_applied':False}
+        consumer.reconcile_evidence_change=reconcile
+        before=self.native.store.db.total_changes;result=self.step(self.worker(consumer))
+        self.assertEqual(result['state'],'stepped');self.assertEqual(result['verification']['state'],'superseded')
+        self.assertFalse(result['model_called']);self.assertFalse(result['pipeline_work_performed'])
+        self.assertEqual(self.native.store.db.total_changes,before);self.assertEqual(reads,['read'])
+        self.assertEqual(consumer.pending_status(),{'state':'no_pending_report'})
+
     def test_mismatched_scope_refuses_before_pipeline_work(self):
         consumer=VerificationConsumer(self.client,self.f.adapter())
         consumer.client.scope_id='another-scope'

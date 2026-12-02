@@ -84,7 +84,7 @@ class ReviewTests(RetrievalTests):
     def test_queue_failure_rolls_back_feedback_review_and_receipt(self):
         from unittest.mock import patch
         before=self.store.db.execute('SELECT COUNT(*) FROM outbox').fetchone()[0]
-        with patch('seraph_platform.review.JobQueue._enqueue',side_effect=RuntimeError('synthetic queue failure')):
+        with patch('seraph_platform.queue.JobQueue._enqueue',side_effect=RuntimeError('synthetic queue failure')):
             with self.assertRaises(RuntimeError): self.feedback()
         self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM knowledge_feedback').fetchone()[0],0)
         self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM review_revisions').fetchone()[0],0)

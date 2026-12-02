@@ -29,10 +29,36 @@ class VerificationConsumer:
         result=self.client.call('verification_report',copy.deepcopy(self._pending))
         return self._accept_receipt(result)
 
-    def _accept_receipt(self,result):
+    def _evidence_superseded(self,job):
+        binding=job.get('evidence_binding') if isinstance(job,dict) else None
+        if not isinstance(binding,dict):return False
+        old=binding.get('bound_epoch');current=binding.get('current_epoch');fence=job.get('fencing_token');expected=self._pending.get('fencing_token')
+        return (job.get('id')==self._pending['job_id'] and job.get('kind')=='knowledge.verify'
+                and job.get('state')=='superseded' and 'result' in job and job['result'] is None and 'lease_until' in job and job['lease_until'] is None
+                and type(expected) is int and expected>0 and type(fence) is int and fence>=expected
+                and binding.get('schema')=='seraph.evidence-task-binding/1'
+                and isinstance(job.get('payload'),dict) and type(job['payload'].get('evidence_epoch')) is int and job['payload']['evidence_epoch']==old
+                and type(old) is int and type(current) is int and 0<=old<current<2**63)
+
+    def reconcile_evidence_change(self):
+        """Only a proven terminal evidence supersession retires an old local report."""
+        if self._busy:raise ClientError('CLIENT_BUSY')
+        if self._pending is None and self.delivery is not None:self._pending=self.delivery.pending_report()
+        if self._pending is None:return {'state':'no_pending_report'}
+        self._busy=True
+        try:
+            snapshot=self.client.call('verification_evidence_status',{'job_id':self._pending['job_id']})
+            if not isinstance(snapshot,dict) or snapshot.get('schema')!='seraph.verification-evidence-status/1' or snapshot.get('read_only') is not True or not isinstance(snapshot.get('job'),dict):
+                raise ClientError('CLIENT_RESPONSE_INVALID')
+            job={**snapshot['job'],'evidence_binding':snapshot.get('evidence_binding')}
+            if not self._evidence_superseded(job):return {'state':'unconfirmed','reason':'NO_EVIDENCE_SUPERSESSION_PROOF','job_id':self._pending['job_id']}
+            return self._accept_receipt(job,allow_evidence_superseded=True)
+        finally:self._busy=False
+
+    def _accept_receipt(self,result,*,allow_evidence_superseded=False):
         expected={key:value for key,value in self._pending.items() if key not in ('job_id','fencing_token')}
         if (not isinstance(result,dict) or result.get('id')!=self._pending['job_id']
-                or result.get('fencing_token')!=self._pending['fencing_token']
+                or (result.get('fencing_token')!=self._pending['fencing_token'] and not (allow_evidence_superseded and self._evidence_superseded(result)))
                 or result.get('state') not in ('succeeded','superseded')):
             raise ClientError('CLIENT_RESPONSE_INVALID')
         saved=result.get('result')

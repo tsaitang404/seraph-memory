@@ -6,7 +6,6 @@ import json
 import math
 from .core import fail, revision, text, encode
 from .review import KnowledgeReview
-from .queue import JobQueue
 
 DEFAULTS = {'auto_verify':True, 'verify_below':.65}
 
@@ -63,7 +62,8 @@ class AutomationPolicy:
             operation=f"auto-verify:{scope_id}:{policy['revision']}:{assertion_id}:{state['assertion_revision']}:{state['review_revision']}"
             reason=f"Automatic policy {policy['origin']} revision {policy['revision']}: score below verification threshold."
             rev=review._write(session,scope_id,assertion_id,state['assertion_revision'],'needs_review',None,reason,[],operation)
-            job=JobQueue(self.store)._enqueue(scope_id,kind='knowledge.verify',dedupe_key=f'verify:{assertion_id}:{rev}',
+            from .evidence_tasks import enqueue
+            job=enqueue(self.store,scope_id,kind='knowledge.verify',dedupe_key=f'verify:{assertion_id}:{rev}',
                 payload={'assertion_id':assertion_id,'assertion_revision':state['assertion_revision'],'review_revision':rev},
                 input_versions=[{'type':'assertion','id':assertion_id,'revision':state['assertion_revision']},
                                 {'type':'review','id':assertion_id,'revision':rev}])
