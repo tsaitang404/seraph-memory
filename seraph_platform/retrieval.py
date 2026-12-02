@@ -7,11 +7,11 @@ import base64
 import hashlib
 from itertools import islice
 from functools import lru_cache
-from datetime import datetime, timezone
 import json
 import unicodedata
 from .core import fail, digest
 from .privacy import credential_like_json
+from .retrieval_time import TemporalEligibility
 
 
 def normalized(value):
@@ -257,7 +257,7 @@ class Retrieval:
             sql+=" AND r.scope_id=? AND json_extract(r.body_json,'$.subject_id')=? LIMIT 501";params+=(scope_id,_subject_id)
         # Semantic and structural scans do not match or score lexical terms.
         names=self._entity_names(scope_id,candidates_json) if terms is not None else {}
-        now = datetime.fromtimestamp(self.store.clock(), timezone.utc)
+        validity = TemporalEligibility(self.store.clock())
         found = [];examined=0
         # Reuse only within this transaction snapshot, never across searches.
         # Share with child structural checks, not with another top-level call.
@@ -295,7 +295,7 @@ class Retrieval:
                 continue
             # Imported evidence remains auditable, but must not enter normal Agent recall.
             if credential_like_json(body,row['body_json']):continue
-            if any(body.get(key) and ((datetime.fromisoformat(body[key].replace('Z','+00:00')) > now) if key=='valid_from' else (datetime.fromisoformat(body[key].replace('Z','+00:00')) <= now)) for key in ('valid_from','valid_until')):
+            if not validity.observe(body):
                 continue
             # A lexical miss cannot be returned. Defer the full managed
             # promotion check until cheap canonical filters have passed; matches
