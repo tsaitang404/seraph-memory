@@ -105,7 +105,35 @@ export function createKnowledgeUI({view,call,element,button,message,navigate,sco
   }else kind=field(fields,'反馈类型',select({uncertain:'需要查实',wrong:'内容有误',helpful:'有帮助'},'uncertain'));
   reason=field(fields,assessment?'评估依据':'反馈依据',element('textarea'));reason.required=true;
  }
- async function promote(id){const data=await call('knowledge_detail',{assertion_id:id});const report=await call('promotion_check',{assertion_id:id,assertion_revision:data.record.current_revision});const fields=form('L2 → L3 晋升检查');fields.append(element('p',data.record.body.text));const names={REVIEW_REQUIRED:'尚未完成审核',CONFIDENCE_BELOW_THRESHOLD:'置信度未达到阈值',ENTITY_IDENTITY_UNVERIFIED:'实体身份尚未核实',INDEPENDENT_EVIDENCE_REQUIRED:'独立来源不足',NOT_YET_VALID:'尚未到生效时间',STRUCTURE_REQUIRED:'尚未整理为结构化知识',SOURCE_UNVERIFIED:'来源未核实',EXPIRED:'知识已过有效期'};if(!report.ready){fields.append(element('p','当前不能晋升。保留原有审核规则和阈值，不自动补证或提高置信度。'));for(const reason of report.reasons)fields.append(element('p',names[reason]||reason));return;}fields.append(element('p',`满足当前策略，独立来源 ${report.independent_sources} 个。晋升复用同一知识身份。`));const op=crypto.randomUUID();fields.append(button('确认晋升到 L3',async()=>{const result=await call('knowledge_promote',{assertion_id:id,expected_assertion_revision:data.record.current_revision,expected_acceptance_revision:data.acceptance?.revision||0,operation_id:op});dialog().close();await renderL2();message(result.action==='accepted'||result.action==='promoted'?'已晋升到 L3。':'晋升结果：'+result.action);}));}
+ async function promote(id){
+  const serial=generation,request=++detailRead;
+  let fields=form('L2 → L3 晋升检查');fields.append(element('p','正在读取知识与晋升条件。'));
+  const currentDialog=()=>serial===generation&&request===detailRead&&dialog().open&&dialog().contains(fields);
+  let data,report;
+  try{
+   data=await call('knowledge_detail',{assertion_id:id});if(!currentDialog())return;
+   const r=data?.record,c=data?.acceptance;
+   if(r?.assertion_id!==id||!Number.isInteger(r.revision)||r.revision<1||r.revision!==r.current_revision||typeof data.protected_content!=='boolean'||typeof data.held!=='boolean'||typeof r.body?.text!=='string'||(c!=null&&(!Number.isInteger(c.revision)||c.revision<1)))throw Error('CLIENT_RESPONSE_INVALID');
+   if(data.protected_content||data.held||r.content_suppressed){fields.replaceChildren(element('p','当前知识处于保护或审核隔离状态，不能直接晋升。'));return;}
+   report=await call('promotion_check',{assertion_id:id,assertion_revision:r.revision});
+  }catch(e){if(currentDialog())fields.replaceChildren(element('p',errorText(e.message)));return;}
+  if(!currentDialog())return;
+  const validReport=r=>r?.assertion_id===id&&Number.isInteger(r.assertion_revision)&&r.assertion_revision>=1&&r.current_revision===data.record.revision&&typeof r.ready==='boolean'&&typeof r.enabled==='boolean'&&Array.isArray(r.reasons)&&r.reasons.every(x=>typeof x==='string')&&Number.isInteger(r.independent_sources)&&r.independent_sources>=0;
+  if(!validReport(report)||report.assertion_revision!==data.record.revision){fields.replaceChildren(element('p','晋升报告的身份或版本不匹配，请重新检查。'));return;}
+  if(!report.ready||!report.enabled){fields.replaceChildren(element('p','当前不能晋升，保留现有审核规则与阈值。'));const names={REVIEW_REQUIRED:'尚未完成审核',CONFIDENCE_BELOW_THRESHOLD:'置信度未达到阈值',ENTITY_IDENTITY_UNVERIFIED:'实体身份尚未核实',INDEPENDENT_EVIDENCE_REQUIRED:'独立来源不足',NOT_YET_VALID:'尚未到生效时间',STRUCTURE_REQUIRED:'尚未整理为结构化知识',SOURCE_UNVERIFIED:'来源未核实',STALE_SOURCE:'来源已更新',EXPIRED:'知识已过有效期'};for(const reason of report.reasons)fields.append(element('p',names[reason]||reason));return;}
+  const op=crypto.randomUUID();
+  fields=form('L2 → L3 晋升检查','确认晋升到 L3',async()=>{
+   if(!currentDialog())return;
+   const result=await call('knowledge_promote',{assertion_id:id,expected_assertion_revision:data.record.revision,expected_acceptance_revision:data.acceptance?.revision||0,operation_id:op});
+   if(!currentDialog())return;
+   if(!validReport(result?.report)||!['accepted','unchanged','blocked','disabled','manual_hold','disputed'].includes(result.action))throw Error('CLIENT_RESPONSE_INVALID');
+   if(result.action==='unchanged'&&(!result.report.ready||result.report.assertion_revision!==data.record.revision))throw Error('CLIENT_RESPONSE_INVALID');
+   if(result.action==='accepted'&&(!result.report.ready||result.report.assertion_revision!==data.record.revision||result.acceptance?.assertion_id!==id||result.acceptance?.accepted_revision!==data.record.revision||result.acceptance?.status!=='accepted'||!Number.isInteger(result.acceptance?.acceptance_revision)||result.acceptance.acceptance_revision<1))throw Error('CLIENT_RESPONSE_INVALID');
+   const label={accepted:'已晋升到 L3。',unchanged:'当前版本已经是 L3 接受版。',blocked:'条件已变化，当前未晋升，请重新检查。',disabled:'自动晋升策略已关闭，未晋升。',manual_hold:'知识已被人工暂停，未晋升。',disputed:'原 L3 接受版已进入争议状态，请核对证据。'}[result.action];
+   await refreshEditedWindow(fields,request,renderL2,label);
+  });
+  fields.append(element('p',data.record.body.text),element('p',`当前满足策略，独立来源 ${report.independent_sources} 个。提交时将重新检查全部条件，并复用同一知识身份。`));
+ }
  async function editKnowledge(id,layer='L2',selectedRevision){
   const serial=generation,request=++detailRead;
   let fields=form(layer==='L3'?'修改长期知识（L3）':'修正候选知识（L2）');fields.append(element('p','正在读取知识与版本。'));

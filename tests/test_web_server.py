@@ -38,6 +38,24 @@ class WebsiteTests(unittest.TestCase):
         status,asset,headers=self.request('/evidence-ui.mjs');self.assertEqual(status,200)
         self.assertIn(b'renderEvidenceContributions',asset);self.assertIn('javascript',headers['Content-Type'])
 
+    def test_authenticated_promotion_rechecks_guards_and_pins_acceptance(self):
+        source=self.store.record_source(self.owner,self.scope,system='fixture',external_id='promotion-ui',content='Fictional unverified evidence.',operation_id='promotion-ui-source')
+        claim=self.store.create_assertion(self.owner,self.scope,body={'text':'Fictional promotion claim'},source_id=source['source_id'],source_revision=1,operation_id='promotion-ui-claim')['assertion_id']
+        token,csrf=self.login()
+        def call(name,args):
+            status,raw,_=self.request('/api/call',{'name':name,'arguments':{'scope_id':self.scope,**args}},token=token,csrf=csrf)
+            return status,json.loads(raw)
+        status,body=call('promotion_check',{'assertion_id':claim,'assertion_revision':1})
+        self.assertEqual(status,200);report=body['result'];self.assertEqual(report['assertion_id'],claim);self.assertEqual(report['assertion_revision'],1);self.assertEqual(report['current_revision'],1);self.assertFalse(report['ready'])
+        args=dict(assertion_id=claim,expected_assertion_revision=1,expected_acceptance_revision=0,operation_id='promotion-ui-blocked')
+        status,body=call('knowledge_promote',args)
+        self.assertEqual(status,200);self.assertEqual(body['result']['action'],'blocked');self.assertEqual(body['result']['report']['assertion_id'],claim)
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM acceptances WHERE assertion_id=?',(claim,)).fetchone()[0],0)
+        self.store.accept(self.owner,self.scope,claim,assertion_revision=1,expected_assertion_revision=1,expected_acceptance_revision=0,reason='Synthetic human decision',operation_id='promotion-ui-manual')
+        status,body=call('knowledge_promote',{**args,'operation_id':'promotion-ui-stale'})
+        self.assertEqual(status,400);self.assertEqual(body['error'],'REVISION_CONFLICT')
+        self.assertEqual(self.store.db.execute('SELECT revision FROM acceptances WHERE assertion_id=?',(claim,)).fetchone()[0],1)
+
     def test_authenticated_feedback_and_assessment_pin_versions_and_receipts(self):
         source=self.store.record_source(self.owner,self.scope,system='fixture',external_id='review-ui',content='Fictional review evidence.',operation_id='review-ui-source')
         claim=self.store.create_assertion(self.owner,self.scope,body={'text':'Fictional review claim'},source_id=source['source_id'],source_revision=1,operation_id='review-ui-claim')['assertion_id']
