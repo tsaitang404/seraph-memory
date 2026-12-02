@@ -261,6 +261,7 @@ class Retrieval:
         # the service/store or in a policy/acceptance cache.
         source_provenance = {} if self.store.db.in_transaction else None
         policy_snapshot = {} if self.store.db.in_transaction else None
+        assertion_reads = None
         for row, sources in self._candidate_evidence(sql, params, scope_id, _rows=prefetched):
             examined+=1
             if _promotion_conflicts and examined>500:fail('PROMOTION_CONFLICT_SCAN_LIMIT','Structural counterpart scan exceeds its budget; do not infer absence')
@@ -294,8 +295,13 @@ class Retrieval:
             # promotion check until cheap canonical filters have passed; matches
             # still undergo the same check in this transaction snapshot.
             if layer=='L3' and managed and not _promotion_conflicts:
-                from .promotion import Promotion
-                if not Promotion(self.store).check(session,scope_id,row['id'],assertion_revision=row['revision'],_source_checks=source_checks,_source_provenance=source_provenance,_policy_snapshot=policy_snapshot,_structural_rows=sources.structural_rows() if self.structural_batch else None)['ready']:
+                from .promotion import Promotion,_AssertionReads
+                read_record=None
+                if self.store.db.in_transaction:
+                    if assertion_reads is None:assertion_reads=_AssertionReads(self.store,session,scope_id)
+                    if assertion_reads.valid():
+                        read_record=assertion_reads.capture(row,body,sources((row['id'],row['revision'])))
+                if not Promotion(self.store).check(session,scope_id,row['id'],assertion_revision=row['revision'],_source_checks=source_checks,_source_provenance=source_provenance,_policy_snapshot=policy_snapshot,_structural_rows=sources.structural_rows() if self.structural_batch else None,_read_record=read_record)['ready']:
                     continue
             evidence = []
             for source in sources((row['id'],row['revision'])):

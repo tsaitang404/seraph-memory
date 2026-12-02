@@ -9,6 +9,42 @@ from .queue import JobQueue
 DEFAULTS={'enabled':True,'min_confidence':.95,'min_independent_sources':2,'require_structured':True}
 
 
+class _AssertionReads:
+    """Canonical parent rows may be borrowed only in this unchanged transaction.
+
+    Any scoped source-stop marker retains get_assertion's content suppression
+    path. The fast path is deliberately conservative, including unrelated stops.
+    """
+    def __init__(self,store,session,scope):
+        store._authorize(session,scope,'read')
+        self.store=store;self.session=session;self.scope=scope
+        self.token=store._transaction_token;self.changes=store.db.total_changes
+        self.unblocked=not store.db.execute('SELECT 1 FROM forgetting_source_blocks WHERE scope_id=? LIMIT 1',(scope,)).fetchone()
+
+    def valid(self):
+        return (self.unblocked and self.token is not None and self.store.db.in_transaction
+            and self.store._transaction_token is self.token and self.store.db.total_changes==self.changes)
+
+    def capture(self,row,body,edges):
+        if not self.valid():return None
+        refs=sorted({(edge['source_id'],edge['source_revision']) for edge in edges})
+        return _AssertionRead(self,{'assertion_id':row['id'],'revision':row['revision'],
+            'current_revision':row['current_revision'],'body':body,
+            'evidence':[{'source_id':source,'source_revision':version} for source,version in refs]})
+
+
+class _AssertionRead:
+    """Private promotion input, not a public assertion-detail response."""
+    def __init__(self,context,record):self.context=context;self.record=record
+
+    def resolve(self,store,session,scope,assertion,revision):
+        owner=self.context
+        if (owner.store is store and owner.session is session and owner.scope==scope and owner.valid()
+            and type(revision) is int and revision==self.record['revision'] and assertion==self.record['assertion_id']):
+            return self.record
+        return None
+
+
 class Promotion:
     def __init__(self,store):self.store=store;self.trust=EvidenceTrust(store);self.queue=JobQueue(store)
 
@@ -59,9 +95,12 @@ class Promotion:
             'family':att['origin_family'],'origin_ref':att['origin_ref'],'content_hash':source['content_hash'],
             'roots':sorted(lineage['roots']),'ancestor_families':sorted(lineage['families'])}
 
-    def check(self,session,scope_id,assertion_id,*,assertion_revision=None,_source_checks=None,_source_provenance=None,_policy_snapshot=None,_structural_rows=None):
+    def check(self,session,scope_id,assertion_id,*,assertion_revision=None,_source_checks=None,_source_provenance=None,_policy_snapshot=None,_structural_rows=None,_read_record=None):
         with self.store.transaction():
-            record=self.store.get_assertion(session,scope_id,assertion_id,assertion_revision)
+            record=(_read_record.resolve(self.store,session,scope_id,assertion_id,assertion_revision)
+                    if isinstance(_read_record,_AssertionRead) else None)
+            if record is None:record=self.store.get_assertion(session,scope_id,assertion_id,assertion_revision)
+            else:self.store._authorize(session,scope_id,'read')
             target=record['revision'];key=('promotion',scope_id)
             if _policy_snapshot is not None and key in _policy_snapshot:policy=_policy_snapshot[key]
             else:
