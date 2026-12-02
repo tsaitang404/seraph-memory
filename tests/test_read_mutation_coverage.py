@@ -17,18 +17,18 @@ class MutationCoverageTests(unittest.TestCase):
         f=self.f;before=self.observe();changes=f.reader.db.total_changes
         f.store.record_source(f.owner,f.scope,system='synthetic',external_id='root',content='Synthetic update',expected_revision=1,operation_id='root-two')
         after=self.observe()
-        self.assertEqual(after.changed_tables(before),{'sources','source_revisions','operations','outbox','sqlite_sequence'})
+        self.assertEqual(after.changed_tables(before),{'sources','source_revisions','operations','outbox','sqlite_sequence','read_mutation_events'})
         self.assertEqual(after.schema_digest,before.schema_digest);self.assertEqual(f.reader.db.total_changes,changes)
 
     def test_revocation_has_no_outbox_but_is_observed(self):
         f=self.f;before=self.observe()
         f.store.set_grants(f.owner,f.agent.principal_id,f.scope,[])
-        self.assertEqual(self.observe().changed_tables(before),{'scope_grants'})
+        self.assertEqual(self.observe().changed_tables(before),{'scope_grants','read_mutation_events','sqlite_sequence'})
 
     def test_raw_source_identity_change_has_no_operation_or_outbox(self):
         f=self.f;before=self.observe()
         f.store.db.execute('UPDATE sources SET external_id=? WHERE id=?',('changed-synthetic-root',self.source))
-        self.assertEqual(self.observe().changed_tables(before),{'sources'})
+        self.assertEqual(self.observe().changed_tables(before),{'sources','read_mutation_events','sqlite_sequence'})
 
     def test_entity_write_is_visible_even_when_source_heads_are_unchanged(self):
         f=self.f

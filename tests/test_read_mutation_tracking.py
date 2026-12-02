@@ -84,15 +84,25 @@ class OrdinaryMutationTrackingTests(unittest.TestCase):
             self.assertEqual(other.execute('SELECT name FROM sqlite_master').fetchall(),[('fixture',)])
             self.assertFalse(plan.audit(other)['ordinary_tracking_intact'])
 
-    def test_native_current_schema_is_inspected_without_installing_or_writing(self):
+    def test_retention_is_bounded_and_pruned_sequence_cannot_be_reintroduced(self):
+        from seraph_platform.read_mutation_tracking import RETENTION_EVENTS
+        self.db.execute('BEGIN')
+        self.db.executemany('INSERT INTO parent VALUES (?,?)',((i,'synthetic retention') for i in range(RETENTION_EVENTS+4)))
+        self.db.commit()
+        self.assertEqual(self.db.execute('SELECT count(*),min(sequence),max(sequence) FROM read_mutation_events').fetchone(),(RETENTION_EVENTS,5,RETENTION_EVENTS+4))
+        with self.assertRaises(sqlite3.IntegrityError):self.db.execute("INSERT INTO read_mutation_events VALUES (1,'parent','INSERT')")
+        with self.assertRaises(sqlite3.IntegrityError):self.db.execute('DELETE FROM read_mutation_events')
+        self.assertTrue(self.plan.audit(self.db)['ordinary_tracking_intact'])
+
+    def test_native_current_schema_tracking_is_inspected_without_writing(self):
         from seraph_platform import PlatformStore
         with closing(PlatformStore(Path(self.temp.name)/'native.db')) as store:
             with closing(store.open_reader()) as reader,reader.transaction(read_only=True):
                 before=reader.db.total_changes
                 plan=OrdinaryMutationPlan.inspect(reader.db)
-                expected={row[1] for row in reader.db.execute('PRAGMA main.table_list') if row[0]=='main' and row[2]=='table' and not row[1].startswith('sqlite_')}
+                expected={row[1] for row in reader.db.execute('PRAGMA main.table_list') if row[0]=='main' and row[2]=='table' and not row[1].startswith('sqlite_') and row[1]!='read_mutation_events'}
                 self.assertEqual(set(plan.tables),expected);self.assertGreater(len(plan.tables),100)
-                self.assertFalse(plan.audit(reader.db)['ordinary_tracking_intact']);self.assertEqual(reader.db.total_changes,before)
+                self.assertTrue(plan.audit(reader.db)['ordinary_tracking_intact']);self.assertEqual(reader.db.total_changes,before)
 
     def test_journal_insert_does_not_replace_native_last_insert_rowid(self):
         self.db.execute("INSERT INTO parent VALUES (1,'synthetic')")

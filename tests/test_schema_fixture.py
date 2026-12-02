@@ -1,4 +1,17 @@
 """Remove newer extension tables when constructing historical synthetic schemas."""
+import re
+from pathlib import Path
+import seraph_platform
+
+_MUTATION_SQL=(Path(seraph_platform.__file__).parent/'migration_v63.sql').read_text()
+READ_MUTATION_OBJECTS={a or b for a,b in re.findall(r'CREATE (?:TABLE|TRIGGER) (?:(?:"([^"]+)")|([A-Za-z_][A-Za-z0-9_]*))',_MUTATION_SQL)}
+
+def without_read_mutation_schema(connection):
+    for name in READ_MUTATION_OBJECTS-{'read_mutation_events'}:
+        connection.execute('DROP TRIGGER IF EXISTS "'+name.replace('"','""')+'"')
+    connection.execute('DROP TABLE IF EXISTS read_mutation_events')
+    connection.execute("DELETE FROM platform_meta WHERE key='migration_63_digest'")
+
 LEXICAL_TABLES={'lexical_documents','lexical_fts','lexical_fts_data','lexical_fts_idx','lexical_fts_docsize','lexical_fts_config','lexical_index_meta','lexical_canonical_generation'}
 LEXICAL_POLICY_TABLES={'lexical_policy_revisions','lexical_policy_heads','lexical_schedule_state'}
 
@@ -18,6 +31,7 @@ READ_EVIDENCE_OBJECTS=READ_EVIDENCE_TABLES|{'sqlite_autoindex_read_evidence_payl
 }|{'read_evidence_'+kind+'_'+operation+'_dirty' for kind in ('payload','generation') for operation in ('insert','update','delete')}
 
 def without_read_evidence_schema(connection):
+    without_read_mutation_schema(connection)
     for name, in connection.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'read_evidence_%'").fetchall():
         connection.execute('DROP TRIGGER '+name)
     for name in READ_EVIDENCE_TABLES:connection.execute('DROP TABLE IF EXISTS '+name)

@@ -22,10 +22,10 @@ class MutationProbeTests(unittest.TestCase):
         f=self.f;before=MutationInventory.capture(f.reader)
         with MutationProbe(f.store) as probe:
             result=self.revise();events=probe.events()
-            self.assertEqual(Counter(events),{('sources','UPDATE'):1,('source_revisions','INSERT'):1,('outbox','INSERT'):1,('operations','INSERT'):1})
+            self.assertEqual(Counter(events),{('sources','UPDATE'):1,('source_revisions','INSERT'):1,('outbox','INSERT'):1,('operations','INSERT'):1,('read_mutation_events','INSERT'):4})
             self.assertEqual(self.revise(),result);self.assertEqual(probe.events(),events);self.assertTrue(probe.schema_unchanged())
         changed=MutationInventory.capture(f.reader).changed_tables(before)
-        self.assertEqual(changed,{'sources','source_revisions','outbox','operations','sqlite_sequence'})
+        self.assertEqual(changed,{'sources','source_revisions','outbox','operations','sqlite_sequence','read_mutation_events'})
         self.assertEqual({name for name,_ in events},changed-{'sqlite_sequence'})
         self.assertEqual(f.store.db.execute('SELECT name FROM sqlite_temp_master').fetchall(),[])
 

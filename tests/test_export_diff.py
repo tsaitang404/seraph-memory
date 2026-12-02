@@ -68,6 +68,12 @@ class ExportDiffTests(unittest.TestCase):
         self.assertEqual(table['changes'][0]['changed_columns'],['current_revision'])
         self.assertNotIn('Changed private contents',json.dumps(report))
 
+    def test_bounded_mutation_journal_is_runtime_not_business_append_only_history(self):
+        from seraph_platform.export_diff import category,_append_only
+        self.assertEqual(category('read_mutation_events'),'runtime_and_audit')
+        protected=_append_only(self.store.db)
+        self.assertNotIn('read_mutation_events',protected);self.assertIn('source_revisions',protected)
+
     def test_unknown_extension_tables_and_blobs_require_review_without_payload_leakage(self):
         self.store.db.execute('CREATE TABLE custom_aux(id INTEGER PRIMARY KEY,value BLOB)')
         before=Path(self.f.f.temp.name)/'extension-before'

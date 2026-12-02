@@ -16,7 +16,7 @@ from .frozen_export import verify,file_sha,sha,DB,MANIFEST
 
 SCHEMA='seraph.frozen-export-diff/1'
 SECURITY={'workspaces','principals','scopes','scope_grants'}
-RUNTIME={'jobs','outbox','outbox_deliveries','pipeline_cursors','scope_maintenance_heads','scope_maintenance_revisions','sqlite_sequence','sqlite_stat1','sqlite_stat4','operations'}
+RUNTIME={'read_mutation_events','jobs','outbox','outbox_deliveries','pipeline_cursors','scope_maintenance_heads','scope_maintenance_revisions','sqlite_sequence','sqlite_stat1','sqlite_stat4','operations'}
 CONFIG={'model_configurations','model_configuration_heads','skill_heads','skill_revisions','automation_policy_heads','automation_policy_revisions','promotion_policy_heads','promotion_policy_revisions'}
 PROVENANCE={'sources','source_revisions','l1_archives','session_snapshots','session_snapshot_parts','import_batches','import_items','trilium_notes'}
 LEGACY={'legacy_refs','legacy_fact_entity_links','trilium_bindings','legacy_tool_facts','legacy_tool_fact_parts','legacy_fact_edits','legacy_fact_edit_parts','legacy_fact_withdrawals','legacy_fact_withdrawal_sources','legacy_fact_superseded_sources','legacy_http_revisions','legacy_http_heads'}

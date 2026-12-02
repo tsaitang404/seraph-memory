@@ -1,14 +1,15 @@
 """Persistent ordinary-table tracking SQL plan, never automatic installation.
 
-No writer/service currently installs this plan. FTS virtual/shadow tables and
-SQLite bookkeeping are explicitly outside its coverage. A later versioned
-migration and independent FTS observation are required before incremental reads.
+Schema 63 pins installation through its versioned migration. FTS virtual/shadow tables and
+SQLite bookkeeping are explicitly outside its coverage. Independent FTS observation and bounded change checkpoints are still required
+before incremental reads.
 """
 from dataclasses import dataclass
 
 _TABLE='read_mutation_events'
 _PREFIX='read_mutation_track_'
-_GUARDS=('read_mutation_events_no_update','read_mutation_events_no_delete','read_mutation_events_no_replace')
+RETENTION_EVENTS=65536
+_GUARDS=('read_mutation_events_no_update','read_mutation_events_no_delete','read_mutation_events_no_replace','read_mutation_events_trim')
 JOURNAL_SQL='''CREATE TABLE read_mutation_events (
  sequence INTEGER PRIMARY KEY AUTOINCREMENT CHECK(typeof(sequence)='integer' AND sequence>0),
  table_name TEXT NOT NULL CHECK(typeof(table_name)='text' AND length(table_name)>0),
@@ -21,9 +22,10 @@ def _literal(value):return "'"+value.replace("'","''")+"'"
 
 
 def _guards():
-    for operation in ('UPDATE','DELETE'):
-        yield _GUARDS[0 if operation=='UPDATE' else 1],f"CREATE TRIGGER {_GUARDS[0 if operation=='UPDATE' else 1]} BEFORE {operation} ON {_TABLE} BEGIN SELECT RAISE(ABORT,'Mutation history is immutable.'); END"
-    yield _GUARDS[2],f"CREATE TRIGGER {_GUARDS[2]} BEFORE INSERT ON {_TABLE} WHEN EXISTS(SELECT 1 FROM {_TABLE} WHERE sequence=NEW.sequence) BEGIN SELECT RAISE(ABORT,'Mutation history is immutable.'); END"
+    yield _GUARDS[0],f"CREATE TRIGGER {_GUARDS[0]} BEFORE UPDATE ON {_TABLE} BEGIN SELECT RAISE(ABORT,'Mutation history is immutable.'); END"
+    yield _GUARDS[1],f"CREATE TRIGGER {_GUARDS[1]} BEFORE DELETE ON {_TABLE} WHEN OLD.sequence>COALESCE((SELECT MAX(sequence) FROM {_TABLE}),0)-{RETENTION_EVENTS} BEGIN SELECT RAISE(ABORT,'Retained mutation history is immutable.'); END"
+    yield _GUARDS[2],f"CREATE TRIGGER {_GUARDS[2]} BEFORE INSERT ON {_TABLE} WHEN NEW.sequence!=-1 AND NEW.sequence<=COALESCE((SELECT MAX(sequence) FROM {_TABLE}),0) BEGIN SELECT RAISE(ABORT,'Mutation history only appends.'); END"
+    yield _GUARDS[3],f"CREATE TRIGGER {_GUARDS[3]} AFTER INSERT ON {_TABLE} BEGIN DELETE FROM {_TABLE} WHERE sequence<=NEW.sequence-{RETENTION_EVENTS}; END"
 
 
 def _tracking(tables):
