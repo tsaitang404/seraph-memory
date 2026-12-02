@@ -53,7 +53,8 @@ class SourceRefreshSlot:
 
     def statistics(self):
         return dict(entries=int(self._state is not None),accounted_bytes=self._bytes,max_bytes=self.max_bytes,
-                    hits=self._hits,refreshes=self._refreshes,captures=self._captures,fallbacks=self._fallbacks,oversized=self._oversized)
+                    hits=self._hits,refreshes=self._refreshes,captures=self._captures,fallbacks=self._fallbacks,oversized=self._oversized,
+                    codec=self._state.projection.codec if self._state is not None else None)
 
     def get(self,api,session,scope_id,*,query,query_digest,min_confidence):
         api.store._authorize(session,scope_id,'read')

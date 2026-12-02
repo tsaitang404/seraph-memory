@@ -7,6 +7,7 @@ from .reader_version import ReaderDatabaseVersion
 from .read_source_impact import SourceEvidenceDependencies
 from .read_result_merge import merge_revalidated
 from .read_result_proofs import EncodedBlockFacts
+from .read_result_codec import preferred_codec
 
 
 @dataclass(frozen=True,slots=True)
@@ -30,7 +31,7 @@ class L2SourceRefresh:
         if (type(query) is not str or not query.strip() or len(query)>500
             or min_confidence is not None and (type(min_confidence) not in (int,float) or not math.isfinite(min_confidence) or not 0<=min_confidence<=1)):
             raise ValueError('Use a canonical lexical query and confidence threshold.')
-        cache=L2ResultProjections(max_bytes=max_bytes)
+        cache=L2ResultProjections(max_bytes=max_bytes,compression_codec=preferred_codec())
         dependencies=SourceEvidenceDependencies.capture(api.store,session,scope_id)
         if dependencies is None:return None
         terms=tuple(dict.fromkeys(normalized(query).split()));windows=[]

@@ -1,7 +1,8 @@
 """Pure sorted result replacement; never publishes a newer snapshot."""
 from dataclasses import dataclass,replace
-import hashlib,json,sys,zlib
-from .retrieval_projection import _Projection,ProjectionUnavailable,L2ResultProjections,_MAX_RAW_BLOCK,_COMPRESSION_LEVEL
+import hashlib,json,sys
+from .retrieval_projection import _Projection,ProjectionUnavailable,L2ResultProjections,_MAX_RAW_BLOCK
+from .read_result_codec import COMPRESSED_CODECS
 from .read_result_encoding import encode_result_batch
 
 
@@ -41,7 +42,7 @@ def merge_revalidated(prior,selected,records,*,max_bytes,max_work_bytes=16*1024*
     work=512+sys.getsizeof(selected_set)+sum(sys.getsizeof(key) for key in selected_set)+sys.getsizeof(replacement_ids)+sys.getsizeof(replacements)
     if work>max_work_bytes:return None
     bounds=prior._validated_offsets()
-    if prior.codec not in ('json','zlib'):raise ProjectionUnavailable('Unknown projection codec.')
+    if prior.codec not in ('json',*COMPRESSED_CODECS):raise ProjectionUnavailable('Unknown projection codec.')
     from .read_result_proofs import ResultBlockProofs,identifier_fingerprint
     proofs=block_proofs if type(block_proofs) is ResultBlockProofs and block_proofs.matches(prior) else None
     changed_fingerprints={identifier_fingerprint(key) for key in selected} if proofs is not None else set()
@@ -50,7 +51,7 @@ def merge_revalidated(prior,selected,records,*,max_bytes,max_work_bytes=16*1024*
     output_facts=[] if _with_facts and proofs is not None else None;facts_cost=512
     encoder=json.JSONEncoder(ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False)
     blocks=[];lengths=[];offsets=[0];batch=[];count=0
-    cost=512+(sys.getsizeof(prior.dictionary) if prior.codec=='zlib' else 0)
+    cost=512+(sys.getsizeof(prior.dictionary) if prior.codec in COMPRESSED_CODECS else 0)
     digest=hashlib.sha256();digest.update(b'[')
     original_digest=hashlib.sha256();original_digest.update(b'[')
     seen=set();work+=sys.getsizeof(seen);last=None;original_count=0
@@ -73,9 +74,9 @@ def merge_revalidated(prior,selected,records,*,max_bytes,max_work_bytes=16*1024*
         if not batch:return
         raw=encode_result_batch(batch,encoder).encode()
         if len(raw)>_MAX_RAW_BLOCK or work+len(raw)>max_work_bytes:raise _BudgetExceeded()
-        if prior.codec=='zlib':
-            if template is None:template=zlib.compressobj(_COMPRESSION_LEVEL,zdict=prior.dictionary)
-            data=L2ResultProjections._compress(raw,prior.dictionary,template=template)
+        if prior.codec in COMPRESSED_CODECS:
+            if template is None:template=L2ResultProjections._template(prior.dictionary,codec=prior.codec)
+            data=L2ResultProjections._compress(raw,prior.dictionary,template=template,codec=prior.codec)
         else:data=raw
         append_block(raw,data,len(batch),rows=batch);batch.clear()
     def emit(row):
