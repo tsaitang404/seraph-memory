@@ -39,27 +39,33 @@ class _Projection:
         except (ValueError,OverflowError,TypeError,OSError):return False
         return now>=self.evaluated_at and (self.next_transition is None or now<self.next_transition)
 
+    def raw_block(self, index):
+        try:
+            if len(self.raw_lengths)!=len(self.batches):raise ValueError('Block metadata')
+            expected=self.raw_lengths[index]
+            if type(expected) is not int or not 2<=expected<=_MAX_RAW_BLOCK:raise ValueError('Block bound')
+            data=self.batches[index]
+            if self.codec=='zlib':
+                decoder=zlib.decompressobj(zdict=self.dictionary)
+                raw=decoder.decompress(data,expected+1)
+                if len(raw)!=expected or not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:raise ValueError('Incomplete block')
+            elif self.codec=='json':raw=data
+            else:raise ValueError('Unknown codec')
+            if len(raw)!=expected:raise ValueError('Block length')
+            return raw
+        except (zlib.error,ValueError,TypeError,IndexError):
+            raise ProjectionUnavailable('Projection decode failed.') from None
+
     def page(self, offset, limit):
         # At most three independent blocks for the native 100-record page.
         first=offset//64;last=min(len(self.batches),(offset+limit+63)//64)
         decoded=[]
         try:
-            if len(self.raw_lengths)!=len(self.batches):raise ValueError('Block metadata')
             for index in range(first,last):
-                expected=self.raw_lengths[index]
-                if type(expected) is not int or not 2<=expected<=_MAX_RAW_BLOCK:raise ValueError('Block bound')
-                data=self.batches[index]
-                if self.codec=='zlib':
-                    decoder=zlib.decompressobj(zdict=self.dictionary)
-                    raw=decoder.decompress(data,expected+1)
-                    if len(raw)!=expected or not decoder.eof or decoder.unused_data or decoder.unconsumed_tail:raise ValueError('Incomplete block')
-                elif self.codec=='json':raw=data
-                else:raise ValueError('Unknown codec')
-                if len(raw)!=expected:raise ValueError('Block length')
-                values=json.loads(raw)
+                values=json.loads(self.raw_block(index))
                 if type(values) is not list or len(values)!=min(64,self.record_count-index*64):raise ValueError('Block records')
                 decoded.extend(values)
-        except (zlib.error,ValueError,TypeError,UnicodeError):
+        except (ValueError,TypeError,UnicodeError):
             raise ProjectionUnavailable('Projection decode failed.') from None
         start=offset%64
         return decoded[start:start+limit]
@@ -70,18 +76,22 @@ class L2ResultProjections:
         if type(max_bytes) is not int or not 1<=max_bytes<=64*1024*1024 or type(max_entries) is not int or not 1<=max_entries<=16:
             raise ValueError('Use bounded native projection budgets.')
         self.max_bytes=max_bytes;self.max_entries=max_entries
-        self._entries=OrderedDict();self._bytes=0;self._version=None
+        self._entries=OrderedDict();self._bytes=0;self._version=None;self._rebuild_hint=None;self._reused_blocks=0
         self._hits=0;self._misses=0;self._oversized=0;self._version_invalidations=0;self._time_invalidations=0;self._compression_attempts=0;self._decode_failures=0
 
     def clear(self):
-        self._entries.clear();self._bytes=0;self._version=None
+        self._entries.clear();self._bytes=0;self._version=None;self._rebuild_hint=None
 
     def statistics(self):
-        return dict(hits=self._hits,misses=self._misses,oversized=self._oversized,version_invalidations=self._version_invalidations,time_invalidations=self._time_invalidations,entries=len(self._entries),accounted_bytes=self._bytes,max_bytes=self.max_bytes,compression_attempts=self._compression_attempts,compressed_entries=sum(entry.codec=='zlib' for entry in self._entries.values()),decode_failures=self._decode_failures)
+        return dict(hits=self._hits,misses=self._misses,oversized=self._oversized,version_invalidations=self._version_invalidations,time_invalidations=self._time_invalidations,entries=len(self._entries),accounted_bytes=self._bytes+(self._rebuild_hint[1].cost if self._rebuild_hint else 0),rebuild_hints=int(self._rebuild_hint is not None),reused_blocks=self._reused_blocks,max_bytes=self.max_bytes,compression_attempts=self._compression_attempts,compressed_entries=sum(entry.codec=='zlib' for entry in self._entries.values()),decode_failures=self._decode_failures)
 
     def get(self, key, version, timestamp):
         if self._version is not None and not version.matches_prior(self._version):
+            # Retain at most one bounded byte-only rebuild hint, never a hit.
+            # New canonical eligibility and encoding must run before reuse.
+            prior=self._entries.get(key)
             self._version_invalidations+=1;self.clear()
+            if prior is not None and prior.codec=='zlib':self._rebuild_hint=(key,prior)
         entry=self._entries.get(key)
         if entry is None:
             self._misses+=1;return None
@@ -113,6 +123,16 @@ class L2ResultProjections:
     def put(self, key, version, validity, records):
         if not version.active():return None
         if self._version is not None and not version.matches_prior(self._version):self.clear()
+        hint=self._rebuild_hint[1] if self._rebuild_hint is not None and self._rebuild_hint[0]==key else None
+        self._rebuild_hint=None
+        def compressed_block(raw, dictionary, index, template):
+            if hint is not None and hint.dictionary==dictionary and index<len(hint.batches):
+                try:
+                    if hint.raw_block(index)==raw:
+                        self._reused_blocks+=1
+                        return hint.batches[index]
+                except ProjectionUnavailable:pass
+            return self._compress(raw,dictionary,template=template)
         encoded=[];lengths=[];cost=512;count=0;codec='json';dictionary=b'';sources=Counter();template=None
         result=hashlib.sha256();result.update(b'[');iterator=iter(records)
         if cost>self.max_bytes:
@@ -138,14 +158,14 @@ class L2ResultProjections:
                     dictionary=b''.join(encoder.encode(sid).encode('utf-8') for sid in sorted(sources,key=lambda sid:(sources[sid],sid)))[-32768:]
                     template=zlib.compressobj(_COMPRESSION_LEVEL,zdict=dictionary)
                     sources.clear();cost=512+sys.getsizeof(dictionary);compressed=[]
-                    for block,size in zip(encoded,lengths):
-                        data=self._compress(block,dictionary,template=template);cost+=self._cost(data,size)
+                    for index,(block,size) in enumerate(zip(encoded,lengths)):
+                        data=compressed_block(block,dictionary,index,template);cost+=self._cost(data,size)
                         if cost>self.max_bytes:
                             self._oversized+=1;return None
                         compressed.append(data)
                     encoded=compressed
             else:
-                data=self._compress(raw,dictionary,template=template);cost+=self._cost(data,raw_length)
+                data=compressed_block(raw,dictionary,len(encoded),template);cost+=self._cost(data,raw_length)
                 if cost>self.max_bytes:
                     self._oversized+=1;return None
                 encoded.append(data)

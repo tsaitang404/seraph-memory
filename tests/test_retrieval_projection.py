@@ -185,6 +185,70 @@ class ProjectionTests(unittest.TestCase):
         raw=b'synthetic body'*100;dictionary=b'synthetic dictionary'
         self.assertEqual(L2ResultProjections._compress(raw,dictionary,template=Unavailable()),L2ResultProjections._compress(raw,dictionary))
 
+    def stale_block_fixture(self):
+        from seraph_platform.reader_version import ReaderDatabaseVersion
+        from seraph_platform.retrieval_time import TemporalEligibility
+        cache=L2ResultProjections(max_bytes=16384)
+        rows=[{'id':i,'body':{'text':'中文'*1000},'evidence':[{'source_id':'shared-source','source_revision':1}]} for i in range(129)]
+        with self.reader.transaction(read_only=True):
+            entry=cache.put(('fixture','blocks'),ReaderDatabaseVersion.capture(self.reader),TemporalEligibility(self.reader.clock()),rows)
+        self.assertEqual(entry.codec,'zlib')
+        self.f.store.record_source(self.f.admin,self.f.scope,system='test',external_id='unrelated-block-test-'+str(self.f.store.db.total_changes),content='Synthetic unrelated commit',operation_id='unrelated-block-test-'+str(self.f.store.db.total_changes))
+        return cache,rows,entry
+
+    def test_invalidated_bytes_are_not_hits_but_identical_canonical_blocks_are_reused(self):
+        from seraph_platform.reader_version import ReaderDatabaseVersion
+        from seraph_platform.retrieval_time import TemporalEligibility
+        cache,rows,old=self.stale_block_fixture()
+        with self.reader.transaction(read_only=True):
+            version=ReaderDatabaseVersion.capture(self.reader)
+            self.assertIsNone(cache.get(('fixture','blocks'),version,self.reader.clock()))
+            stats=cache.statistics();self.assertEqual(stats['entries'],0);self.assertEqual(stats['rebuild_hints'],1)
+            self.assertEqual(stats['accounted_bytes'],old.cost);self.assertLessEqual(stats['accounted_bytes'],cache.max_bytes)
+            with patch.object(cache,'_compress',side_effect=AssertionError('Identical blocks need no compression')):
+                entry=cache.put(('fixture','blocks'),version,TemporalEligibility(self.reader.clock()),rows)
+            self.assertEqual(entry.result_hash,old.result_hash);self.assertEqual(entry.page(63,65),rows[63:128])
+        self.assertEqual(cache.statistics()['reused_blocks'],3);self.assertEqual(cache.statistics()['rebuild_hints'],0)
+        self.assertEqual(self.reader.db.total_changes,0)
+
+    def test_changed_or_corrupt_block_is_rebuilt_while_identical_neighbors_are_reused(self):
+        from dataclasses import replace
+        from seraph_platform.reader_version import ReaderDatabaseVersion
+        from seraph_platform.retrieval_time import TemporalEligibility
+        from seraph_platform.retrieval import results_digest
+        for mode in ('changed','corrupt'):
+            with self.subTest(mode=mode):
+                cache,rows,old=self.stale_block_fixture()
+                if mode=='changed':rows[70]={'id':70,'body':{'text':'Different synthetic content'},'evidence':rows[70]['evidence']}
+                else:cache._entries[('fixture','blocks')]=replace(old,batches=(b'invalid',*old.batches[1:]))
+                with self.reader.transaction(read_only=True):
+                    version=ReaderDatabaseVersion.capture(self.reader);self.assertIsNone(cache.get(('fixture','blocks'),version,self.reader.clock()))
+                    with patch.object(cache,'_compress',wraps=cache._compress) as compress:
+                        entry=cache.put(('fixture','blocks'),version,TemporalEligibility(self.reader.clock()),rows)
+                    self.assertEqual(compress.call_count,1)
+                self.assertEqual(entry.result_hash,results_digest(rows));self.assertEqual(entry.page(0,100),rows[:100])
+                self.assertEqual(cache.statistics()['reused_blocks'],2)
+
+    def test_rebuild_hint_is_key_bound_and_explicit_clear_releases_it(self):
+        from seraph_platform.reader_version import ReaderDatabaseVersion
+        from seraph_platform.retrieval_time import TemporalEligibility
+        cache,rows,old=self.stale_block_fixture()
+        with self.reader.transaction(read_only=True):
+            version=ReaderDatabaseVersion.capture(self.reader);cache.get(('fixture','blocks'),version,self.reader.clock())
+            with patch.object(cache,'_compress',wraps=cache._compress) as compress:
+                entry=cache.put(('different-principal','blocks'),version,TemporalEligibility(self.reader.clock()),rows)
+            self.assertEqual(compress.call_count,3);self.assertEqual(cache.statistics()['reused_blocks'],0)
+        cache.clear();self.assertEqual(cache.statistics()['accounted_bytes'],0);self.assertIsNone(cache._rebuild_hint)
+
+    def test_native_rebuild_rechecks_eligibility_before_reusing_identical_bytes(self):
+        self.compressed_native()
+        self.f.store.record_source(self.f.admin,self.f.scope,system='test',external_id='unrelated-native',content='Synthetic unrelated source',operation_id='unrelated-native')
+        with patch.object(self.fast,'_eligible',wraps=self.fast._eligible) as scan:
+            with patch.object(self.fast._projection,'_compress',side_effect=AssertionError('Rechecked identical bytes can reuse compression')):
+                self.assertEqual(self.read(),self.read(self.reference))
+            self.assertEqual(scan.call_count,1)
+        self.assertGreater(self.fast._projection.statistics()['reused_blocks'],0)
+
     def compressed_native(self):
         for i in range(4):self.f.add('memory compressed '+str(i)+' 文'*5000)
         self.fast._projection=L2ResultProjections(max_bytes=4096)
