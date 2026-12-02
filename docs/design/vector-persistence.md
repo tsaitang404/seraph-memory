@@ -844,3 +844,11 @@ Retrieval仍先解析原生body_json，并使用新credential_like_json(body,exa
 实际6517341基线与当前源码同库：一万事实/一万实体，每100事实共享来源、无候选索引，暖单读取进程、三次计时。L2全命中中位396.934→350.270ms；单条命中94.584→91.237ms。完整结果/游标摘要一致、SQL均1491/27条、查询total_changes零增长。报告json-credential-prefilter-10000.json SHA-256 0ffccaaf97157c2d3ef0ab44012523499b28d9cc0bb3ecdb48469a68a06e7643；报告内旧版evidence_queries计数模式不识别active_assertion_evidence，不能把其中0当作实际无证据查询，本轮不以此计数推论。基准仅核对读取连接零写入，未宣称该工具执行了全表inventory对账。
 
 验证收据json-credential-prefilter-validation.json SHA-256 110796ba497079be7689522c0c745dabf38835079826c504a47806ab665a99d6，绑定代码/用例、初始/最终日志、profile及基准摘要；新旧检索模块摘要已分别核对实际源码/git。固定基线→当前顺序、其他负载未隔离，不是p95或HTTP并发；350.270ms仍超过300ms，先前一万条HTTP的503未在此修改后重新验收，容量门槛仍false。未打包、安装、推送、改变线上/Hermes/权限或调用真实模型。
+
+## 069b090 后的一万条 HTTP 复验与证据查询计数修正
+
+重新使用当前生产模块完整生成一万断言/一万实体，十HTTP读取者、单执行位、候选索引、每案例三轮。报告http-core60-10000-json-prefilter-revalidation.json：90次计时请求86次成功且完整结果/游标匹配原生读取，L2全命中26成功/4次HTTP503 SERVER_BUSY（预热另2次失败），成功请求p95=5466.107ms；L2单条和L3单条均30成功/0失败，p95分别250.785/266.651ms。基准按真实失败保存报告并退出1，不将“完成压测”视为验收通过。
+
+全表inventory保持、读取阶段零写入、未认证拒绝；回读核对支架SHA及每个生产模块SHA与实际文件相等。报告SHA-256 2276f8408b67444bf5efe7a26f2b44ec1fa75a83e0f191c58d7dc939b779e20c。该报告与修改前是分别生成的同构语料、固定先后顺序、每案例仅30样本、其他机器负载未隔离；不能仅以7次变4次失败认定统计性改善或问题解决。大范围查询仍不满足300ms与全部请求成功要求，capacity_gate_passed=false。
+
+同时修正scripts/benchmark_lexical_retrieval.py的SQL计数器：识别当前CROSS JOIN active_assertion_evidence v批量来源查询，保留旧assertion_evidence模式供基线版本对照。新增真实隔离子进程回归在256条全命中读取观察到2次128批次查询，单条命中1次，前后版本均符合，完整结果摘要相同；基准协议5项通过，日志evidence-query-counter-tests.txt。旧封存报告内evidence_queries=0不回改，也不能解读为无需证据读取。本轮只有基准计数、测试与验证记录变化，没有生产代码、新包、安装、推送、线上/Hermes或真实模型变更。

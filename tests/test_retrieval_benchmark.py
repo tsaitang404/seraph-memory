@@ -46,3 +46,19 @@ class BenchmarkProtocolTests(unittest.TestCase):
                         '--baseline','HEAD','--output',str(output),*options],capture_output=True,text=True)
                     self.assertEqual(result.returncode,2)
                     self.assertFalse(output.exists())
+
+    def test_actual_active_evidence_view_counts_batches_and_selective_fetches(self):
+        import json,os
+        root=Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory(dir=root/'artifacts/retrieval-capacity') as folder:
+            output=Path(folder)/'report.json'
+            result=subprocess.run([sys.executable,'-B',str(root/'scripts/benchmark_lexical_retrieval.py'),
+                '--baseline','HEAD','--rows','256','--entities','256','--facts-per-source','100','--repeats','1',
+                '--cases','L2_broad,L2_selective','--output',str(output)],cwd=root,
+                env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1'},capture_output=True,text=True,timeout=60)
+            self.assertEqual(result.returncode,0,result.stderr)
+            report=json.loads(output.read_text());self.assertTrue(report['comparable_result_digests_equal'])
+            for label in ('before','after'):
+                self.assertEqual(report[label]['cases']['L2_broad']['sql']['evidence_queries'],2)
+                self.assertEqual(report[label]['cases']['L2_selective']['sql']['evidence_queries'],1)
+                self.assertEqual(report[label]['cases']['L2_broad']['result_total'],256)
