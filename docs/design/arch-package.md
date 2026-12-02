@@ -366,3 +366,8 @@ makepkg归档内Python运行1889项，1876通过/13既有可选跳过；Trilium1
 配合本机既有/opt/hermes-agent及其venv解释器，另完成11项Hermes和Trilium后端/编辑器合成宿主集成，无跳过；87个平台模块来源核实为解包目录。不是fresh soul采样，不读取真实业务配置/记忆或调用真实模型。主要证据：build84-console.txt、package84-validation.txt、package84-extracted-tests.json、package84-compatibility.json、83→84 upgrade verification和package84-runtime-validation.txt，位于artifacts/packaging。
 
 83源码/包/验收收据摘要再次核对未变。完成验证后仅清理本次makepkg的src/pkg缓存，源归档、包、日志和收据保留。没有pacman安装、推送、线上切换、身份/权限或Hermes配置变更。容量门槛仍未通过（广泛L2十万条约2.13秒、广泛L3一万条约5.04秒的本地暖样本，不同语料/测法），真实中文/模型/HTTP并发、证据贡献归属后的物理解除和整体原型其他缺口仍未由本包证明完成。
+
+
+## 85 候选准备：Core60证据与任务闭环
+
+在035158a之后准备新修订85，84及以前封存产物保持原样。包内计划纳入Core57–60贡献归属、准确生产者、有效证据/单贡献撤回及详情界面，以及证据事件版本、直接任务租约失效/恢复和明确过时报告收尾。继续默认关闭宿主词法读取/连接池，不启用模型网络或安装服务。先构建、解包与实际旧包非空升级验证，结果在本段后以包外证据追加；目前不是85验收通过记录。
