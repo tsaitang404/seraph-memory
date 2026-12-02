@@ -113,6 +113,25 @@ class AssertionReadTests(unittest.TestCase):
                 self.assertEqual(f.promotion.check(f.agent,f.scope,f.id,assertion_revision=1,_read_record=borrowed),expected)
                 self.assertFalse(expected['ready']);get.assert_called_once()
 
+    def test_nested_rollback_invalidates_borrow_created_after_uncommitted_write(self):
+        f=self.f
+        with f.store.transaction():
+            with self.assertRaisesRegex(RuntimeError,'Synthetic rollback'):
+                with f.store.transaction():
+                    f.store.revise_assertion(f.admin,f.scope,f.id,body={**f.body,'text':'Uncommitted candidate'},
+                        source_id=f.a['source_id'],source_revision=1,expected_revision=1,
+                        reason='Synthetic nested write',operation_id='rolled-back-candidate')
+                    context,borrowed=self.capture()
+                    self.assertTrue(context.valid());self.assertEqual(borrowed.record['current_revision'],2)
+                    changes=f.store.db.total_changes
+                    raise RuntimeError('Synthetic rollback')
+            # SQLite total_changes does not decrease when a savepoint rolls back.
+            self.assertEqual(f.store.db.total_changes,changes)
+            expected=f.promotion.check(f.agent,f.scope,f.id,assertion_revision=1)
+            actual=f.promotion.check(f.agent,f.scope,f.id,assertion_revision=1,_read_record=borrowed)
+            self.assertEqual(actual,expected);self.assertEqual(actual['current_revision'],1)
+            self.assertFalse(context.valid())
+
     def test_native_readonly_connection_uses_same_guarded_reuse(self):
         f=self.f;reader=f.store.open_reader();self.addCleanup(reader.close)
         before=reader.db.total_changes

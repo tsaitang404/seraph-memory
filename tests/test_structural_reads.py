@@ -150,6 +150,30 @@ class StructuralReadTests(unittest.TestCase):
             self.assertEqual(report['conflicting_counterpart_count'],1)
         self.assertIsNone(f.store._transaction_token)
 
+    def test_nested_rollback_cannot_hide_existing_counterpart_with_cached_revision(self):
+        f=self.f;subject=self.host('rollback')
+        positive,_=f.add('memory positive rollback',subject_id=subject,predicate='online',object_value={'type':'boolean','value':True})
+        negative,source=f.add('memory negative rollback',subject_id=subject,predicate='online',object_value={'type':'boolean','value':True},polarity='negative')
+        record=f.store.get_assertion(f.agent,f.scope,positive['assertion_id'])
+        with f.store.transaction():
+            with self.assertRaisesRegex(RuntimeError,'Synthetic rollback'):
+                with f.store.transaction():
+                    f.store.revise_assertion(f.admin,f.scope,negative['assertion_id'],
+                        body={'text':'Uncommitted unrelated predicate','subject_id':subject,'predicate':'other',
+                              'object_value':{'type':'boolean','value':True},'polarity':'negative'},
+                        source_id=source['source_id'],source_revision=1,expected_revision=1,
+                        reason='Synthetic nested write',operation_id='rollback-counterpart')
+                    cache=self.batch(subject)
+                    self.assertIn(2,[r['revision'] for r in cache.rows('L2',subject)])
+                    changes=f.store.db.total_changes
+                    raise RuntimeError('Synthetic rollback')
+            self.assertEqual(f.store.db.total_changes,changes)
+            checker=PromotionConflicts(f.store)
+            expected=checker.check(f.agent,f.scope,record)
+            actual=checker.check(f.agent,f.scope,record,_structural_rows=cache)
+            self.assertEqual(actual,expected);self.assertEqual(actual['conflicting_counterpart_count'],1)
+            self.assertIsNone(cache.rows('L2',subject))
+
     def test_dense_subject_preserves_self_in_500_501_limit(self):
         f=self.f;subject=self.host('dense');target=None
         for number in range(500):

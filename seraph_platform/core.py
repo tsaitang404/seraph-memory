@@ -280,7 +280,7 @@ class PlatformStore:
 
         Only outer read_only units change query_only. Their nested helpers may
         use savepoints but SQLite rejects all writes until the unit completes.
-        A volatile identity bounds snapshot-owned read caches to one outer unit.
+        A volatile state identity fences read caches; nested rollback renews it.
         """
         read_only=read_only or self._reader
         with self._lock:
@@ -306,6 +306,9 @@ class PlatformStore:
                     self.db.commit()
             except BaseException:
                 if level:
+                    # total_changes counts rolled-back writes as well. A cache
+                    # captured after such writes must not survive their undo.
+                    self._transaction_token=object()
                     self.db.execute(f'ROLLBACK TO SAVEPOINT nested_{level}')
                     self.db.execute(f'RELEASE SAVEPOINT nested_{level}')
                 else:
