@@ -103,3 +103,11 @@ finally:
 真实模型与 Embedding、证据评级和阈值评估、自动晋升策略、L1 客户端文件投递、HTTP/MCP 认证与服务、常驻 worker 调度器、Trilium/Git 插件运行、画像/Skill/图谱布局后端持久化、旧库数据迁移、备份恢复工具及线上部署均未启用。
 
 现有 `store.py / api_server.py / retrieval.py / llm_extract.py / plugin.yaml` 未修改。第一阶段核心验证通过不等于真实 Agent 接入或生产迁移完成。
+
+## 当前源码完整回归（2026-12-02，521acbc）
+
+在已提交且干净的源码 521acbcb3c3a807d727fd13c8c9f6b339ce89d64 上重新执行 Python 全量发现，2016 项运行、2003 通过、13 跳过，无失败或错误，耗时 397.117 秒。本次覆盖此前身份状态投影、结构缺席证明以及报告回执与本地交付日志类型校验，不能再以旧版本 1994 项结果替代本次证据。
+
+13 项实际跳过的测试 ID 和原因与 read-authority-snapshot-declared-skips.json 完全一致，要求显式 Hermes/Trilium/Caddy 宿主环境，未当作通过。原型 JavaScript 349 项通过、无跳过。日志 core60-current-full-regression.txt、core60-current-js-summary.txt 与绑定源码提交及日志 SHA-256 的 core60-current-regression-receipt.json 均位于 artifacts/retrieval-capacity/。
+
+该结果仅证明当前本地回归集合通过，不证明完整产品目标完成。容量门槛继续未通过；十万断言、HTTP 并发、真实模型质量和当前版本宿主验收仍需单独核实。本轮未打包、安装、推送、修改线上/Hermes或调用真实模型。
