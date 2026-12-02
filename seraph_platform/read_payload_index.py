@@ -101,6 +101,11 @@ class ReadPayloadIndex:
                 return {'state':'quarantined','code':error.code if isinstance(error,PlatformError) else 'READ_PAYLOAD_UNAVAILABLE'}
             return {'state':'verified','code':None}
 
+    def ready_in_snapshot(self):
+        """Internal gate only, after caller authorization in a native transaction."""
+        if not self.db.in_transaction:return False
+        return self._tracking_intact() and self._head()==(1,'ready',self._generation(),NORMALIZATION_VERSION)
+
     def get(self, session, scope_id, assertion_id, assertion_revision):
         revision(assertion_revision)
         with self.store.transaction(read_only=True):

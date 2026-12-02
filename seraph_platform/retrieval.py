@@ -40,18 +40,24 @@ def results_digest(records):
     return result.hexdigest()
 
 
-@lru_cache(maxsize=4)
-def _canonical_query(layer, *, structural=False):
+@lru_cache(maxsize=8)
+def _canonical_query(layer, *, structural=False, prepared=False):
     managed_sql = ('''EXISTS(SELECT 1 FROM promotion_records p WHERE p.scope_id=a.scope_id
                        AND p.assertion_id=a.id AND p.acceptance_revision=c.revision)'''
                    if layer=='L3' and not structural else '0')
     review_sql = ',v.evidence_json AS review_evidence_json' if layer=='L3' and not structural else ''
+    prepared_sql=prepared_join=''
+    if prepared:
+        fields=('credential_content','body_lexical_text','subject_id','object_entity_id')
+        prepared_sql=','+','.join('pb.'+field+' AS prepared_'+field for field in fields)
+        prepared_join=' LEFT JOIN read_body_payloads pb ON pb.scope_id=r.scope_id AND pb.assertion_id=r.assertion_id AND pb.assertion_revision=r.revision'
+    body_sql="CASE WHEN pb.credential_content=1 THEN NULL ELSE COALESCE(pb.canonical_json,r.body_json) END" if prepared else 'r.body_json'
     sql = f'''SELECT a.id,a.current_revision,c.accepted_revision,c.revision AS acceptance_revision,c.status,
-                    r.revision,r.body_json,v.assertion_revision AS reviewed_revision,v.status AS review_status,v.confidence,v.revision AS review_revision{review_sql},{managed_sql} AS managed
+                    r.revision,{body_sql} AS body_json,v.assertion_revision AS reviewed_revision,v.status AS review_status,v.confidence,v.revision AS review_revision{review_sql},{managed_sql} AS managed{prepared_sql}
              FROM assertions a LEFT JOIN acceptances c ON c.assertion_id=a.id
              JOIN assertion_revisions r ON r.assertion_id=a.id AND r.revision='''
     sql += ('c.accepted_revision' if layer == 'L3' else 'a.current_revision')
-    sql += ' LEFT JOIN review_revisions v ON v.assertion_id=a.id AND v.assertion_revision=r.revision AND v.revision=(SELECT MAX(rv.revision) FROM review_revisions rv WHERE rv.assertion_id=a.id AND rv.assertion_revision=r.revision) WHERE a.scope_id=?'
+    sql += ' LEFT JOIN review_revisions v ON v.assertion_id=a.id AND v.assertion_revision=r.revision AND v.revision=(SELECT MAX(rv.revision) FROM review_revisions rv WHERE rv.assertion_id=a.id AND rv.assertion_revision=r.revision)'+prepared_join+' WHERE a.scope_id=?'
     return sql
 
 
@@ -107,8 +113,11 @@ class _StructuralRows:
 
 
 class Retrieval:
-    def __init__(self, store, *, candidate_index=None, structural_batch=False, result_projection=False):
+    def __init__(self, store, *, candidate_index=None, structural_batch=False, result_projection=False, prepared_bodies=False):
         self.store = store
+        if type(prepared_bodies) is not bool or (prepared_bodies and not getattr(store,'_reader',False)):
+            raise ValueError('Prepared body reads require an explicit native read-only reader opt-in.')
+        self.prepared_bodies=prepared_bodies
         if type(result_projection) is not bool or (result_projection and not getattr(store,'_reader',False)):
             raise ValueError('Result projections require an explicit native read-only reader opt-in.')
         from .retrieval_projection import L2ResultProjections
@@ -250,7 +259,11 @@ class Retrieval:
         self.store._authorize(session,scope_id,'read')
         from .trust import EvidenceTrust
         trust=EvidenceTrust(self.store)
-        sql = _canonical_query(layer, structural=_promotion_conflicts)
+        prepared=False
+        if self.prepared_bodies and layer=='L2' and terms is not None and not _promotion_conflicts:
+            from .read_payload_index import ReadPayloadIndex
+            prepared=ReadPayloadIndex(self.store).ready_in_snapshot()
+        sql = _canonical_query(layer, structural=_promotion_conflicts,prepared=prepared)
         params=(scope_id,)
         prefetched=None
         if (_promotion_conflicts and _assertion_id is None and isinstance(_structural_rows,_StructuralRows)
@@ -308,14 +321,23 @@ class Retrieval:
                 continue
             if min_confidence is not None and (not assessed or row['review_status'] != 'verified' or row['confidence'] is None or row['confidence'] < min_confidence):
                 continue
-            body = json.loads(row['body_json'])
+            prepared_row=prepared and row['prepared_credential_content'] is not None
+            if prepared_row:
+                if row['prepared_credential_content']:continue
+                body=None
+            else:body = json.loads(row['body_json'])
             # Pure lexical rejection precedes expensive gates; matching records still
             # pass every evidence gate. Semantic/conflict scans use terms=None.
-            searchable = normalized(' '.join([body['text'], body.get('predicate',''), names.get(body.get('subject_id'),''), names.get(body.get('object_entity_id'),'')])) if terms is not None else ''
+            if prepared_row:
+                entity_text=normalized(names.get(row['prepared_subject_id'],'')+' '+names.get(row['prepared_object_entity_id'],''))
+                searchable=(row['prepared_body_lexical_text']+' '+entity_text).strip()
+            else:
+                searchable = normalized(' '.join([body['text'], body.get('predicate',''), names.get(body.get('subject_id'),''), names.get(body.get('object_entity_id'),'')])) if terms is not None else ''
             if terms is not None and not all(term in searchable for term in terms):
                 continue
             # Imported evidence remains auditable, but must not enter normal Agent recall.
-            if credential_like_json(body,row['body_json']):continue
+            if not prepared_row and credential_like_json(body,row['body_json']):continue
+            if prepared_row:body=json.loads(row['body_json'])
             if not validity.observe(body):
                 continue
             # A lexical miss cannot be returned. Defer the full managed

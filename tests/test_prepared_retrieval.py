@@ -1,0 +1,98 @@
+"""Prepared L2 body reads retain native current eligibility and exact responses."""
+from datetime import datetime, timezone
+from unittest.mock import patch
+import unittest
+from seraph_platform import PlatformError
+from seraph_platform.read_payload_index import ReadPayloadIndex
+from seraph_platform.retrieval import Retrieval
+import test_retrieval as fixtures
+
+
+class PreparedRetrievalTests(unittest.TestCase):
+    def setUp(self):
+        self.f=fixtures.RetrievalTests();self.f.setUp();self.addCleanup(self.f.doCleanups)
+        self.claim,self.source=self.f.add('memory alpha')
+        self.f.add('memory beta',qualifiers={'note':'preserve unknown nested fields'})
+        self.f.add('memory private',qualifiers={'password':'synthetic-only'})
+        self.index=ReadPayloadIndex(self.f.store);self.index.rebuild()
+        self.reader=self.f.store.open_reader();self.addCleanup(self.reader.close)
+        self.fast=Retrieval(self.reader,prepared_bodies=True);self.reference=Retrieval(self.reader)
+
+    def read(self, api=None, **kw):
+        return (api or self.fast).search(self.f.agent,self.f.scope,query=kw.pop('query','memory'),**kw)
+
+    def equal(self, **kw):
+        before=self.reader.db.total_changes
+        actual=self.read(**kw);self.assertEqual(actual,self.read(self.reference,**kw))
+        self.assertEqual(self.reader.db.total_changes,before)
+        return actual
+
+    def test_exact_bodies_scores_cursor_and_all_pages_without_privacy_rescan(self):
+        with patch('seraph_platform.retrieval.credential_like_json',side_effect=AssertionError('prepared privacy must be reused')):
+            first=self.read(limit=1);second=self.read(limit=1,cursor=first['next_cursor'])
+        self.assertEqual(first,self.read(self.reference,limit=1))
+        self.assertEqual(second,self.read(self.reference,limit=1,cursor=first['next_cursor']))
+        self.assertEqual(first['total'],2)
+        self.equal(query='absent')
+
+    def test_source_changes_keep_preparation_but_remove_obsolete_evidence(self):
+        first=self.equal(limit=1)
+        self.f.store.record_source(self.f.admin,self.f.scope,system='test',external_id='1',content='New content',expected_revision=1,operation_id='prepared-source')
+        self.assertTrue(self.index.audit()['certified'])
+        self.assertEqual(self.equal()['total'],1)
+        with self.assertRaises(PlatformError):self.read(limit=1,cursor=first['next_cursor'])
+
+    def test_revision_invalidates_preparation_and_falls_back_until_rebuilt(self):
+        self.f.store.revise_assertion(self.f.admin,self.f.scope,self.claim['assertion_id'],body={'text':'memory revised'},source_id=self.source['source_id'],source_revision=1,expected_revision=1,reason='Synthetic revision',operation_id='prepared-revision')
+        with patch('seraph_platform.retrieval.credential_like_json',wraps=__import__('seraph_platform.privacy',fromlist=['credential_like_json']).credential_like_json) as privacy:
+            self.equal();self.assertGreater(privacy.call_count,0)
+        self.index.rebuild();self.equal()
+
+    def test_review_and_grant_revocation_still_gate_prepared_reads(self):
+        from seraph_platform.review import KnowledgeReview
+        KnowledgeReview(self.f.store).feedback(self.f.admin,self.f.scope,self.claim['assertion_id'],assertion_revision=1,kind='uncertain',reason='Verify synthetic evidence',operation_id='prepared-review')
+        self.assertEqual(self.equal()['total'],1)
+        self.f.store.set_grants(self.f.admin,self.f.agent.principal_id,self.f.scope,[])
+        with patch.object(ReadPayloadIndex,'ready_in_snapshot',side_effect=AssertionError('authorization first')):
+            with self.assertRaises(PlatformError):self.read()
+
+    def test_time_boundaries_and_rewind_still_use_live_clock(self):
+        now=[1800000000.0];self.f.store.clock=lambda:now[0];self.reader.clock=lambda:now[0]
+        iso=lambda t:datetime.fromtimestamp(t,timezone.utc).isoformat()
+        self.f.add('memory scheduled',valid_from=iso(now[0]+.25),valid_until=iso(now[0]+.5))
+        self.index.rebuild()
+        for delta,total in [(0,2),(.25,3),(.5,2),(-.1,2)]:
+            now[0]=1800000000+delta;self.assertEqual(self.equal()['total'],total)
+
+    def test_missing_prepared_row_or_tracking_falls_back_without_losing_results(self):
+        self.f.store.db.execute('DELETE FROM read_body_payloads WHERE assertion_id=?',(self.claim['assertion_id'],))
+        self.assertEqual(self.equal()['total'],2)
+        self.index.rebuild()
+        self.f.store.db.execute('DROP TRIGGER read_payload_update_dirty')
+        self.equal()
+
+    def test_unicode_entity_names_and_returned_body_mutation_match_canonical(self):
+        entity=self.f.store.create_entity(self.f.admin,self.f.scope,namespace='synthetic',external_key='host',type_key='host',name='Ｍｅｍｏｒｙ 主机',operation_id='prepared-entity')
+        self.f.add('Straße  mixed\t spacing',predicate='uses',subject_id=entity['entity_id'],object_entity_id=entity['entity_id'])
+        self.index.rebuild()
+        for query in ('STRASSE','memory 主机','mixed spacing','uses'):
+            self.equal(query=query)
+        result=self.read();result['items'][0]['body']['text']='Caller mutation'
+        self.equal()
+
+    def test_result_projection_composes_with_prepared_cold_read_and_live_invalidation(self):
+        combined=Retrieval(self.reader,prepared_bodies=True,result_projection=True)
+        expected=self.read(self.reference,limit=1)
+        self.assertEqual(self.read(combined,limit=1),expected)
+        self.assertEqual(self.read(combined,limit=1),expected)
+        self.f.store.record_source(self.f.admin,self.f.scope,system='test',external_id='1',content='Changed synthetic source',expected_revision=1,operation_id='prepared-projection-source')
+        self.assertEqual(self.read(combined),self.read(self.reference))
+
+    def test_l3_never_uses_l2_body_preparation(self):
+        with patch.object(ReadPayloadIndex,'ready_in_snapshot',side_effect=AssertionError('L2 only')):
+            self.equal(layer='L3')
+
+    def test_opt_in_rejects_writers_and_nonboolean_values(self):
+        for value in (True,1,'yes'):
+            with self.assertRaises(ValueError):Retrieval(self.f.store,prepared_bodies=value)
+        with self.assertRaises(ValueError):Retrieval(self.reader,prepared_bodies=1)
