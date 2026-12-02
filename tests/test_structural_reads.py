@@ -46,6 +46,19 @@ class StructuralReadTests(unittest.TestCase):
             f.search('memory',layer='L3',limit=2,cursor=expected['next_cursor']))
         with self.assertRaises(ValueError):Retrieval(f.store,structural_batch=1)
 
+    def test_opt_in_runs_on_native_readonly_connection(self):
+        f=self.f;host=self.host('reader')
+        fact,_=f.add('memory readonly prototype',subject_id=host,predicate='online',object_value={'type':'boolean','value':True})
+        self.accept(fact,'reader')
+        expected=f.search('memory',layer='L3')
+        reader=f.store.open_reader();self.addCleanup(reader.close)
+        self.assertTrue(reader._reader)
+        before=reader.db.total_changes
+        result=Retrieval(reader,structural_batch=True).search(f.agent,f.scope,query='memory',layer='L3')
+        self.assertEqual(result,expected)
+        self.assertEqual(reader.db.total_changes,before)
+        self.assertIsNone(reader._transaction_token)
+
     def test_native_layers_keep_historical_subject_and_exact_revision(self):
         f=self.f;old=self.host('old');new=self.host('new')
         fact,source=f.add('memory original',subject_id=old,predicate='value',object_value={'type':'number','value':1})
@@ -118,6 +131,24 @@ class StructuralReadTests(unittest.TestCase):
                 self.assertIsNone(cache.rows('L2',subjects[0]))
             finally:f.store.db.set_trace_callback(None)
         self.assertEqual(len([sql for sql in statements if 'UNION ALL' in sql]),2)
+
+    def test_reused_batch_rejects_new_transaction_and_same_connection_writes(self):
+        f=self.f;subject=self.host('epoch')
+        fact,_=f.add('memory epoch positive',subject_id=subject,predicate='online',object_value={'type':'boolean','value':True})
+        self.accept(fact,'epoch')
+        with f.store.transaction(read_only=True):
+            cache=self.batch(subject);self.assertEqual(len(cache.rows('L2',subject)),1)
+        with f.store.transaction(read_only=True):
+            self.assertIsNone(cache.rows('L2',subject))
+        with f.store.transaction():
+            current=self.batch(subject);self.assertEqual(len(current.rows('L2',subject)),1)
+            f.add('memory epoch negative',subject_id=subject,predicate='online',
+                object_value={'type':'boolean','value':True},polarity='negative')
+            self.assertIsNone(current.rows('L2',subject))
+            record=f.store.get_assertion(f.agent,f.scope,fact['assertion_id'])
+            report=PromotionConflicts(f.store).check(f.agent,f.scope,record,_structural_rows=current)
+            self.assertEqual(report['conflicting_counterpart_count'],1)
+        self.assertIsNone(f.store._transaction_token)
 
     def test_dense_subject_preserves_self_in_500_501_limit(self):
         f=self.f;subject=self.host('dense');target=None

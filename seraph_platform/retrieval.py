@@ -67,6 +67,7 @@ class _StructuralRows:
 
     def __init__(self,store,scope,rows):
         self.store=store;self.scope=scope;self.subjects=[];self.positions={};self.group=None;self.cached=None;self.failed=set()
+        self.token=store._transaction_token;self.changes=store.db.total_changes
         for row in rows:
             try:subject=json.loads(row['body_json']).get('subject_id')
             except (ValueError,AttributeError):continue
@@ -74,7 +75,9 @@ class _StructuralRows:
                 self.positions[subject]=len(self.subjects);self.subjects.append(subject)
 
     def rows(self,layer,subject):
-        if not self.store.db.in_transaction or subject not in self.positions:return None
+        if (self.token is None or self.store._transaction_token is not self.token
+            or self.store.db.total_changes!=self.changes or not self.store.db.in_transaction
+            or subject not in self.positions):return None
         group=self.positions[subject]//self.SUBJECTS
         if group in self.failed:return None
         if group!=self.group:

@@ -101,6 +101,7 @@ class PlatformStore:
         self.clock = clock
         self._lock = threading.RLock()
         self._depth = 0
+        self._transaction_token = None
         self._reader = False
         self.db = sqlite3.connect(str(self.path), timeout=5, isolation_level=None, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
@@ -141,7 +142,7 @@ class PlatformStore:
         with self._lock:
             if self._reader:fail('READER_CONTEXT','Create readers only from the validated primary store.')
             reader=object.__new__(PlatformStore)
-            reader.path=self.path;reader.clock=lambda:self.clock();reader._lock=threading.RLock();reader._depth=0;reader._reader=True
+            reader.path=self.path;reader.clock=lambda:self.clock();reader._lock=threading.RLock();reader._depth=0;reader._reader=True;reader._transaction_token=None
             reader._file_identity=self._file_identity;reader._schema_identity=self._schema_identity
             reader.lexical_startup_status={'state':'not_checked','code':None}
             reader.db=sqlite3.connect(self.path.as_uri()+'?mode=ro',uri=True,timeout=5,isolation_level=None,check_same_thread=False)
@@ -279,6 +280,7 @@ class PlatformStore:
 
         Only outer read_only units change query_only. Their nested helpers may
         use savepoints but SQLite rejects all writes until the unit completes.
+        A volatile identity bounds snapshot-owned read caches to one outer unit.
         """
         read_only=read_only or self._reader
         with self._lock:
@@ -294,6 +296,7 @@ class PlatformStore:
                 except BaseException:
                     if read_only:self.db.execute(f'PRAGMA query_only={previous_query_only}')
                     raise
+            if not level:self._transaction_token=object()
             self._depth += 1
             try:
                 yield
@@ -310,6 +313,7 @@ class PlatformStore:
                 raise
             finally:
                 self._depth -= 1
+                if not level:self._transaction_token=None
                 if not level and read_only:
                     self.db.execute(f'PRAGMA query_only={previous_query_only}')
 
