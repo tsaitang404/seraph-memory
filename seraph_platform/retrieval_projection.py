@@ -13,6 +13,8 @@ import sys
 import zlib
 
 _MAX_RAW_BLOCK = 8*1024*1024
+# Ephemeral blocks: level 4 reduces rebuild cost without widening cache budgets.
+_COMPRESSION_LEVEL = 4
 
 
 class ProjectionUnavailable(Exception):
@@ -104,8 +106,8 @@ class L2ResultProjections:
     def _compress(data, dictionary, *, template=None):
         # A template belongs only to one put() call and is never fed body data.
         # Copying its pristine dictionary state preserves independent streams.
-        try:compressor=template.copy() if template is not None else zlib.compressobj(6,zdict=dictionary)
-        except (zlib.error,ValueError):compressor=zlib.compressobj(6,zdict=dictionary)
+        try:compressor=template.copy() if template is not None else zlib.compressobj(_COMPRESSION_LEVEL,zdict=dictionary)
+        except (zlib.error,ValueError):compressor=zlib.compressobj(_COMPRESSION_LEVEL,zdict=dictionary)
         return compressor.compress(data)+compressor.flush()
 
     def put(self, key, version, validity, records):
@@ -134,7 +136,7 @@ class L2ResultProjections:
                 if cost>self.max_bytes:
                     self._compression_attempts+=1;codec='zlib'
                     dictionary=b''.join(encoder.encode(sid).encode('utf-8') for sid in sorted(sources,key=lambda sid:(sources[sid],sid)))[-32768:]
-                    template=zlib.compressobj(6,zdict=dictionary)
+                    template=zlib.compressobj(_COMPRESSION_LEVEL,zdict=dictionary)
                     sources.clear();cost=512+sys.getsizeof(dictionary);compressed=[]
                     for block,size in zip(encoded,lengths):
                         data=self._compress(block,dictionary,template=template);cost+=self._cost(data,size)

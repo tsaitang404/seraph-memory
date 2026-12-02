@@ -172,7 +172,7 @@ class ProjectionTests(unittest.TestCase):
         encoder=json.JSONEncoder(ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False)
         for index,data in enumerate(entry.batches):
             raw=encoder.encode(rows[index*64:(index+1)*64]).encode()
-            compressor=original(6,zdict=entry.dictionary)
+            compressor=original(4,zdict=entry.dictionary)
             self.assertEqual(data,compressor.compress(raw)+compressor.flush())
         self.assertFalse(any(hasattr(value,'compress') for value in vars(entry).values()))
         self.assertFalse(any(hasattr(value,'compress') for value in vars(cache).values()))
