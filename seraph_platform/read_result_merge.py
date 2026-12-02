@@ -8,7 +8,7 @@ from .read_result_encoding import encode_result_batch
 class _BudgetExceeded(Exception):pass
 
 
-def merge_revalidated(prior,selected,records,*,max_bytes,max_work_bytes=16*1024*1024):
+def merge_revalidated(prior,selected,records,*,max_bytes,max_work_bytes=16*1024*1024,block_proofs=None):
     """Replace all selected IDs, including absent/newly eligible records.
 
     Caller owes complete impact and native revalidation. Original version/time
@@ -36,6 +36,9 @@ def merge_revalidated(prior,selected,records,*,max_bytes,max_work_bytes=16*1024*
     if work>max_work_bytes:return None
     bounds=prior._validated_offsets()
     if prior.codec not in ('json','zlib'):raise ProjectionUnavailable('Unknown projection codec.')
+    from .read_result_proofs import ResultBlockProofs,identifier_fingerprint
+    proofs=block_proofs if type(block_proofs) is ResultBlockProofs and block_proofs.matches(prior) else None
+    changed_fingerprints={identifier_fingerprint(key) for key in selected} if proofs is not None else set()
     encoder=json.JSONEncoder(ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False)
     blocks=[];lengths=[];offsets=[0];batch=[];count=0
     cost=512+(sys.getsizeof(prior.dictionary) if prior.codec=='zlib' else 0)
@@ -70,26 +73,37 @@ def merge_revalidated(prior,selected,records,*,max_bytes,max_work_bytes=16*1024*
             raw=prior.raw_block(index)
             if original_count:original_digest.update(b',')
             original_digest.update(raw[1:-1])
-            try:rows=json.loads(raw)
-            except (ValueError,UnicodeError):raise ProjectionUnavailable('Invalid result block.') from None
-            if type(rows) is not list or len(rows)!=bounds[index+1]-bounds[index]:raise ProjectionUnavailable('Invalid result count.')
-            changed=False;first=None
-            for row in rows:
-                key=order(row);identifier=key[1]
-                if (last is not None and key<=last) or identifier in seen:raise ProjectionUnavailable('Invalid global result order.')
-                previous_size=sys.getsizeof(seen);seen.add(identifier)
-                work+=sys.getsizeof(identifier)+sys.getsizeof(seen)-previous_size
+            fact=proofs.blocks[index] if proofs is not None else None
+            if fact is not None and hashlib.sha256(raw).digest()!=fact.raw_digest:
+                raise ProjectionUnavailable('Result block facts digest mismatch.')
+            if fact is not None and not any(value in changed_fingerprints for value in memoryview(fact.fingerprints).cast('Q')):
+                if last is not None and fact.first<=last:raise ProjectionUnavailable('Invalid global result order.')
+                first=fact.first;last=fact.last;original_count+=fact.count;changed=False;rows=None
                 if work+len(raw)>max_work_bytes:raise _BudgetExceeded()
-                if first is None:first=key
-                last=key;original_count+=1
-                if identifier in selected_set:changed=True
+            else:
+                try:rows=json.loads(raw)
+                except (ValueError,UnicodeError):raise ProjectionUnavailable('Invalid result block.') from None
+                if type(rows) is not list or len(rows)!=bounds[index+1]-bounds[index]:raise ProjectionUnavailable('Invalid result count.')
+                changed=False;first=None
+                for row in rows:
+                    key=order(row);identifier=key[1]
+                    if (last is not None and key<=last) or identifier in seen:raise ProjectionUnavailable('Invalid global result order.')
+                    previous_size=sys.getsizeof(seen);seen.add(identifier)
+                    work+=sys.getsizeof(identifier)+sys.getsizeof(seen)-previous_size
+                    if work+len(raw)>max_work_bytes:raise _BudgetExceeded()
+                    if first is None:first=key
+                    last=key;original_count+=1
+                    if identifier in selected_set:changed=True
             # Insertions preceding this block are emitted separately so that
             # unchanged blocks retain their original bytes and boundaries.
             while next_row is not None and order(next_row)<first:
                 emit(next_row);next_row=next(incoming,None)
             if not changed and (next_row is None or order(next_row)>last):
-                flush();append_block(raw,prior.batches[index],len(rows))
+                flush();append_block(raw,prior.batches[index],fact.count if rows is None else len(rows))
                 continue
+            if rows is None:
+                try:rows=json.loads(raw)
+                except (ValueError,UnicodeError):raise ProjectionUnavailable('Invalid result block.') from None
             for row in rows:
                 while next_row is not None and order(next_row)<order(row):
                     emit(next_row);next_row=next(incoming,None)

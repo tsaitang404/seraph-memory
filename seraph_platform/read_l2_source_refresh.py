@@ -6,6 +6,7 @@ from .retrieval_projection import L2ResultProjections,ProjectionUnavailable
 from .reader_version import ReaderDatabaseVersion
 from .read_source_impact import SourceEvidenceDependencies
 from .read_result_merge import merge_revalidated
+from .read_result_proofs import ResultBlockProofs
 
 
 @dataclass(frozen=True,slots=True)
@@ -19,6 +20,7 @@ class L2SourceRefresh:
     dependencies: SourceEvidenceDependencies = field(repr=False)
     projection: object = field(repr=False)
     max_bytes: int
+    block_proofs: object = field(default=None,repr=False)
 
     @classmethod
     def capture(cls,api,session,scope_id,*,query,min_confidence=None,max_bytes=8*1024*1024):
@@ -39,7 +41,9 @@ class L2SourceRefresh:
         if not version.matches_prior(dependencies.observation.mutations.version):return None
         projection=cache.put('internal',version,windows[0],records)
         if projection is None:return None
-        return cls(api,scope_id,session.principal_id,terms,min_confidence,(api.structural_batch,api.prepared_bodies),dependencies,projection,max_bytes)
+        proofs=ResultBlockProofs.capture(projection)
+        if not windows[0].time_unchanged(api.store.clock()):return None
+        return cls(api,scope_id,session.principal_id,terms,min_confidence,(api.structural_batch,api.prepared_bodies),dependencies,projection,max_bytes,proofs)
 
     def refresh(self,session):
         store=self.api.store
@@ -62,14 +66,16 @@ class L2SourceRefresh:
         if len(windows)!=1:return None
         window=windows[0]
         if not self.projection.time_unchanged(window.evaluated_at.timestamp()):return None
-        try:merged=merge_revalidated(self.projection,impact.assertion_ids,records,max_bytes=self.max_bytes)
+        try:merged=merge_revalidated(self.projection,impact.assertion_ids,records,max_bytes=self.max_bytes,block_proofs=self.block_proofs)
         except ProjectionUnavailable:return None
         if merged is None:return None
         boundaries=[value for value in (self.projection.next_transition,window.next_transition) if value is not None]
         merged=replace(merged,version=version,evaluated_at=window.evaluated_at,next_transition=min(boundaries) if boundaries else None)
+        try:proofs=ResultBlockProofs.capture(merged,previous=self.block_proofs)
+        except ProjectionUnavailable:return None
         now=store.clock()
         if (not self.projection.time_unchanged(now) or not window.time_unchanged(now)
             or not ReaderDatabaseVersion.capture(store).matches_prior(version)
             or not version.matches_prior(current.observation.mutations.version)):return None
         store._authorize(session,self.scope_id,'read')
-        return replace(self,dependencies=current,projection=merged)
+        return replace(self,dependencies=current,projection=merged,block_proofs=proofs)

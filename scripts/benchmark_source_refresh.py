@@ -12,6 +12,7 @@ from seraph_platform.read_l2_source_refresh import L2SourceRefresh
 from seraph_platform.read_source_impact import SourceEvidenceDependencies
 from seraph_platform.read_source_revision_changes import SourceRevisionObservation
 from seraph_platform import read_l2_source_refresh as refresh_module
+from seraph_platform.read_result_proofs import ResultBlockProofs
 
 
 def run(rows,entities,repeats):
@@ -39,7 +40,7 @@ def run(rows,entities,repeats):
                 with reader.transaction(read_only=True):state=L2SourceRefresh.capture(api,agent,scope,query='synthetic')
                 capture_ms=(time.perf_counter_ns()-started)/1e6
                 if state is None:return {'rows':rows,'entities':entities,'capture_available':False,'capture_ms':capture_ms,'reader_writes':reader.db.total_changes}
-                initial_cost={'projection_bytes':state.projection.cost,'dependency_bytes':state.dependencies.accounted_bytes}
+                initial_cost={'projection_bytes':state.projection.cost,'dependency_bytes':state.dependencies.accounted_bytes,'block_facts_bytes':state.block_proofs.accounted_bytes if state.block_proofs is not None else 0}
                 for iteration in range(repeats):
                     external=str(iteration*100)
                     store.record_source(owner,scope,system='synthetic',external_id=external,content='Synthetic changed '+external,expected_revision=1,operation_id='changed-'+external)
@@ -54,6 +55,7 @@ def run(rows,entities,repeats):
                         stack.enter_context(patch.object(SourceEvidenceDependencies,'capture',side_effect=timed('dependencies_capture_ms',SourceEvidenceDependencies.capture)))
                         stack.enter_context(patch.object(SourceRevisionObservation,'capture',side_effect=timed('source_observation_ms',SourceRevisionObservation.capture)))
                         stack.enter_context(patch.object(SourceEvidenceDependencies,'affected_since',new=timed('impact_ms',SourceEvidenceDependencies.affected_since)))
+                        stack.enter_context(patch.object(ResultBlockProofs,'capture',side_effect=timed('block_facts_capture_ms',ResultBlockProofs.capture)))
                         stack.enter_context(patch.object(api,'_eligible',side_effect=timed('native_batch_ms',api._eligible)))
                         stack.enter_context(patch.object(refresh_module,'merge_revalidated',side_effect=timed('merge_ms',refresh_module.merge_revalidated)))
                         start=time.perf_counter_ns()

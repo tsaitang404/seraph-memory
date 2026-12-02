@@ -1,0 +1,77 @@
+"""Bounded in-process block facts; no database or eligibility certification."""
+from array import array
+from dataclasses import dataclass,field
+import hashlib,json,sys
+from .retrieval_projection import _Projection,ProjectionUnavailable
+
+
+def identifier_fingerprint(value):
+    return int.from_bytes(hashlib.blake2b(value.encode(),digest_size=8).digest(),sys.byteorder)
+
+
+@dataclass(frozen=True,slots=True)
+class _BlockFacts:
+    data: bytes = field(repr=False)
+    raw_size: int
+    raw_digest: bytes = field(repr=False)
+    first: tuple
+    last: tuple
+    fingerprints: bytes = field(repr=False)
+    count: int
+
+
+@dataclass(frozen=True,slots=True)
+class ResultBlockProofs:
+    projection: object = field(repr=False)
+    blocks: tuple = field(repr=False)
+    accounted_bytes: int
+
+    def matches(self,projection):
+        old=self.projection
+        return (type(projection) is _Projection and len(self.blocks)==len(projection.batches) and projection.batches is old.batches
+                and projection.raw_lengths is old.raw_lengths and projection.record_offsets is old.record_offsets
+                and projection.codec==old.codec and projection.dictionary==old.dictionary
+                and projection.result_hash==old.result_hash and projection.record_count==old.record_count)
+
+    @classmethod
+    def capture(cls,projection,*,previous=None,max_bytes=4*1024*1024,max_work_bytes=16*1024*1024):
+        if (type(projection) is not _Projection or type(max_bytes) is not int or not 512<=max_bytes<=16*1024*1024
+            or type(max_work_bytes) is not int or not 512<=max_work_bytes<=64*1024*1024
+            or previous is not None and type(previous) is not cls):raise ValueError('Use bounded native result block facts.')
+        bounds=projection._validated_offsets();blocks=[];cost=512;seen=set();work=512+sys.getsizeof(seen);seen_size=sys.getsizeof(seen)
+        reusable={id(fact.data):fact for fact in previous.blocks} if previous is not None and previous.projection.codec==projection.codec and previous.projection.dictionary==projection.dictionary else {}
+        digest=hashlib.sha256();digest.update(b'[');count=0;last=None
+        for index,data in enumerate(projection.batches):
+            raw=projection.raw_block(index);raw_digest=hashlib.sha256(raw).digest();fact=reusable.get(id(data))
+            if count:digest.update(b',')
+            digest.update(raw[1:-1])
+            if fact is not None and fact.data is data and fact.raw_size==len(raw) and fact.raw_digest==raw_digest and fact.count==bounds[index+1]-bounds[index]:
+                values=memoryview(fact.fingerprints).cast('Q')
+            else:
+                try:rows=json.loads(raw)
+                except (ValueError,UnicodeError):raise ProjectionUnavailable('Invalid result facts block.') from None
+                if type(rows) is not list or len(rows)!=bounds[index+1]-bounds[index]:raise ProjectionUnavailable('Invalid result facts count.')
+                values=array('Q');first=None;local_last=None
+                for row in rows:
+                    if (type(row) is not dict or type(row.get('assertion_id')) is not str or not row['assertion_id']
+                        or type(row.get('score')) is not int or row['score']<0):raise ProjectionUnavailable('Invalid result facts order.')
+                    key=(-row['score'],row['assertion_id'])
+                    if local_last is not None and key<=local_last:raise ProjectionUnavailable('Invalid result facts order.')
+                    if first is None:first=key
+                    local_last=key;values.append(identifier_fingerprint(key[1]))
+                fact=_BlockFacts(data,len(raw),raw_digest,first,local_last,values.tobytes(),len(rows))
+            if last is not None and fact.first<=last:raise ProjectionUnavailable('Invalid global result facts order.')
+            last=fact.last
+            for value in values:
+                # A 64-bit collision conservatively disables this optional index.
+                # A duplicated actual ID necessarily collides, so none can hide.
+                if value in seen:return None
+                seen.add(value);new_size=sys.getsizeof(seen);work+=sys.getsizeof(value)+new_size-seen_size;seen_size=new_size
+                if work+len(raw)>max_work_bytes:return None
+            cost+=sys.getsizeof(fact)+sys.getsizeof(fact.raw_digest)+sys.getsizeof(fact.fingerprints)+8
+            for key in (fact.first,fact.last):cost+=sys.getsizeof(key)+sum(sys.getsizeof(value) for value in key)
+            if cost>max_bytes:return None
+            blocks.append(fact);count+=fact.count
+        digest.update(b']')
+        if count!=projection.record_count or digest.hexdigest()!=projection.result_hash:raise ProjectionUnavailable('Result facts digest mismatch.')
+        return cls(projection,tuple(blocks),cost)
