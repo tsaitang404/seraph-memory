@@ -66,13 +66,22 @@ class EvidenceTrust:
             return self.source_get(session,scope_id,source_id)
         return self.store._command(session,scope_id,'accept',operation_id,'source.attest',payload,action)
 
+    def _identity_state(self,session,scope_id,entity_id):
+        """Read attested identity state in the caller's transaction.
+
+        Keep canonical authorization and entity/type integrity checks; callers
+        that only need state do not scan the display-only external key list.
+        """
+        entity=self.store.get_entity(session,scope_id,entity_id)
+        head=self._head('entity',scope_id,entity_id)
+        return {'entity_id':entity_id,'current_entity_revision':entity['current_revision'],'attestation_revision':head['revision'] if head else 0,
+                'status':head['status'] if head and head['entity_revision']==entity['current_revision'] else 'unverified'}
+
     def identity_get(self,session,scope_id,entity_id):
         with self.store.transaction():
-            entity=self.store.get_entity(session,scope_id,entity_id)
-            head=self._head('entity',scope_id,entity_id)
+            state=self._identity_state(session,scope_id,entity_id)
             keys=[dict(row) for row in self.store.db.execute('SELECT namespace,external_key FROM entity_keys WHERE scope_id=? AND entity_id=? ORDER BY namespace,external_key',(scope_id,entity_id))]
-            return {'entity_id':entity_id,'current_entity_revision':entity['current_revision'],'attestation_revision':head['revision'] if head else 0,
-                    'status':head['status'] if head and head['entity_revision']==entity['current_revision'] else 'unverified','keys':keys}
+            return {**state,'keys':keys}
 
     def identity_attest(self,session,scope_id,entity_id,*,entity_revision,expected_attestation_revision,status,namespace,external_key,reason,operation_id):
         revision(entity_revision);revision(expected_attestation_revision,zero=True)

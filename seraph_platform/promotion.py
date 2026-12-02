@@ -76,7 +76,7 @@ class Promotion:
             if rules['require_structured'] and not body.get('subject_id'):reasons.append('STRUCTURE_REQUIRED')
             identities=[]
             for key in sorted({body[k] for k in ('subject_id','object_entity_id') if k in body}):
-                identity=self.trust.identity_get(session,scope_id,key)
+                identity=self.trust._identity_state(session,scope_id,key)
                 if identity['status']!='verified':reasons.append('ENTITY_IDENTITY_UNVERIFIED')
                 identities.append({'entity_id':key,'attestation_revision':identity['attestation_revision'],'status':identity['status']})
             reviewed=set() if not review else {(r['source_id'],r['source_revision']) for r in json.loads(review['evidence_json'])}

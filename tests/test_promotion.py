@@ -106,6 +106,25 @@ class PromotionTests(RetrievalTests):
             for _ in range(2):self.promotion.check(self.agent,self.scope,self.id)
             self.assertEqual(checked.call_count,4)
 
+    def test_promotion_identity_state_preserves_guards_without_display_key_scan(self):
+        self.ready()
+        expected=self.promotion.check(self.agent,self.scope,self.id)
+        statements=[]
+        self.store.db.set_trace_callback(statements.append)
+        try:self.assertEqual(self.promotion.check(self.agent,self.scope,self.id),expected)
+        finally:self.store.db.set_trace_callback(None)
+        self.assertFalse(any('FROM entity_keys' in sql for sql in statements))
+        detail=self.trust.identity_get(self.agent,self.scope,self.entities[0])
+        self.assertEqual(detail['keys'],[{'namespace':'inventory','external_key':'service'}])
+        self.assertEqual(detail['status'],'verified')
+        self.store.revise_entity(self.admin,self.scope,self.entities[0],name='Changed identity',description='',
+            expected_revision=1,reason='Synthetic revision',operation_id='identity-state-edit')
+        self.assertIn('ENTITY_IDENTITY_UNVERIFIED',self.promotion.check(self.agent,self.scope,self.id)['reasons'])
+        self.assertEqual(self.trust.identity_get(self.agent,self.scope,self.entities[0])['status'],'unverified')
+        self.store.set_grants(self.admin,self.agent.principal_id,self.scope,[])
+        with self.assertRaises(PlatformError):self.promotion.check(self.agent,self.scope,self.id)
+        with self.assertRaises(PlatformError):self.trust.identity_get(self.agent,self.scope,self.entities[0])
+
     def test_high_score_alone_never_promotes_without_provenance(self):
         self.assess()
         report=self.promotion.check(self.agent,self.scope,self.id)
