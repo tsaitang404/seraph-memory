@@ -5,7 +5,7 @@ from pathlib import Path
 import json,sqlite3,threading,unittest
 from unittest.mock import patch
 import test_retrieval as fixtures
-from test_schema_fixture import without_evidence_contributions_schema,EVIDENCE_CONTRIBUTION_OBJECTS,EVIDENCE_PRODUCER_OBJECTS,EVIDENCE_WITHDRAWAL_OBJECTS,EVIDENCE_TASK_OBJECTS
+from test_schema_fixture import without_evidence_contributions_schema,EVIDENCE_CONTRIBUTION_OBJECTS,EVIDENCE_PRODUCER_OBJECTS,EVIDENCE_WITHDRAWAL_OBJECTS,EVIDENCE_TASK_OBJECTS,READ_PAYLOAD_OBJECTS
 from seraph_platform import PlatformStore,PlatformError
 from seraph_platform.evidence_contributions import EvidenceContributions
 
@@ -129,7 +129,7 @@ class ContributionTests(unittest.TestCase):
         after=self.snapshot(path)
         self.assertEqual({k:after['tables'][k] for k in before['tables'] if k not in ('platform_meta','operations')},
             {k:v for k,v in before['tables'].items() if k not in ('platform_meta','operations')})
-        self.assertEqual({row[1] for row in after['schema']}-{row[1] for row in before['schema']},EVIDENCE_CONTRIBUTION_OBJECTS|EVIDENCE_PRODUCER_OBJECTS|EVIDENCE_WITHDRAWAL_OBJECTS|EVIDENCE_TASK_OBJECTS)
+        self.assertEqual({row[1] for row in after['schema']}-{row[1] for row in before['schema']},EVIDENCE_CONTRIBUTION_OBJECTS|EVIDENCE_PRODUCER_OBJECTS|EVIDENCE_WITHDRAWAL_OBJECTS|EVIDENCE_TASK_OBJECTS|READ_PAYLOAD_OBJECTS)
     def test_partial_migration_rolls_back_backfill_and_metadata(self):
         _,path=self.historical();before=self.snapshot(path);read=Path.read_text
         def broken(p,*a,**kw):

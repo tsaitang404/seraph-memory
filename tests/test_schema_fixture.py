@@ -10,7 +10,17 @@ EVIDENCE_WITHDRAWAL_OBJECTS={'evidence_contribution_withdrawals','sqlite_autoind
 
 EVIDENCE_TASK_OBJECTS={'evidence_task_epoch','evidence_task_targets'}
 
+READ_PAYLOAD_OBJECTS={'read_payload_meta','read_body_payloads','sqlite_autoindex_read_body_payloads_1','read_payload_canonical_dirty','read_payload_insert_dirty','read_payload_update_dirty','read_payload_delete_dirty'}
+
+def without_read_payload_schema(connection):
+    for name in ('read_payload_canonical_dirty','read_payload_insert_dirty','read_payload_update_dirty','read_payload_delete_dirty'):
+        connection.execute('DROP TRIGGER IF EXISTS '+name)
+    connection.execute('DROP TABLE IF EXISTS read_body_payloads')
+    connection.execute('DROP TABLE IF EXISTS read_payload_meta')
+    connection.execute("DELETE FROM platform_meta WHERE key='migration_61_digest'")
+
 def without_evidence_tasks_schema(connection):
+    without_read_payload_schema(connection)
     connection.execute('DROP INDEX IF EXISTS evidence_task_epoch')
     connection.execute('DROP INDEX IF EXISTS evidence_task_targets')
     connection.execute("DELETE FROM platform_meta WHERE key='migration_60_digest'")

@@ -224,7 +224,7 @@ class EvidenceTaskTests(unittest.TestCase):
             before={n:sorted(repr(tuple(r)) for r in db.execute('SELECT * FROM "'+n+'"')) for n in tables}
         inode=path.stat().st_ino
         with closing(PlatformStore(path)) as upgraded:
-            self.assertEqual(upgraded.SCHEMA_VERSION,'60');self.assertEqual(path.stat().st_ino,inode)
+            self.assertEqual(upgraded.SCHEMA_VERSION,'61');self.assertEqual(path.stat().st_ino,inode)
             self.assertEqual({n:sorted(repr(tuple(r)) for r in upgraded.db.execute('SELECT * FROM "'+n+'"')) for n in tables},before)
             self.assertEqual(upgraded.db.execute('PRAGMA foreign_key_check').fetchall(),[])
         with closing(sqlite3.connect(path)) as db:db.execute('DROP INDEX evidence_task_epoch');db.commit()

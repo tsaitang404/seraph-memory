@@ -84,7 +84,7 @@ class ExtractionReopenTests(unittest.TestCase):
         finally:db.close()
         upgraded=PlatformStore(path)
         try:
-            self.assertEqual(upgraded.SCHEMA_VERSION,'60')
+            self.assertEqual(upgraded.SCHEMA_VERSION,'61')
             self.assertEqual(upgraded.db.execute('SELECT count(*) FROM extraction_review_resolutions').fetchone()[0],1)
             self.assertEqual(upgraded.db.execute('SELECT count(*) FROM extraction_review_events').fetchone()[0],0)
         finally:upgraded.close()
