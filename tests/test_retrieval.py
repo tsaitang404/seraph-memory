@@ -29,6 +29,44 @@ class RetrievalTests(unittest.TestCase):
     def search(self, query='memory', **kwargs):
         return self.retrieval.search(self.agent, self.scope, query=query, **kwargs)
 
+    def test_same_snapshot_watermark_cannot_certify_time_validity(self):
+        from datetime import datetime,timezone
+        now=[1800000000.0];self.store.clock=lambda:now[0]
+        iso=lambda t:datetime.fromtimestamp(t,timezone.utc).isoformat()
+        self.add('memory scheduled',valid_from=iso(now[0]+.25),valid_until=iso(now[0]+.75))
+        before=self.store.db.total_changes
+        with self.store.transaction(read_only=True):
+            token=self.store._transaction_token
+            early=self.search();self.assertEqual(early['total'],0)
+            now[0]+=.25
+            active=self.search();self.assertEqual(active['total'],1)
+            now[0]+=.5
+            expired=self.search();self.assertEqual(expired['total'],0)
+            self.assertIs(self.store._transaction_token,token)
+            self.assertEqual({early['watermark'],active['watermark'],expired['watermark']},{early['watermark']})
+        self.assertEqual(self.store.db.total_changes,before)
+
+    def test_cursor_stales_at_time_boundary_without_any_database_change(self):
+        from datetime import datetime,timezone
+        now=[1800000000.0];self.store.clock=lambda:now[0]
+        expiry=datetime.fromtimestamp(now[0]+.125,timezone.utc).isoformat()
+        self.add('memory permanent');self.add('memory expires',valid_until=expiry)
+        first=self.search(limit=1);self.assertEqual(first['total'],2);self.assertTrue(first['next_cursor'])
+        before=self.store.db.total_changes;now[0]+=.125
+        with self.assertRaises(PlatformError) as error:self.search(limit=1,cursor=first['next_cursor'])
+        self.assertEqual(error.exception.code,'CURSOR_STALE')
+        current=self.search(limit=1);self.assertEqual(current['total'],1);self.assertEqual(current['watermark'],first['watermark'])
+        self.assertEqual(self.store.db.total_changes,before)
+
+    def test_clock_rewind_rechecks_previously_active_knowledge(self):
+        from datetime import datetime,timezone
+        now=[1800000000.0];self.store.clock=lambda:now[0]
+        start=datetime.fromtimestamp(now[0],timezone.utc).isoformat()
+        self.add('memory starts now',valid_from=start)
+        first=self.search();self.assertEqual(first['total'],1)
+        now[0]-=.001
+        earlier=self.search();self.assertEqual(earlier['total'],0);self.assertEqual(earlier['watermark'],first['watermark'])
+
     def test_nonmatches_skip_evidence_but_matches_still_require_current_sources(self):
         from unittest.mock import patch
         good, _ = self.add('unique-needle current')
