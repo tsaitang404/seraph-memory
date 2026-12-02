@@ -1,0 +1,34 @@
+"""Actual loopback benchmark smoke and fail-before-work argument boundaries."""
+import json,os,subprocess,sys,tempfile,unittest
+from pathlib import Path
+ROOT=Path(__file__).resolve().parents[1]
+SCRIPT=ROOT/'scripts/benchmark_http_retrieval.py'
+
+class HttpBenchmarkTests(unittest.TestCase):
+    def invoke(self,output,*options):
+        return subprocess.run([sys.executable,'-B',str(SCRIPT),'--output',str(output),*options],cwd=ROOT,
+            env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1'},capture_output=True,text=True,timeout=60)
+
+    def test_authenticated_concurrent_http_matches_canonical_and_leaves_inventory_unchanged(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'artifacts/retrieval-capacity') as folder:
+            output=Path(folder)/'report.json'
+            result=self.invoke(output,'--rows','10','--entities','10','--readers','2','--repeats','1','--cases','L2_broad,L3_selective')
+            self.assertEqual(result.returncode,0,result.stderr)
+            report=json.loads(output.read_text())
+            self.assertTrue(report['unauthenticated_rejected']);self.assertTrue(report['all_responses_match_canonical'])
+            self.assertTrue(report['inventory_unchanged']);self.assertEqual(report['database_writes_during_reads'],0)
+            self.assertFalse(report['capacity_gate_passed']);self.assertFalse(report['production_changed'])
+            self.assertEqual(report['results']['L2_broad']['result_total'],10)
+            self.assertEqual(report['results']['L3_selective']['result_total'],1)
+            self.assertTrue(all(len(case['samples_ms'])==2 for case in report['results'].values()))
+            self.assertNotIn('Bearer ',output.read_text());self.assertNotIn('Authorization',output.read_text())
+
+    def test_invalid_options_or_existing_output_do_not_create_or_overwrite_report(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'artifacts/retrieval-capacity') as folder:
+            output=Path(folder)/'report.json'
+            for options in (['--rows','9'],['--readers','11'],['--entities','10001'],['--cases','unknown'],['--cases','L2_broad,L2_broad']):
+                with self.subTest(options=options):
+                    self.assertEqual(self.invoke(output,*options).returncode,2)
+                    self.assertFalse(output.exists())
+            output.write_text('sealed')
+            self.assertEqual(self.invoke(output).returncode,2);self.assertEqual(output.read_text(),'sealed')

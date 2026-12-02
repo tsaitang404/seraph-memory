@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Synthetic authenticated loopback HTTP capacity probe; never opens a supplied DB."""
+import argparse,hashlib,http.client,json,math,secrets,statistics,sys,tempfile,time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from threading import Barrier,Thread
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+from seraph_platform import PlatformStore,Session
+from seraph_platform.retrieval import Retrieval
+from seraph_platform.service import Credential,ToolService,local_server
+
+CASES={'L2_selective':('unique-needle','L2'),'L2_broad':('synthetic','L2'),
+       'L3_selective':('unique-needle','L3'),'L3_broad':('synthetic','L3')}
+
+def binary_json(value):
+    if isinstance(value,bytes):return {'binary_hex':value.hex()}
+    raise TypeError('Unsupported inventory value')
+
+def digest(value):return hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=False,default=binary_json).encode()).hexdigest()
+def inventory(store):
+    return {name:digest(sorted([list(row) for row in store.db.execute('SELECT * FROM "'+name.replace('"','""')+'"')],key=repr))
+            for name, in store.db.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")}
+
+def run(rows,entities,readers,repeats,cases):
+    scratch=ROOT/'artifacts/packaging/tmp';scratch.mkdir(parents=True,exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=scratch) as directory:
+        store=PlatformStore(Path(directory)/'synthetic.db');server=None;thread=None
+        try:
+            owner=Session(store.bootstrap('Synthetic benchmark','Owner')['principal_id'])
+            scope=store.create_scope(owner,'Synthetic only')
+            agent=Session(store.provision_principal(owner,'Synthetic reader'))
+            store.set_grants(owner,agent.principal_id,scope,['read'])
+            hosts=[store.create_entity(owner,scope,namespace='synthetic',external_key=str(i),type_key='host',name='Synthetic host '+str(i),operation_id='entity-'+str(i))['entity_id'] for i in range(entities)]
+            source=None
+            for i in range(rows):
+                with store.transaction():
+                    if i%100==0:source=store.record_source(owner,scope,system='synthetic',external_id=str(i),content='Synthetic fictional source '+str(i),operation_id='source-'+str(i))
+                    claim=store.create_assertion(owner,scope,body={'text':'主机观察 synthetic '+('unique-needle' if i==0 else 'ordinary '+str(i)),
+                        'subject_id':hosts[i%entities],'predicate':'value','object_value':{'type':'number','value':i}},
+                        source_id=source['source_id'],source_revision=1,operation_id='fact-'+str(i))
+                    store.accept(owner,scope,claim['assertion_id'],assertion_revision=1,expected_assertion_revision=1,expected_acceptance_revision=0,
+                                 reason='Synthetic manual acceptance',operation_id='accept-'+str(i))
+            before=inventory(store);changes=store.db.total_changes
+            expected={label:Retrieval(store).search(agent,scope,query=CASES[label][0],layer=CASES[label][1],limit=10) for label in cases}
+            token=secrets.token_urlsafe(32)
+            credential=Credential(hashlib.sha256(token.encode()).hexdigest(),agent.principal_id,frozenset({scope}),time.time()+900,frozenset({'read'}))
+            service=ToolService(store,[credential],read_connections=readers)
+            server=local_server(service);thread=Thread(target=server.serve_forever,kwargs={'poll_interval':.01},daemon=True);thread.start()
+            def request(label,barrier=None,authorized=True):
+                connection=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=180)
+                try:
+                    if barrier is not None:barrier.wait(30)
+                    started=time.perf_counter_ns()
+                    headers={'Content-Type':'application/json'}
+                    if authorized:headers['Authorization']='Bearer '+token
+                    connection.request('POST','/v1/tools/call',body=json.dumps({'name':'memory_search','arguments':{'scope_id':scope,'query':CASES[label][0],'layer':CASES[label][1],'limit':10}}),headers=headers)
+                    response=connection.getresponse();body=json.loads(response.read());elapsed=(time.perf_counter_ns()-started)/1e6
+                    if not authorized:
+                        assert response.status==401 and body.get('error')=='UNAUTHENTICATED'
+                    else:
+                        assert response.status==200 and body.get('result')==expected[label], 'HTTP result differs from canonical read'
+                    return elapsed
+                finally:connection.close()
+            request(cases[0],authorized=False)
+            result={}
+            with ThreadPoolExecutor(max_workers=readers) as executor:
+                for label in cases:
+                    # Warm all client slots together; pool remains lazy and bounded.
+                    barrier=Barrier(readers)
+                    warm=[executor.submit(request,label,barrier) for _ in range(readers)]
+                    for future in warm:future.result()
+                    samples=[]
+                    for _ in range(repeats):
+                        barrier=Barrier(readers)
+                        futures=[executor.submit(request,label,barrier) for _ in range(readers)]
+                        samples.extend(future.result() for future in futures)
+                    ordered=sorted(samples)
+                    result[label]={'samples_ms':samples,'median_ms':statistics.median(samples),'sample_p95_ms':ordered[math.ceil(.95*len(ordered))-1],
+                                   'result_total':expected[label]['total'],'response_sha256':digest(expected[label])}
+            server.shutdown();thread.join();server.server_close();server=None
+            assert store.db.total_changes==changes and inventory(store)==before
+            return {'schema':'seraph.http-capacity/1','rows':rows,'entities':entities,'readers':readers,'repeats':repeats,
+                    'transport':'authenticated-loopback-http','corpus':'synthetic-manual-L3','candidate_index_enabled':False,
+                    'unauthenticated_rejected':True,'all_responses_match_canonical':True,'inventory_unchanged':True,'database_writes_during_reads':0,
+                    'real_model_called':False,'production_changed':False,'results':result,'capacity_gate_passed':False,
+                    'limitations':['warm local synthetic samples','no actual Agent or model','manual acceptance corpus','sample p95 is not production p95']}
+        finally:
+            if server is not None:
+                server.shutdown()
+                if thread is not None:thread.join()
+                server.server_close()
+            store.close()
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--rows',type=int,default=1000);parser.add_argument('--entities',type=int,default=1000)
+    parser.add_argument('--readers',type=int,default=2);parser.add_argument('--repeats',type=int,default=5)
+    parser.add_argument('--cases',default='L2_selective,L2_broad,L3_selective');parser.add_argument('--output',type=Path,required=True)
+    args=parser.parse_args();cases=args.cases.split(',');output=args.output.resolve()
+    if not 10<=args.rows<=100000 or not 1<=args.entities<=min(args.rows,10000):parser.error('Use 10..100000 rows and 1..min(rows,10000) entities.')
+    if not 1<=args.readers<=10 or not 1<=args.repeats<=30:parser.error('Use 1..10 readers and 1..30 repeats.')
+    if not cases or len(cases)!=len(set(cases)) or set(cases)-CASES.keys():parser.error('Use unique known cases.')
+    if not output.is_relative_to(ROOT/'artifacts/retrieval-capacity') or output.exists() or not output.parent.is_dir():parser.error('Use a new report in artifacts/retrieval-capacity.')
+    report=run(args.rows,args.entities,args.readers,args.repeats,cases)
+    report['script_sha256']=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    report['source_sha256']={str(path.relative_to(ROOT)):hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted((ROOT/'seraph_platform').glob('*.py'))}
+    with output.open('x') as stream:json.dump(report,stream,ensure_ascii=False,indent=2)
+    print(json.dumps({'report':str(output),'cases':len(cases),'responses_verified':args.readers*args.repeats*len(cases)}))
+if __name__=='__main__':main()
