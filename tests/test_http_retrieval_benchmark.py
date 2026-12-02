@@ -11,6 +11,30 @@ class HttpBenchmarkTests(unittest.TestCase):
         return subprocess.run([sys.executable,'-B',str(SCRIPT),'--output',str(output),*options],cwd=ROOT,
             env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1'},capture_output=True,text=True,timeout=60)
 
+    def test_native_projection_cold_and_warm_requests_are_recorded_separately(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'artifacts/retrieval-capacity') as folder:
+            output=Path(folder)/'projection.json'
+            result=self.invoke(output,'--rows','10','--entities','10','--readers','2','--repeats','2','--cases','L2_broad','--execution-slots','1','--l2-result-projection')
+            self.assertEqual(result.returncode,0,result.stderr);report=json.loads(output.read_text())
+            self.assertTrue(report['cold_latency_measured']);self.assertTrue(report['all_responses_match_canonical'])
+            self.assertTrue(report['results']['L2_broad']['cold_read']['matches_canonical'])
+            self.assertEqual(report['results']['L2_broad']['cold_read']['status'],200)
+            self.assertEqual(report['projection_statistics'][0]['misses'],1);self.assertEqual(report['projection_statistics'][0]['hits'],6)
+            self.assertTrue(report['inventory_unchanged']);self.assertEqual(report['synthetic_mutations'],0)
+
+    def test_source_updates_recompute_each_round_without_counting_intentional_writes_as_reads(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'artifacts/retrieval-capacity') as folder:
+            output=Path(folder)/'churn.json'
+            result=self.invoke(output,'--rows','10','--entities','10','--readers','2','--repeats','2','--cases','L2_broad','--execution-slots','1','--l2-result-projection','--source-updates-between-rounds')
+            self.assertEqual(result.returncode,0,result.stderr);report=json.loads(output.read_text())
+            self.assertTrue(report['all_responses_match_canonical']);self.assertEqual(report['synthetic_mutations'],2)
+            self.assertFalse(report['inventory_unchanged']);self.assertTrue(report['inventory_unchanged_during_reads'])
+            self.assertEqual(report['database_writes_during_reads'],0)
+            rounds=report['results']['L2_broad']['rounds'];self.assertEqual(len(rounds),2)
+            self.assertTrue(all(r['result_total']==0 and r['failed_samples']==0 for r in rounds))
+            self.assertNotEqual(rounds[0]['response_sha256'],rounds[1]['response_sha256'])
+            self.assertEqual(report['projection_statistics'][0]['version_invalidations'],2)
+
     def test_authenticated_concurrent_http_matches_canonical_and_leaves_inventory_unchanged(self):
         with tempfile.TemporaryDirectory(dir=ROOT/'artifacts/retrieval-capacity') as folder:
             output=Path(folder)/'report.json'
@@ -80,6 +104,20 @@ class HttpBenchmarkFailureTests(unittest.TestCase):
         import importlib.util
         spec=importlib.util.spec_from_file_location('http_capacity',SCRIPT)
         cls.benchmark=importlib.util.module_from_spec(spec);spec.loader.exec_module(cls.benchmark)
+
+    def test_cold_failure_cannot_be_hidden_by_successful_warm_requests(self):
+        from unittest.mock import patch
+        from seraph_platform import PlatformError
+        original=self.benchmark.ToolService.call;calls=[0]
+        def first_fails(service,*args,**kwargs):
+            calls[0]+=1
+            if calls[0]==1:raise PlatformError('SERVER_BUSY','Synthetic cold failure')
+            return original(service,*args,**kwargs)
+        with patch.object(self.benchmark.ToolService,'call',new=first_fails):
+            report=self.benchmark.run(10,10,1,1,['L2_broad'],l2_result_projection=True)
+        self.assertFalse(report['all_responses_match_canonical'])
+        result=report['results']['L2_broad'];self.assertEqual(result['cold_read']['status'],503)
+        self.assertEqual(result['failed_samples'],0);self.assertEqual(result['warmup_failed_samples'],0)
 
     def test_fast_failures_cannot_hide_slow_success_latency_or_failure_count(self):
         outcomes=[{'elapsed_ms':1,'status':503,'matches_canonical':False,'error_code':'SERVER_BUSY'} for _ in range(19)]

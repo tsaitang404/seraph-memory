@@ -38,6 +38,21 @@ class ReadPoolTests(unittest.TestCase):
         self.assertEqual(self.read()[0],401);self.assertEqual(service.retrieval._projection.statistics(),before)
         self.assertEqual(reader.db.total_changes,0)
 
+    def test_warm_http_projection_does_not_survive_revoked_or_restored_grants(self):
+        h=self.h;h.stop();credentials=h.service.credentials
+        h.service=ToolService(h.store,credentials,read_connections=1,l2_result_projection=True)
+        h.server=local_server(h.service);h.thread=Thread(target=h.server.serve_forever,kwargs={'poll_interval':.01},daemon=True);h.thread.start()
+        first=self.read();self.assertEqual(self.read(),first)
+        reader,service=h.service.read_pool._idle[0];projection=service.retrieval._projection
+        before=projection.statistics();outbox=h.store.db.execute('SELECT count(*) FROM outbox').fetchone()[0]
+        h.store.set_grants(h.owner,h.agent.principal_id,h.scope,[])
+        self.assertEqual(self.read()[0],404);self.assertEqual(projection.statistics(),before)
+        h.store.set_grants(h.owner,h.agent.principal_id,h.scope,['read','write'])
+        self.assertEqual(h.store.db.execute('SELECT count(*) FROM outbox').fetchone()[0],outbox)
+        self.assertEqual(self.read(),first)
+        self.assertEqual(projection.statistics()['misses'],2);self.assertEqual(projection.statistics()['version_invalidations'],1)
+        self.assertEqual(reader.db.total_changes,0)
+
     def test_projection_host_switch_is_explicit_and_requires_a_reader_runtime(self):
         self.assertIsNone(self.h.service.retrieval._projection)
         self.assertEqual(self.h.call('memory_search',query='unique-needle',result_projection=True)[0],400)
