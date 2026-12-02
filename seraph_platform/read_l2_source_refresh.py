@@ -66,13 +66,12 @@ class L2SourceRefresh:
         if len(windows)!=1:return None
         window=windows[0]
         if not self.projection.time_unchanged(window.evaluated_at.timestamp()):return None
-        try:merged=merge_revalidated(self.projection,impact.assertion_ids,records,max_bytes=self.max_bytes,block_proofs=self.block_proofs)
+        try:merged=merge_revalidated(self.projection,impact.assertion_ids,records,max_bytes=self.max_bytes,block_proofs=self.block_proofs,_with_facts=True)
         except ProjectionUnavailable:return None
         if merged is None:return None
+        proofs=merged.block_proofs;merged=merged.projection
         boundaries=[value for value in (self.projection.next_transition,window.next_transition) if value is not None]
         merged=replace(merged,version=version,evaluated_at=window.evaluated_at,next_transition=min(boundaries) if boundaries else None)
-        try:proofs=ResultBlockProofs.capture(merged,previous=self.block_proofs)
-        except ProjectionUnavailable:return None
         now=store.clock()
         if (not self.projection.time_unchanged(now) or not window.time_unchanged(now)
             or not ReaderDatabaseVersion.capture(store).matches_prior(version)

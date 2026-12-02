@@ -75,3 +75,22 @@ class ResultBlockProofs:
         digest.update(b']')
         if count!=projection.record_count or digest.hexdigest()!=projection.result_hash:raise ProjectionUnavailable('Result facts digest mismatch.')
         return cls(projection,tuple(blocks),cost)
+
+    @staticmethod
+    def _cost(fact):
+        cost=sys.getsizeof(fact)+sys.getsizeof(fact.raw_digest)+sys.getsizeof(fact.fingerprints)+8
+        for key in (fact.first,fact.last):cost+=sys.getsizeof(key)+sum(sys.getsizeof(value) for value in key)
+        return cost
+
+    @staticmethod
+    def _from_records(data,raw,rows):
+        # Only the merger calls this after native revalidation/old-block checks.
+        first=None;last=None;values=array('Q')
+        for row in rows:
+            if (type(row) is not dict or type(row.get('assertion_id')) is not str or not row['assertion_id']
+                or type(row.get('score')) is not int or row['score']<0):raise ProjectionUnavailable('Invalid merged facts order.')
+            key=(-row['score'],row['assertion_id'])
+            if last is not None and key<=last:raise ProjectionUnavailable('Invalid merged facts order.')
+            if first is None:first=key
+            last=key;values.append(identifier_fingerprint(key[1]))
+        return _BlockFacts(data,len(raw),hashlib.sha256(raw).digest(),first,last,values.tobytes(),len(rows))

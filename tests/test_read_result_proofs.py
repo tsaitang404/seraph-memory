@@ -59,3 +59,31 @@ class ResultProofTests(unittest.TestCase):
             expected=sorted([row for row in self.rows if row['assertion_id'] not in selected]+new,key=lambda row:(-row['score'],row['assertion_id']))
             self.assertEqual(merged.page(0,200),expected);self.assertEqual(merged.result_hash,results_digest(expected))
             self.assertIsNotNone(ResultBlockProofs.capture(merged,previous=facts))
+
+    def test_derived_facts_equal_independent_full_capture_without_rescan(self):
+        facts=ResultBlockProofs.capture(self.old);selected=('0000','0064','new')
+        new=[{'assertion_id':'new','score':2,'body':{'text':'Newly eligible'}}]
+        with patch.object(ResultBlockProofs,'capture',side_effect=AssertionError('No second full capture')):
+            result=merge_revalidated(self.old,selected,new,max_bytes=1024*1024,block_proofs=facts,_with_facts=True)
+        self.assertTrue(result.block_proofs.matches(result.projection))
+        independent=ResultBlockProofs.capture(result.projection)
+        self.assertEqual(result.block_proofs.accounted_bytes,independent.accounted_bytes)
+        for derived,full in zip(result.block_proofs.blocks,independent.blocks):
+            self.assertEqual((derived.raw_digest,derived.first,derived.last,derived.fingerprints,derived.count),
+                             (full.raw_digest,full.first,full.last,full.fingerprints,full.count))
+        with patch.object(ResultBlockProofs,'_cost',return_value=4*1024*1024):
+            bounded=merge_revalidated(self.old,selected,new,max_bytes=1024*1024,block_proofs=facts,_with_facts=True)
+        self.assertIsNone(bounded.block_proofs);self.assertEqual(bounded.projection.result_hash,result.projection.result_hash)
+
+    def test_repeated_seeded_derived_facts_keep_native_complete_results(self):
+        import random
+        rng=random.Random(6713);rows=self.rows;projection=self.old;facts=ResultBlockProofs.capture(projection)
+        for step in range(30):
+            selected=tuple(row['assertion_id'] for row in rng.sample(rows,min(5,len(rows))))+('new-'+str(step),)
+            new=[{'assertion_id':key,'score':rng.randrange(5),'body':{'text':'Corrected '+key}} for key in selected if rng.randrange(3)]
+            result=merge_revalidated(projection,selected,new,max_bytes=1024*1024,block_proofs=facts,_with_facts=True)
+            rows=sorted([row for row in rows if row['assertion_id'] not in selected]+new,key=lambda row:(-row['score'],row['assertion_id']))
+            self.assertEqual(result.projection.page(0,200),rows);self.assertEqual(result.projection.result_hash,results_digest(rows))
+            self.assertTrue(result.block_proofs.matches(result.projection))
+            self.assertIsNotNone(ResultBlockProofs.capture(result.projection))
+            projection=result.projection;facts=result.block_proofs

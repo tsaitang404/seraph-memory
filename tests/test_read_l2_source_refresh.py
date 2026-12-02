@@ -135,3 +135,15 @@ class L2SourceRefreshTests(unittest.TestCase):
             with self.reader.transaction(read_only=True):
                 current=old.refresh(self.f.agent);self.assertIsNotNone(current);self.assert_full(current)
                 self.assertIsNone(current.block_proofs)
+
+    def test_refresh_propagates_validated_facts_without_second_capture(self):
+        from seraph_platform.read_result_proofs import ResultBlockProofs
+        old=self.capture();self.advance()
+        with patch.object(ResultBlockProofs,'capture',side_effect=AssertionError('No second result scan')):
+            with self.reader.transaction(read_only=True):
+                current=old.refresh(self.f.agent);self.assertIsNotNone(current);self.assert_full(current)
+                self.assertTrue(current.block_proofs.matches(current.projection))
+            self.advance(2)
+            with self.reader.transaction(read_only=True):
+                latest=current.refresh(self.f.agent);self.assertIsNotNone(latest);self.assert_full(latest)
+                self.assertTrue(latest.block_proofs.matches(latest.projection))

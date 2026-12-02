@@ -1,21 +1,27 @@
 """Pure sorted result replacement; never publishes a newer snapshot."""
-from dataclasses import replace
+from dataclasses import dataclass,replace
 import hashlib,json,sys,zlib
 from .retrieval_projection import _Projection,ProjectionUnavailable,L2ResultProjections,_MAX_RAW_BLOCK,_COMPRESSION_LEVEL
 from .read_result_encoding import encode_result_batch
 
 
+@dataclass(frozen=True,slots=True)
+class RevalidatedMerge:
+    projection: object
+    block_proofs: object
+
+
 class _BudgetExceeded(Exception):pass
 
 
-def merge_revalidated(prior,selected,records,*,max_bytes,max_work_bytes=16*1024*1024,block_proofs=None):
+def merge_revalidated(prior,selected,records,*,max_bytes,max_work_bytes=16*1024*1024,block_proofs=None,_with_facts=False):
     """Replace all selected IDs, including absent/newly eligible records.
 
     Caller owes complete impact and native revalidation. Original version/time
     remain unchanged, so this result cannot certify a new database snapshot.
     Input order and digest are checked; output is globally sorted and hashed.
     """
-    if (type(prior) is not _Projection or type(selected) is not tuple or len(selected)>65536
+    if (type(_with_facts) is not bool or type(prior) is not _Projection or type(selected) is not tuple or len(selected)>65536
         or any(type(key) is not str or not key or len(key.encode())>800 for key in selected)
         or len(set(selected))!=len(selected) or type(records) not in (tuple,list)
         or len(records)>len(selected) or type(max_bytes) is not int or not 1<=max_bytes<=64*1024*1024
@@ -39,6 +45,9 @@ def merge_revalidated(prior,selected,records,*,max_bytes,max_work_bytes=16*1024*
     from .read_result_proofs import ResultBlockProofs,identifier_fingerprint
     proofs=block_proofs if type(block_proofs) is ResultBlockProofs and block_proofs.matches(prior) else None
     changed_fingerprints={identifier_fingerprint(key) for key in selected} if proofs is not None else set()
+    work+=sys.getsizeof(changed_fingerprints)+sum(sys.getsizeof(value) for value in changed_fingerprints)
+    if work>max_work_bytes:return None
+    output_facts=[] if _with_facts and proofs is not None else None;facts_cost=512
     encoder=json.JSONEncoder(ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False)
     blocks=[];lengths=[];offsets=[0];batch=[];count=0
     cost=512+(sys.getsizeof(prior.dictionary) if prior.codec=='zlib' else 0)
@@ -46,13 +55,19 @@ def merge_revalidated(prior,selected,records,*,max_bytes,max_work_bytes=16*1024*
     original_digest=hashlib.sha256();original_digest.update(b'[')
     seen=set();work+=sys.getsizeof(seen);last=None;original_count=0
     template=None
-    def append_block(raw,data,size):
-        nonlocal count,cost
+    def append_block(raw,data,size,*,fact=None,rows=None):
+        nonlocal count,cost,output_facts,facts_cost
         cost+=L2ResultProjections._cost(data,len(raw))
         if cost>max_bytes:raise _BudgetExceeded()
         if count:digest.update(b',')
         digest.update(raw[1:-1]);count+=size
         blocks.append(data);lengths.append(len(raw));offsets.append(count)
+        if output_facts is not None:
+            if fact is None:fact=ResultBlockProofs._from_records(data,raw,rows)
+            if output_facts and output_facts[-1].last>=fact.first:raise ProjectionUnavailable('Invalid merged global facts order.')
+            facts_cost+=ResultBlockProofs._cost(fact)
+            if facts_cost>4*1024*1024:output_facts=None
+            else:output_facts.append(fact)
     def flush():
         nonlocal template
         if not batch:return
@@ -62,7 +77,7 @@ def merge_revalidated(prior,selected,records,*,max_bytes,max_work_bytes=16*1024*
             if template is None:template=zlib.compressobj(_COMPRESSION_LEVEL,zdict=prior.dictionary)
             data=L2ResultProjections._compress(raw,prior.dictionary,template=template)
         else:data=raw
-        append_block(raw,data,len(batch));batch.clear()
+        append_block(raw,data,len(batch),rows=batch);batch.clear()
     def emit(row):
         batch.append(row)
         if len(batch)==64:flush()
@@ -99,7 +114,7 @@ def merge_revalidated(prior,selected,records,*,max_bytes,max_work_bytes=16*1024*
             while next_row is not None and order(next_row)<first:
                 emit(next_row);next_row=next(incoming,None)
             if not changed and (next_row is None or order(next_row)>last):
-                flush();append_block(raw,prior.batches[index],fact.count if rows is None else len(rows))
+                flush();append_block(raw,prior.batches[index],fact.count if rows is None else len(rows),fact=fact,rows=rows)
                 continue
             if rows is None:
                 try:rows=json.loads(raw)
@@ -116,5 +131,13 @@ def merge_revalidated(prior,selected,records,*,max_bytes,max_work_bytes=16*1024*
         flush()
     except _BudgetExceeded:return None
     digest.update(b']')
-    return replace(prior,batches=tuple(blocks),raw_lengths=tuple(lengths),record_offsets=tuple(offsets),
+    merged=replace(prior,batches=tuple(blocks),raw_lengths=tuple(lengths),record_offsets=tuple(offsets),
                    record_count=count,result_hash=digest.hexdigest(),cost=cost)
+
+    if not _with_facts:return merged
+    # Old facts establish old-ID uniqueness. Every selected old ID was removed
+    # (fingerprints have no false negatives); replacements were unique selected
+    # IDs. The validated merge preserves global order and computes the entire
+    # output digest, so no second decode/uniqueness scan is required here.
+    next_facts=ResultBlockProofs(merged,tuple(output_facts),facts_cost) if output_facts is not None else None
+    return RevalidatedMerge(merged,next_facts)
