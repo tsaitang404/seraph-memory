@@ -133,6 +133,31 @@ class IndexedRetrievalTests(unittest.TestCase):
                 self.assertEqual(check.call_count,1)
         self.assertEqual(self.store.db.total_changes,before)
 
+    def test_structural_scan_does_not_read_unused_promotion_ownership(self):
+        import sqlite3
+        host=self.store.create_entity(self.admin,self.scope,namespace='structural',external_key='host',
+            type_key='host',name='Synthetic host',operation_id='structural-lookup-host')['entity_id']
+        fact,_=self.add('managed structural lookup',subject_id=host,predicate='online',object_value={'type':'boolean','value':True})
+        self.store.accept(self.admin,self.scope,fact['assertion_id'],assertion_revision=1,
+            expected_assertion_revision=1,expected_acceptance_revision=0,reason='Synthetic',operation_id='structural-lookup-accept')
+        self.store.db.execute('INSERT INTO promotion_records VALUES (?,?,?,?,?,?,?,?,?)',
+            ('lookup-managed',self.scope,fact['assertion_id'],1,1,'accepted',1,'{}',1800000000))
+        def deny_ownership(action,table,*args):
+            return sqlite3.SQLITE_DENY if action==sqlite3.SQLITE_READ and table=='promotion_records' else sqlite3.SQLITE_OK
+        with self.store.transaction(read_only=True):
+            self.store.db.set_authorizer(deny_ownership)
+            try:
+                actual=self.retrieval._eligible(self.agent,self.scope,'L3',None,
+                    _promotion_conflicts=True,_subject_id=host)
+                # Ordinary recall must still read this marker and run the gate.
+                with self.assertRaises(sqlite3.DatabaseError):
+                    self.retrieval._eligible(self.agent,self.scope,'L3',None)
+            finally:self.store.db.set_authorizer(None)
+            expected=self.retrieval._eligible(self.agent,self.scope,'L3',None,
+                _promotion_conflicts=True,_subject_id=host)
+            self.assertEqual(actual,expected)
+            self.assertEqual([r['assertion_id'] for r in actual],[fact['assertion_id']])
+
     def test_stale_index_falls_back_to_new_entity_name_without_rebuilding_on_read(self):
         entity=self.store.create_entity(self.admin,self.scope,namespace='test',external_key='host',type_key='host',
             name='previous hostname',operation_id='host')['entity_id']

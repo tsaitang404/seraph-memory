@@ -150,7 +150,7 @@ class Retrieval:
         trust=EvidenceTrust(self.store)
         managed_sql = ('''EXISTS(SELECT 1 FROM promotion_records p WHERE p.scope_id=a.scope_id
                            AND p.assertion_id=a.id AND p.acceptance_revision=c.revision)'''
-                       if layer=='L3' else '0')
+                       if layer=='L3' and not _promotion_conflicts else '0')
         sql = f'''SELECT a.id,a.current_revision,c.accepted_revision,c.revision AS acceptance_revision,c.status,
                         r.revision,r.body_json,v.assertion_revision AS reviewed_revision,v.status AS review_status,v.confidence,v.revision AS review_revision,{managed_sql} AS managed
                  FROM assertions a LEFT JOIN acceptances c ON c.assertion_id=a.id
