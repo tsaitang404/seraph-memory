@@ -84,6 +84,18 @@ def run(rows,entities,readers,requests,updates,interval_ms,execution_slots):
                     return {'elapsed_ms':(time.perf_counter_ns()-started)/1e6,'status':None,'matches_canonical':False,'error_code':'TRANSPORT_ERROR','snapshot_stage':None}
                 finally:connection.close()
             request(False);cold=request();warm=request();assert cold['matches_canonical'] and warm['matches_canonical']
+            prewarm_width=execution_slots or readers;warm_barrier=Barrier(prewarm_width);warm_seen=set();warm_lock=Lock()
+            native_call=ToolService.call
+            def warming(api,*args,**kwargs):
+                if getattr(api.store,'_reader',False):
+                    with warm_lock:warm_seen.add(id(api.store))
+                    warm_barrier.wait(timeout=30)
+                return native_call(api,*args,**kwargs)
+            warm_started=time.perf_counter_ns()
+            with patch.object(ToolService,'call',new=warming),ThreadPoolExecutor(max_workers=prewarm_width) as executor:
+                prewarm=[future.result() for future in [executor.submit(request) for _ in range(prewarm_width)]]
+            warm_ms=(time.perf_counter_ns()-warm_started)/1e6
+            assert len(warm_seen)==prewarm_width and all(item['matches_canonical'] for item in prewarm)
             baseline_changes=store.db.total_changes;started_run=[None]
             def writer():
                 try:
@@ -147,7 +159,7 @@ def run(rows,entities,readers,requests,updates,interval_ms,execution_slots):
                      and len(commits)==updates and state['writer_error'] is None and state['overlap_commits']>0 and unrelated and writer_equal
                      and state['snapshot_checks']==len(outcomes) and state['snapshot_errors']==0)
             return {'schema':'seraph.http-source-churn/1','rows':rows,'entities':entities,'clients':readers,'execution_slots':execution_slots,
-                    'requests_per_client':requests,'updates_planned':updates,'writer_min_delay_ms':interval_ms,'writer_commits':commits,
+                    'requests_per_client':requests,'prewarmed_connections':len(warm_seen),'prewarm_elapsed_ms':warm_ms,'prewarm_all_canonical':True,'updates_planned':updates,'writer_min_delay_ms':interval_ms,'writer_commits':commits,
                     'commits_overlapping_active_read_snapshots':state['overlap_commits'],'sustained_overlap_observed':state['overlap_commits']>=2,
                     'first_commit_gated_against_snapshot':True,
                     'writer_error':state['writer_error'],'independent_server_snapshot_checks':state['snapshot_checks'],'server_snapshot_errors':state['snapshot_errors'],

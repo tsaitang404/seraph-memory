@@ -52,3 +52,13 @@ raise SystemExit(module.main())
             self.assertEqual(result.returncode,1,result.stderr);self.assertTrue(output.exists(),result.stderr);report=json.loads(output.read_text())
             self.assertFalse(report['all_responses_match_native_snapshots']);self.assertGreater(report['server_snapshot_errors'],0)
             self.assertFalse(report['final_read_matches_latest'])
+
+    def test_two_execution_slots_are_prepared_before_measurement(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'artifacts/retrieval-capacity') as folder:
+            output=Path(folder)/'parallel.json'
+            result=self.invoke(output,'--rows','300','--entities','30','--readers','2','--execution-slots','2','--requests','6','--updates','2','--interval-ms','20')
+            self.assertEqual(result.returncode,0,result.stderr);report=json.loads(output.read_text())
+            self.assertTrue(report['all_responses_match_native_snapshots']);self.assertTrue(report['prewarm_all_canonical'])
+            self.assertEqual(report['prewarmed_connections'],2);self.assertEqual(len(report['source_refresh_statistics']),2)
+            self.assertEqual(report['independent_server_snapshot_checks'],12);self.assertEqual(report['server_snapshot_errors'],0)
+            self.assertTrue(all(item['entries']==1 and item['accounted_bytes']<=item['max_bytes'] for item in report['source_refresh_statistics']))
