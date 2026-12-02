@@ -53,8 +53,12 @@ def _canonical_query(layer, *, structural=False, prepared=False):
         prepared_sql=','+','.join('pb.'+field+' AS prepared_'+field for field in fields)
         prepared_join=' LEFT JOIN read_body_payloads pb ON pb.scope_id=r.scope_id AND pb.assertion_id=r.assertion_id AND pb.assertion_revision=r.revision'
     body_sql="CASE WHEN pb.credential_content=1 THEN NULL ELSE COALESCE(pb.canonical_json,r.body_json) END" if prepared else 'r.body_json'
-    sql = f'''SELECT a.id,a.current_revision,c.accepted_revision,c.revision AS acceptance_revision,c.status,
-                    r.revision,{body_sql} AS body_json,v.assertion_revision AS reviewed_revision,v.status AS review_status,v.confidence,v.revision AS review_revision{review_sql},{managed_sql} AS managed{prepared_sql}
+    slim=prepared and layer=='L2' and not structural
+    accepted_sql='' if slim else ',c.accepted_revision'
+    review_version_sql='' if slim else ',v.revision AS review_revision'
+    managed_select_sql='' if slim else ','+managed_sql+' AS managed'
+    sql = f'''SELECT a.id,a.current_revision{accepted_sql},c.revision AS acceptance_revision,c.status,
+                    r.revision,{body_sql} AS body_json,v.assertion_revision AS reviewed_revision,v.status AS review_status,v.confidence{review_version_sql}{review_sql}{managed_select_sql}{prepared_sql}
              FROM assertions a LEFT JOIN acceptances c ON c.assertion_id=a.id
              JOIN assertion_revisions r ON r.assertion_id=a.id AND r.revision='''
     sql += ('c.accepted_revision' if layer == 'L3' else 'a.current_revision')
@@ -73,14 +77,14 @@ def _structural_query(subject_count):
     return ' UNION ALL '.join(parts)
 
 
-def _prepared_term_filter(terms, names):
+def _prepared_term_filter(terms, names, *, _normalized_names=None):
     """Conservative SQL rejection only; native matching and all gates still run.
 
     Use complete normalized names from this read snapshot, never persisted name
     eligibility. If name bindings exceed the budget, skip filtering entirely.
     Missing derived rows pass through to canonical decoding.
     """
-    normalized_names={key:normalized(name) for key,name in names.items()}
+    normalized_names={key:normalized(name) for key,name in names.items()} if _normalized_names is None else _normalized_names
     clauses=[];params=[];binding_bytes=0
     for term in terms:
         ids=[key for key,name in normalized_names.items() if term in name]
@@ -318,7 +322,8 @@ class Retrieval:
         # Semantic and structural scans do not match or score lexical terms.
         names=self._entity_names(scope_id,candidates_json) if terms is not None else {}
         if prepared:
-            condition,bindings=_prepared_term_filter(terms,names)
+            normalized_names={key:normalized(name) for key,name in names.items()}
+            condition,bindings=_prepared_term_filter(terms,names,_normalized_names=normalized_names)
             sql+=condition;params+=bindings
         validity = TemporalEligibility(self.store.clock())
         if _time_windows is not None:_time_windows.append(validity)
@@ -332,6 +337,8 @@ class Retrieval:
         source_provenance = {} if self.store.db.in_transaction else None
         policy_snapshot = {} if self.store.db.in_transaction else None
         assertion_reads = None
+        if prepared and _defer_prepared_body:
+            from .read_result_encoding import PreparedResultBody
         for row, sources in self._candidate_evidence(sql, params, scope_id, _rows=prefetched):
             examined+=1
             if _promotion_conflicts and examined>500:fail('PROMOTION_CONFLICT_SCAN_LIMIT','Structural counterpart scan exceeds its budget; do not infer absence')
@@ -359,7 +366,7 @@ class Retrieval:
             # Pure lexical rejection precedes expensive gates; matching records still
             # pass every evidence gate. Semantic/conflict scans use terms=None.
             if prepared_row:
-                entity_text=normalized(names.get(row['prepared_subject_id'],'')+' '+names.get(row['prepared_object_entity_id'],''))
+                entity_text=(normalized_names.get(row['prepared_subject_id'],'')+' '+normalized_names.get(row['prepared_object_entity_id'],'')).strip()
                 searchable=(row['prepared_body_lexical_text']+' '+entity_text).strip()
             else:
                 searchable = normalized(' '.join([body['text'], body.get('predicate',''), names.get(body.get('subject_id'),''), names.get(body.get('object_entity_id'),'')])) if terms is not None else ''
@@ -398,7 +405,6 @@ class Retrieval:
             if not evidence:
                 continue
             if prepared_row and _defer_prepared_body:
-                from .read_result_encoding import PreparedResultBody
                 body=PreparedResultBody(row['body_json'])
             found.append({'assertion_id': row['id'], 'revision': row['revision'],
                           'current_revision': row['current_revision'], 'layer': layer,

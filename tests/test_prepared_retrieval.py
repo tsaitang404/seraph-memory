@@ -132,6 +132,31 @@ class PreparedRetrievalTests(unittest.TestCase):
         self.assertTrue(all(type(record['body']) is dict for record in actual['items']))
         self.assertEqual(api._projection.statistics()['oversized'],1)
 
+    def test_prepared_l2_select_omits_only_unused_metadata_columns(self):
+        from seraph_platform.retrieval import _canonical_query
+        with self.reader.transaction(read_only=True):
+            args=(self.f.scope,self.claim['assertion_id'])
+            full=dict(self.reader.db.execute(_canonical_query('L2')+' AND a.id=?',args).fetchone())
+            slim=dict(self.reader.db.execute(_canonical_query('L2',prepared=True)+' AND a.id=?',args).fetchone())
+        self.assertEqual(full.keys()-slim.keys(),{'accepted_revision','review_revision','managed'})
+        for key in full.keys()&slim.keys():self.assertEqual(full[key],slim[key],key)
+
+    def test_names_normalize_once_per_snapshot_and_renames_never_reuse_old_values(self):
+        import seraph_platform.retrieval as module
+        name='Ｍｅｍｏｒｙ    Host'
+        entity=self.f.store.create_entity(self.f.admin,self.f.scope,namespace='slim',external_key='host',type_key='host',name=name,operation_id='slim-host')
+        for number in range(30):
+            self.f.add('observation '+str(number),subject_id=entity['entity_id'],predicate='observed',object_value={'type':'number','value':number})
+        self.index.rebuild()
+        with patch.object(module,'normalized',wraps=module.normalized) as normalize:
+            actual=self.read(query='memory host')
+            self.assertEqual(sum(call.args==(name,) for call in normalize.call_args_list),1)
+        self.assertEqual(actual,self.read(self.reference,query='memory host'));self.assertEqual(actual['total'],30)
+        self.f.store.revise_entity(self.f.admin,self.f.scope,entity['entity_id'],name='Renamed host',description='',expected_revision=1,reason='Synthetic rename',operation_id='slim-rename')
+        self.index.rebuild()
+        self.assertEqual(self.equal(query='memory host')['total'],0)
+        self.assertEqual(self.equal(query='renamed host')['total'],30)
+
     def test_opt_in_rejects_writers_and_nonboolean_values(self):
         for value in (True,1,'yes'):
             with self.assertRaises(ValueError):Retrieval(self.f.store,prepared_bodies=value)
