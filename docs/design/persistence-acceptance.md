@@ -722,3 +722,39 @@ collector与原lineage返回完全一致、授权上限/主体/活动事务、�
 对授权、审核、血缘、抑制、模式/索引及未知写入保守失效；完整性或预算
 不满足便回退原生全量重查。尚未升级schema、打包、安装、部署、推送、
 调用模型或改变线上/Hermes配置，300ms与完整原型目标仍未完成。
+
+
+## 触发器覆盖可行性试验与影子表路线拒绝
+
+在隔离合成库探测：当前SQLite允许普通表和FTS影子表CREATE TRIGGER，
+但拒绝虚拟表触发器。进一步实际写入试验导致测试进程原生崩溃，
+因此“创建成功”不能证明可用。以独立Python子进程中的纯内存数据库
+复核：无探针和逐个影子表探针均完成；同时给全部四个FTS影子表挂
+INSERT/UPDATE/DELETE临时触发器时返回-11，faulthandler记录Segmentation
+fault。子进程关闭core文件输出，未打开任何用户数据库。此宿主报告
+SQLite 3.54.1；未做其他版本或上游根因确认，不外推为所有SQLite版本。
+
+证据位于artifacts/retrieval-capacity/shadow-trigger-safety-probe.json、
+shadow-trigger-failure-6.txt及shadow-trigger-safety-receipt.json。最初
+失败用例留下的唯一合成目录按时间窗口及库内synthetic/root身份核实
+后清理；没有清理其他测试目录或系统文件。
+
+影子表触发器路线已从最终代码中排除。仅在tests中保留普通表TEMP
+探针，用来验证后续跟踪器的事务语义：每次原生来源修订观察到头UPDATE、
+修订INSERT、outbox INSERT与operation INSERT各一次，幂等回放无新增
+事件，回滚连同TEMP事件一起撤销，退出清理全部TEMP对象，不改main
+模式。原生词法重建在普通表探针下可运行，记录普通表变更；FTS和影子
+表明确列为unsupported，不挂触发器。
+
+额外实证其不能作为生产凭据：直接FTS写入只被完整参考摘要观察到，
+TEMP事件为空；新表写入不被已有探针覆盖，但schema_version变更可见；
+另一连接的原生写入同样没有TEMP事件且模式版本不变。探针因此只用于
+合成实验，绝不据空事件推断无变化。新测试helper加入下一次源码归档
+白名单，未改变安装内容或封存89包。
+
+最终60项探针/全表参考/来源头/依赖/读取版本/HTTP读取池/打包元数据
+测试通过（mutation-probe-final-tests.txt），没有将原生崩溃运行计入。
+后续持久化方案必须另找安全的FTS覆盖方式（例如只读内容指纹），并
+覆盖所有写连接、模式变化和普通表写入；当前没有完整变更证明，未
+升级schema或启用增量查询。未安装、打包、推送、部署或改变线上/Hermes
+配置，300ms与完整原型目标仍未完成。
