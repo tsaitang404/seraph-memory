@@ -244,3 +244,12 @@ exclusive_ownership_proven=false、withdrawal_available=false明确限制本阶�
 
 
 最终全量1909项运行、1896通过、13项既有可选环境跳过（evidence-producer-full-python-tests.txt），ResourceWarning按错误处理。全量结束后额外增加并单独通过1项“驳回→重开→第3修订关联”回归（evidence-producer-revision3-tests.txt），验证events表修订精确绑定和纠错预览，不计入此前1909；生产模块未再修改。evidence-producer-local-acceptance.json绑定当前所有核心文件、新测试、相关回归和实际57迁移证据摘要。84源码/安装包/验收收据再次核对未变；未打包、推送、安装或改动线上/Hermes，未调用真实模型。本阶段不提供贡献撤回、有效共享证据投影或完整解除关联，也不完成整体原型和容量目标。
+
+
+## 共享证据影响预览（Core58，本地增量）
+
+误关联纠错预览增加shared_evidence_impact，只在已有准确生产者绑定时返回同scope、断言修订、来源修订的贡献群组。输出贡献ID、序号及归属是否已知，不输出主体或操作ID；独占证明和撤回可用性仍为false，物理删除数为0。没有准确绑定时为null，不扫描相似任务猜测贡献。
+
+群组最多完整核对500条，额外读取第501条检测超限；超限时scan_complete=false、other_contributions和has_unknown_attribution为null，不能将截断结果当作完整证明。cohort_digest及群组状态一起进入原纠错预览摘要；完整群组内新增独立共享贡献使旧预览失效，原纠错接口返回REVISION_CONFLICT且不写回执。超限预览仍可用于原有“暂停知识”操作，不用于删边或撤回授权。
+
+新增3项回归覆盖共享贡献影响/摘要变化/旧预览拒绝及零写入、快照和scope边界、501条贡献超限不报告完整计数。证据账本与生产者专项24项通过，提取相关47项通过；补充旧预览拒绝断言后生产者14项再次通过，ResourceWarning按错误处理。此次没有全量测试或打包验收。Core仍58，不迁移数据库，不实现执行撤回或有效证据投影；未部署、推送或修改Hermes，未调用真实模型。

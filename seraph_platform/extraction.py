@@ -267,11 +267,13 @@ class Extraction:
                 if acceptance and acceptance['status']=='accepted' and acceptance['accepted_revision']!=decision['target_revision']:blockers.append('ACCEPTED_VERSION_DIFFERS')
             from .evidence_producers import EvidenceProducers
             binding=None if decision is None or decision['action']!='link_existing' else EvidenceProducers(self.store).link(scope_id,job_id,ordinal,decision['revision'])
+            from .evidence_contributions import EvidenceContributions
+            impact=None if binding is None else EvidenceContributions(self.store).edge_impact(scope_id,binding['contribution_id'])
             snapshot={'schema':'seraph.extraction-link-correction/1','job_id':job_id,'ordinal':ordinal,
                 'decision_revision':0 if decision is None else decision['revision'],
                 'source':original['source'],'source_lineage_digest':original['lineage_digest'],
                 'target':target,'review':assessment,'acceptance':acceptance,'blockers':blockers,
-                'contribution_binding':binding,'contribution_binding_proven':binding is not None}
+                'contribution_binding':binding,'contribution_binding_proven':binding is not None,'shared_evidence_impact':impact}
             return {**snapshot,'preview_digest':digest(snapshot),'read_only':True,'linked_evidence_removed':False,
                 'proposal_reopened':False,'knowledge_paused':False,'evidence_ownership_proven':False,'model_called':False,'host_files_changed':False}
 

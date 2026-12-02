@@ -18,6 +18,24 @@ class EvidenceContributions:
             (key,principal['workspace_id'],scope,assertion,assertion_revision,source,source_revision,
              kind,session.principal_id,operation_id,int(edge_added),self.store.clock()))
 
+    def edge_impact(self,scope_id,contribution_id):
+        """Read a bounded exact-edge cohort; this never grants unlink authority."""
+        if not self.store.db.in_transaction:raise RuntimeError('Edge impact requires an enclosing snapshot transaction')
+        row=self.store.db.execute('''SELECT assertion_id,assertion_revision,source_id,source_revision
+            FROM evidence_contributions WHERE scope_id=? AND id=?''',(scope_id,contribution_id)).fetchone()
+        if row is None:fail('NOT_FOUND','Contribution is unavailable in this scope.')
+        rows=self.store.db.execute('''SELECT id,sequence,origin_kind FROM evidence_contributions
+            WHERE scope_id=? AND assertion_id=? AND assertion_revision=? AND source_id=? AND source_revision=?
+            ORDER BY sequence LIMIT 501''',(scope_id,*tuple(row))).fetchall()
+        complete=len(rows)<=500
+        cohort=[{'contribution_id':r['id'],'sequence':r['sequence'],'attribution_known':r['origin_kind']!='legacy_unknown'} for r in rows[:500]]
+        snapshot={'scope_id':scope_id,**dict(row),'contribution_id':contribution_id,
+            'contributors':cohort,'scan_complete':complete,
+            'other_contributions':sum(r['id']!=contribution_id for r in rows) if complete else None,
+            'has_unknown_attribution':any(r['origin_kind']=='legacy_unknown' for r in rows) if complete else None,
+            'exclusive_ownership_proven':False,'physical_edges_deleted':0,'withdrawal_available':False}
+        return {**snapshot,'cohort_digest':digest(snapshot)}
+
     def get(self,session,scope_id,assertion_id,*,assertion_revision,after_sequence=0,limit=50):
         text(assertion_id,'assertion_id');revision(assertion_revision)
         if assertion_revision>=2**63 or type(after_sequence) is not int or not 0<=after_sequence<2**63 or type(limit) is not int or not 1<=limit<=100:

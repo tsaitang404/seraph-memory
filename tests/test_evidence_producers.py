@@ -29,6 +29,48 @@ class ProducerTests(unittest.TestCase):
         self.assertEqual(plan['blockers'],[])
         args=dict(job_id=job['id'],ordinal=0,action='link_existing',assertion_id=target['assertion_id'],preview_digest=plan['preview_digest'],reason='Synthetic link',operation_id='resolve-link')
         return job,target,source,args
+    def test_shared_edge_impact_changes_preview_without_deleting_evidence(self):
+        f=self.f;job,target,source,args=self.held();f.extraction.review_resolve(f.admin,f.scope,**args)
+        preview=f.extraction.review_link_correction_preview(f.admin,f.scope,job_id=job['id'],ordinal=0)
+        impact=preview['shared_evidence_impact'];self.assertEqual(impact['other_contributions'],0)
+        self.assertTrue(impact['scan_complete']);self.assertFalse(impact['exclusive_ownership_proven'])
+        before=f.store.db.total_changes
+        again=f.extraction.review_link_correction_preview(f.admin,f.scope,job_id=job['id'],ordinal=0)
+        self.assertEqual(preview,again);self.assertEqual(f.store.db.total_changes,before)
+        f.store.create_assertion(f.admin,f.scope,body=f.store.get_assertion(f.admin,f.scope,target['assertion_id'])['body'],
+            source_id=source['source_id'],source_revision=1,operation_id='shared-support')
+        changed=f.extraction.review_link_correction_preview(f.admin,f.scope,job_id=job['id'],ordinal=0)
+        self.assertEqual(changed['shared_evidence_impact']['other_contributions'],1)
+        self.assertNotEqual(changed['preview_digest'],preview['preview_digest'])
+        self.assertNotEqual(changed['shared_evidence_impact']['cohort_digest'],impact['cohort_digest'])
+        self.assertEqual(changed['shared_evidence_impact']['physical_edges_deleted'],0)
+        self.assertFalse(changed['shared_evidence_impact']['withdrawal_available'])
+        with self.assertRaises(PlatformError) as error:
+            f.extraction.review_link_correction(f.admin,f.scope,job_id=job['id'],ordinal=0,
+                preview_digest=preview['preview_digest'],reason='Synthetic stale cohort',operation_id='stale-cohort',confirm_pause=True)
+        self.assertEqual(error.exception.code,'REVISION_CONFLICT')
+        self.assertFalse(f.store.db.execute("SELECT 1 FROM operations WHERE operation_id='stale-cohort'").fetchone())
+
+    def test_edge_impact_never_claims_complete_counts_after_scan_limit(self):
+        f=self.f;f.enqueue();done=f.process();key=done['result']['ingested'][0]['assertion_id']
+        contribution=self.entries(key)[0]['contribution_id']
+        body=f.store.get_assertion(f.admin,f.scope,key)['body']
+        with f.store.transaction():
+            for i in range(500):
+                f.store.create_assertion(f.admin,f.scope,body=body,source_id=f.source['source_id'],source_revision=1,operation_id=f'shared-{i}')
+        with f.store.transaction(read_only=True):impact=EvidenceContributions(f.store).edge_impact(f.scope,contribution)
+        self.assertFalse(impact['scan_complete']);self.assertEqual(len(impact['contributors']),500)
+        self.assertIsNone(impact['other_contributions']);self.assertIsNone(impact['has_unknown_attribution'])
+        self.assertFalse(impact['withdrawal_available'])
+
+    def test_edge_impact_requires_snapshot_and_scope_match(self):
+        f=self.f;f.enqueue();done=f.process();key=done['result']['ingested'][0]['assertion_id']
+        contribution=self.entries(key)[0]['contribution_id'];ledger=EvidenceContributions(f.store)
+        with self.assertRaises(RuntimeError):ledger.edge_impact(f.scope,contribution)
+        with f.store.transaction(read_only=True):
+            with self.assertRaises(PlatformError) as error:ledger.edge_impact('unrelated-scope',contribution)
+            self.assertEqual(error.exception.code,'NOT_FOUND')
+
     def test_auto_binding_is_exact_and_repeat_worker_does_not_rebind(self):
         f=self.f;job=f.enqueue();done=f.process();self.assertEqual(done['state'],'succeeded')
         key=done['result']['ingested'][0]['assertion_id'];rows=self.entries(key)
