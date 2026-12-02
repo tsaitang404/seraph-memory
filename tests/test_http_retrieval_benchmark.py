@@ -69,3 +69,30 @@ class HttpBenchmarkTests(unittest.TestCase):
             self.assertEqual(report['retrieval_slots_experiment'],0)
             self.assertIsNone(report['observed_retrieval_peak'])
             self.assertTrue(report['all_responses_match_canonical']);self.assertTrue(report['inventory_unchanged'])
+
+class HttpBenchmarkFailureTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        spec=importlib.util.spec_from_file_location('http_capacity',SCRIPT)
+        cls.benchmark=importlib.util.module_from_spec(spec);spec.loader.exec_module(cls.benchmark)
+
+    def test_fast_failures_cannot_hide_slow_success_latency_or_failure_count(self):
+        outcomes=[{'elapsed_ms':1,'status':503,'matches_canonical':False,'error_code':'SERVER_BUSY'} for _ in range(19)]
+        outcomes.append({'elapsed_ms':100,'status':200,'matches_canonical':True,'error_code':None})
+        result=self.benchmark.summarize(outcomes)
+        self.assertEqual(result['failed_samples'],19);self.assertEqual(result['successful_samples'],1)
+        self.assertEqual(result['sample_p95_ms'],1);self.assertEqual(result['successful_sample_p95_ms'],100)
+        self.assertEqual(result['error_counts'],{'SERVER_BUSY':19})
+
+    def test_actual_http_busy_responses_produce_failure_report_without_losing_inventory(self):
+        from unittest.mock import patch
+        from seraph_platform import PlatformError
+        with patch.object(self.benchmark.ToolService,'call',side_effect=PlatformError('SERVER_BUSY','Synthetic saturation')):
+            report=self.benchmark.run(10,10,2,1,['L2_broad'])
+        self.assertFalse(report['all_responses_match_canonical']);self.assertTrue(report['inventory_unchanged'])
+        result=report['results']['L2_broad']
+        self.assertEqual(result['failed_samples'],2);self.assertEqual(result['successful_samples'],0)
+        self.assertEqual(result['warmup_failed_samples'],2)
+        self.assertEqual(result['status_counts'],{'503':2});self.assertEqual(result['error_counts'],{'SERVER_BUSY':2})
+        self.assertIsNone(result['successful_sample_p95_ms']);self.assertFalse(report['capacity_gate_passed'])

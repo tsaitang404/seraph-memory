@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Synthetic authenticated loopback HTTP capacity probe; never opens a supplied DB."""
 import argparse,hashlib,http.client,json,math,secrets,statistics,sys,tempfile,time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from unittest.mock import patch
@@ -23,6 +24,17 @@ def digest(value):return hashlib.sha256(json.dumps(value,sort_keys=True,ensure_a
 def inventory(store):
     return {name:digest(sorted([list(row) for row in store.db.execute('SELECT * FROM "'+name.replace('"','""')+'"')],key=repr))
             for name, in store.db.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")}
+
+def summarize(outcomes):
+    samples=[item['elapsed_ms'] for item in outcomes];ordered=sorted(samples)
+    successful=sorted(item['elapsed_ms'] for item in outcomes if item['matches_canonical'])
+    return {'samples_ms':samples,'median_ms':statistics.median(samples),
+            'sample_p95_ms':ordered[math.ceil(.95*len(ordered))-1],
+            'successful_samples':len(successful),'failed_samples':len(samples)-len(successful),
+            'successful_sample_p95_ms':successful[math.ceil(.95*len(successful))-1] if successful else None,
+            'sample_latency_includes_failed_requests':True,
+            'status_counts':dict(Counter(str(item['status']) for item in outcomes)),
+            'error_counts':dict(Counter(item['error_code'] for item in outcomes if not item['matches_canonical']))}
 
 def run(rows,entities,readers,repeats,cases,diagnostics=False,candidate_index=False,retrieval_slots=0,execution_slots=0):
     scratch=ROOT/'artifacts/packaging/tmp';scratch.mkdir(parents=True,exist_ok=True)
@@ -87,10 +99,14 @@ def run(rows,entities,readers,repeats,cases,diagnostics=False,candidate_index=Fa
                     connection.request('POST','/v1/tools/call',body=json.dumps({'name':'memory_search','arguments':{'scope_id':scope,'query':CASES[label][0],'layer':CASES[label][1],'limit':10}}),headers=headers)
                     response=connection.getresponse();body=json.loads(response.read());elapsed=(time.perf_counter_ns()-started)/1e6
                     if not authorized:
-                        assert response.status==401 and body.get('error')=='UNAUTHENTICATED'
-                    else:
-                        assert response.status==200 and body.get('result')==expected[label], 'HTTP result differs from canonical read'
-                    return elapsed
+                        assert response.status==401 and isinstance(body,dict) and body.get('error')=='UNAUTHENTICATED'
+                    matched=response.status==200 and isinstance(body,dict) and body.get('result')==expected[label]
+                    code=body.get('error') if isinstance(body,dict) else None
+                    if not isinstance(code,str) or not code or len(code)>100 or any(c not in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_' for c in code):code='RESPONSE_MISMATCH'
+                    return {'elapsed_ms':elapsed,'status':response.status,'matches_canonical':matched,'error_code':None if matched else code}
+                except (OSError,http.client.HTTPException,ValueError):
+                    if not authorized:raise
+                    return {'elapsed_ms':(time.perf_counter_ns()-started)/1e6,'status':None,'matches_canonical':False,'error_code':'TRANSPORT_ERROR'}
                 finally:connection.close()
             request(cases[0],authorized=False)
             result={}
@@ -99,21 +115,20 @@ def run(rows,entities,readers,repeats,cases,diagnostics=False,candidate_index=Fa
                     # Warm all client slots together; pool remains lazy and bounded.
                     barrier=Barrier(readers)
                     warm=[executor.submit(request,label,barrier) for _ in range(readers)]
-                    for future in warm:future.result()
+                    warm_outcomes=[future.result() for future in warm]
                     samples=[]
                     for _ in range(repeats):
                         barrier=Barrier(readers)
                         futures=[executor.submit(request,label,barrier) for _ in range(readers)]
                         samples.extend(future.result() for future in futures)
-                    ordered=sorted(samples)
-                    result[label]={'samples_ms':samples,'median_ms':statistics.median(samples),'sample_p95_ms':ordered[math.ceil(.95*len(ordered))-1],
+                    result[label]={**summarize(samples),'warmup_failed_samples':sum(not item['matches_canonical'] for item in warm_outcomes),
                                    'result_total':expected[label]['total'],'response_sha256':digest(expected[label])}
             server.shutdown();thread.join();server.server_close();server=None
             assert store.db.total_changes==changes and inventory(store)==before
             return {'schema':'seraph.http-capacity/1','rows':rows,'entities':entities,'readers':readers,'repeats':repeats,
                     'read_execution_slots':execution_slots,'retrieval_slots_experiment':retrieval_slots,'observed_retrieval_peak':gate_state['peak'] if retrieval_slots else None,
                     'transport':'authenticated-loopback-http','corpus':'synthetic-manual-L3','candidate_index_enabled':candidate_index,
-                    'unauthenticated_rejected':True,'all_responses_match_canonical':True,'inventory_unchanged':True,'database_writes_during_reads':0,
+                    'unauthenticated_rejected':True,'all_responses_match_canonical':all(case['failed_samples']==0 and case['warmup_failed_samples']==0 for case in result.values()),'inventory_unchanged':True,'database_writes_during_reads':0,
                     'real_model_called':False,'production_changed':False,'results':result,'capacity_gate_passed':False,
                     'diagnostics':{'enabled':diagnostics,'includes_warmups':True,'nested_phases_not_additive':True,
                         'phases':{label:{'calls':len(values),'wall_median_ms':statistics.median(v[0] for v in values),
@@ -147,5 +162,5 @@ def main():
     report['script_sha256']=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     report['source_sha256']={str(path.relative_to(ROOT)):hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted((ROOT/'seraph_platform').glob('*.py'))}
     with output.open('x') as stream:json.dump(report,stream,ensure_ascii=False,indent=2)
-    print(json.dumps({'report':str(output),'cases':len(cases),'responses_verified':args.readers*args.repeats*len(cases)}))
+    print(json.dumps({'report':str(output),'cases':len(cases),'responses_attempted':args.readers*args.repeats*len(cases),'responses_verified':sum(case['successful_samples'] for case in report['results'].values())}))
 if __name__=='__main__':main()
