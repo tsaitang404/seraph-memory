@@ -61,3 +61,52 @@ class SourceHeads:
         return SourceHeadChanges(tuple(sorted(current.keys()-old.keys())),tuple(sorted(old.keys()-current.keys())),
             tuple((key,old[key][0],current[key][0]) for key in sorted(common) if old[key][0]!=current[key][0]),
             tuple(key for key in sorted(common) if old[key][1]!=current[key][1]))
+
+
+@dataclass(frozen=True, slots=True)
+class SourceHeadDependencies:
+    """Bounded current lineage dependencies; not a proof about other writes."""
+    heads: SourceHeads = field(repr=False)
+    rows: tuple = field(repr=False)
+    accounted_bytes: int
+
+    @classmethod
+    def capture(cls, heads, session, *, max_edges=16384, max_bytes=1024*1024):
+        import sys
+        from .core import PlatformError
+        from .trust import EvidenceTrust
+        if type(max_edges) is not int or not 1<=max_edges<=65536 or type(max_bytes) is not int or not 512<=max_bytes<=16*1024*1024:
+            raise ValueError('Use bounded source dependency budgets.')
+        if type(heads) is not SourceHeads or session.principal_id!=heads.principal_id or not heads.version.active():
+            raise ValueError('An owned active source-head snapshot is required.')
+        store=heads.version.store;store._authorize(session,heads.scope_id,'read')
+        cost=heads.accounted_bytes+512;edges=0;rows=[]
+        if cost>max_bytes:return None
+        trust=EvidenceTrust(store)
+        for source,revision,_ in heads.rows:
+            dependencies=set()
+            try:trust.lineage(heads.scope_id,source,revision,_head_dependencies=dependencies)
+            except PlatformError as error:
+                if error.code not in ('PROVENANCE_CYCLE','PROVENANCE_LIMIT','NOT_FOUND'):raise
+                return None
+            except (ValueError,TypeError,KeyError):return None
+            frozen=frozenset(dependencies);edges+=len(frozen)
+            cost+=sys.getsizeof((source,frozen))+sys.getsizeof(source)+sys.getsizeof(frozen)+8+sum(sys.getsizeof(key) for key in frozen)
+            if edges>max_edges or cost>max_bytes:return None
+            rows.append((source,frozen))
+        return cls(heads,tuple(rows),cost)
+
+    def affected_by(self, changes, session):
+        if session.principal_id!=self.heads.principal_id or not self.heads.version.active():
+            raise ValueError('An owned active source dependency snapshot is required.')
+        self.heads.version.store._authorize(session,self.heads.scope_id,'read')
+        if type(changes) is not SourceHeadChanges:raise ValueError('Use a source-head comparison.')
+        if changes.added or changes.removed or changes.identity_changed:return None
+        known={source:revision for source,revision,_ in self.heads.rows};changed=set()
+        for item in changes.revised:
+            if type(item) is not tuple or len(item)!=3:return None
+            source,before,after=item
+            if type(source) is not str:return None
+            if type(before) is not int or type(after) is not int or not 0<before<after or known.get(source)!=after:return None
+            changed.add(source)
+        return tuple(source for source,dependencies in self.rows if dependencies & changed)

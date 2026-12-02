@@ -119,7 +119,8 @@ class EvidenceTrust:
             return self.identity_get(session,scope_id,entity_id)
         return self.store._command(session,scope_id,'accept',operation_id,'entity.identity_attest',payload,action)
 
-    def lineage(self,scope,source_id,source_revision):
+    def lineage(self,scope,source_id,source_revision,*,_head_dependencies=None):
+        if _head_dependencies is not None and type(_head_dependencies) is not set:raise ValueError('Use a source-head dependency set.')
         visited=set();active=set();memo={}
         def visit(key,depth):
             sid,ver=key
@@ -128,6 +129,7 @@ class EvidenceTrust:
                 roots,derived,invalid,families=memo[key];return set(roots),derived,invalid,set(families)
             if depth>40 or len(visited)>1000:fail('PROVENANCE_LIMIT','Source provenance exceeds review limits.')
             active.add(key);visited.add(key)
+            if _head_dependencies is not None:_head_dependencies.add(sid)
             source=self.store.db.execute('SELECT system,current_revision FROM sources WHERE id=? AND scope_id=?',(sid,scope)).fetchone()
             if not source:fail('NOT_FOUND','Provenance source is unavailable.')
             roots={sid};derived=False;families=set();invalid=source['system'] not in ('memory.l1/1','memory.archive/1') and source['current_revision']!=ver
@@ -145,7 +147,7 @@ class EvidenceTrust:
             if compressed:
                 roots,_,invalid,families=visit((compressed[0],1),depth+1);derived=True
             from .cache_lineage import lookup
-            restored=lookup(self.store,scope,sid,ver)
+            restored=lookup(self.store,scope,sid,ver,_head_dependencies=_head_dependencies)
             if restored:
                 roots,parent_derived,invalid,families=visit((restored['parent_source_id'],restored['parent_source_revision']),depth+1);derived=derived or parent_derived or restored.get('kind')!='original'
             if source['system']=='legacy.record/1':
