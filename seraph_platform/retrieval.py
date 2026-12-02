@@ -155,12 +155,12 @@ class Retrieval:
                 if version is None:found=self._eligible(session,scope_id,layer,min_confidence,terms)
                 else:found=self._eligible(session,scope_id,layer,min_confidence,terms,_time_windows=windows)
                 found.sort(key=lambda r: (-r['score'], r['assertion_id']))
-                result_hash = results_digest(found)
                 total=len(found);items=found[offset:offset+limit]
                 if version is not None and len(windows)==1:
-                    self._projection.put((session.principal_id,query_digest),version,windows[0],found,result_hash)
+                    projection=self._projection.put((session.principal_id,query_digest),version,windows[0],found)
+                result_hash=projection.result_hash if projection is not None else results_digest(found)
             else:
-                result_hash=projection.result_hash;total=len(projection.records);items=projection.page(offset,limit)
+                result_hash=projection.result_hash;total=projection.record_count;items=projection.page(offset,limit)
             if page is not None and page['results_digest'] != result_hash:
                 fail('CURSOR_STALE', 'Eligible knowledge changed; restart pagination.')
             next_cursor = None

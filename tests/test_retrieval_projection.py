@@ -113,6 +113,34 @@ class ProjectionTests(unittest.TestCase):
                 self.assertEqual(self.read(query=query),expected);self.assertEqual(self.read(query=query),expected)
             self.assertEqual(scan.call_count,4);self.assertEqual(self.fast._projection._bytes,0)
 
+    def test_batched_encoding_digest_and_pages_match_canonical_at_every_boundary(self):
+        from seraph_platform.reader_version import ReaderDatabaseVersion
+        from seraph_platform.retrieval_time import TemporalEligibility
+        from seraph_platform.retrieval import results_digest
+        cache=L2ResultProjections()
+        with self.reader.transaction(read_only=True):
+            version=ReaderDatabaseVersion.capture(self.reader);window=TemporalEligibility(self.reader.clock())
+            for count in (0,1,63,64,65,127,128,129,257,10000):
+                rows=[{'id':i,'body':{'text':'中文 [ ] \" '+str(i),'nested':[True,None,{'z':-0.0,'a':i}]}} for i in range(count)]
+                entry=cache.put(('fixture',str(count)),version,window,iter(rows))
+                self.assertIsNotNone(entry);self.assertEqual(entry.record_count,count)
+                self.assertEqual(entry.result_hash,results_digest(rows))
+                self.assertEqual(len(entry.batches),(count+63)//64)
+                for offset in (0,1,62,63,64,65,127,128,255,10001):
+                    for limit in (1,10,64,100):self.assertEqual(entry.page(offset,limit),rows[offset:offset+limit])
+                if rows:
+                    page=entry.page(0,1);page[0]['body']['nested'].clear();self.assertEqual(entry.page(0,1),rows[:1])
+
+    def test_nonfinite_values_after_batch_boundary_do_not_publish_partial_projection(self):
+        from seraph_platform.reader_version import ReaderDatabaseVersion
+        from seraph_platform.retrieval_time import TemporalEligibility
+        cache=L2ResultProjections()
+        with self.reader.transaction(read_only=True):
+            version=ReaderDatabaseVersion.capture(self.reader);window=TemporalEligibility(self.reader.clock())
+            for count in (63,64,65):
+                with self.assertRaises(ValueError):cache.put(('fixture',str(count)),version,window,[{}]*count+[{'score':float('nan')}])
+                self.assertEqual(cache.statistics()['entries'],0)
+
     def test_lru_and_byte_budgets_remain_bounded(self):
         self.fast._projection=L2ResultProjections(max_bytes=4096,max_entries=1)
         self.read();self.read(query='alpha')

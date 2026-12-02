@@ -7,6 +7,8 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
+import hashlib
+from itertools import islice
 import sys
 
 
@@ -15,7 +17,8 @@ class _Projection:
     version: object
     evaluated_at: object
     next_transition: object
-    records: tuple
+    batches: tuple
+    record_count: int
     result_hash: str
     cost: int
 
@@ -25,9 +28,12 @@ class _Projection:
         return now>=self.evaluated_at and (self.next_transition is None or now<self.next_transition)
 
     def page(self, offset, limit):
-        # Decode only the requested page, so callers never receive cached mutable
-        # bodies/evidence containers and deep-copy cost is independent of total.
-        return [json.loads(record) for record in self.records[offset:offset+limit]]
+        # Decode only intersecting 64-record batches (at most three for the
+        # native 100-item page limit). Never expose cached mutable containers.
+        first=offset//64;last=min(len(self.batches),(offset+limit+63)//64)
+        decoded=[record for batch in self.batches[first:last] for record in json.loads(batch)]
+        start=offset%64
+        return decoded[start:start+limit]
 
 
 class L2ResultProjections:
@@ -57,22 +63,25 @@ class L2ResultProjections:
         self._entries.move_to_end(key);self._hits+=1
         return entry
 
-    def put(self, key, version, validity, records, result_hash):
-        if not version.active():return False
+    def put(self, key, version, validity, records):
+        if not version.active():return None
         if self._version is not None and not version.matches_prior(self._version):self.clear()
-        encoded=[];cost=512
+        encoded=[];cost=512;count=0
+        result=hashlib.sha256();result.update(b'[');iterator=iter(records)
         if cost>self.max_bytes:
-            self._oversized+=1;return False
+            self._oversized+=1;return None
         encoder=json.JSONEncoder(ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False)
-        for record in records:
-            data=encoder.encode(record).encode('utf-8')
+        while batch:=list(islice(iterator,64)):
+            data=encoder.encode(batch).encode('utf-8')
             cost+=sys.getsizeof(data)+8
             if cost>self.max_bytes:
-                self._oversized+=1;return False
-            encoded.append(data)
-        entry=_Projection(version,validity.evaluated_at,validity.next_transition,tuple(encoded),result_hash,cost)
+                self._oversized+=1;return None
+            if count:result.update(b',')
+            result.update(data[1:-1]);count+=len(batch);encoded.append(data)
+        result.update(b']')
+        entry=_Projection(version,validity.evaluated_at,validity.next_transition,tuple(encoded),count,result.hexdigest(),cost)
         if key in self._entries:self._bytes-=self._entries.pop(key).cost
         while self._entries and (len(self._entries)>=self.max_entries or self._bytes+cost>self.max_bytes):
             _,old=self._entries.popitem(last=False);self._bytes-=old.cost
         self._entries[key]=entry;self._bytes+=cost;self._version=version
-        return True
+        return entry
