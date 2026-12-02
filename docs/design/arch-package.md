@@ -347,3 +347,22 @@ makepkg 归档内Python全量运行1842项，1829通过、13既有可选环境�
 解包代码另配合本机既有 /opt/hermes-agent 源码及解释器，完成11项Hermes和Trilium原生后端/编辑器合成集成，无跳过，86个平台模块来源核实；不是fresh soul采样，不复用真实账号/配置，不调用真实模型或远端。报告位于 artifacts/packaging，主要证据包括 build83-console.txt、package83-validation.txt、package83-extracted-tests.json、package83-compatibility.json、package83-runtime-validation.txt 与对应 verification/runtime-verification JSON。验收收据绑定这些证据和专用验证支架的摘要。
 
 没有pacman安装、推送、线上服务、权限、凭据或Hermes配置变更。正式启用索引读取、真实模型质量/容量、证据贡献归属后的物理解除、线上升级和升级后新写入回滚仍待完成；本包只完成本地候选交付验证。
+
+
+## 84 本地候选封存：Core56 与显式检索宿主
+
+84 从干净提交 `fd12dc626599741475459ed83221d2d12f99a03a` 封存。包含83之后的Core56原生主体修订索引、显式宿主词法候选开关、可选0..10只读连接池和停服排空、按需实体名称、无关键词免文本处理、ASCII凭据检查快速否定、手工L3子检查共享本次事务的来源结果。默认词法读取和连接池仍关闭，安装包不启动维护进程或模型网络。封存源码README记录封包前状态，本段和包外收据记录最终结果，不覆盖归档。
+
+- 包：artifacts/packaging/packages/seraph-memory-0.3.0-84-any.pkg.tar.zst；SHA-256 `48e478afa249aabdae7b5f56612b258898b7d4e05165e2cba5ba815379d05dd2`。
+- 源码：artifacts/packaging/sources/seraph-memory-0.3.0-84.tar.gz；SHA-256 `99a9d1698900e19c697f209dae41d04117fc3cfceed4040e4671aeb9ca2ec66e`。
+- 验收收据：artifacts/packaging/package84-acceptance.json；SHA-256 `a4538526f0963ae771e8af5b9d66488d4669744e5101c414de9c7f3443db8933`。
+
+makepkg归档内Python运行1889项，1876通过/13既有可选跳过；Trilium18、前端332全通过。包结构/清单/字节码/依赖/CLI/schema56与说明、离线重复导入/对账/回滚验证通过。实际解包专项652项全通过、无跳过，109个平台模块来源均核实为解包目录，含只读池、宿主开关、主体索引、凭据分类和结构来源复用。专项用ResourceWarning按错误处理；不同集合有重叠，不累加。
+
+通用实际83→84合成升级保留159张原表、权限和旧整数ID，并验证新版本改型、更新/撤回、队列续跑及重开。另实际封存83创建含就绪FTS、已开启维护偏好、用户画像、缓存、固定知识、常驻摘要、提取审核重开历史和精确知识修订的非空Core55，由实际84模块升级56：159张原非元数据表摘要和原inode保持，仅新增assertion_subject_revisions索引、不增加表；就绪索引/旧策略保留，L3修订1与L2修订2及主体变更正确，默认宿主加速仍关闭、显式只读租借结果一致。旧83新开连接明确拒绝56，拒绝后数据和格式不变，新84可再打开。不是撤销已打开旧连接或升级后真实写入回滚验证。
+
+额外升级验收脚本首轮将连接池的(reader,service)二元组误作服务对象，发生AttributeError；652项解包测试本身已经通过。保留初始失败日志，仅修正私有验收脚本并单独重跑丰富升级检查得到有效结果，未修改或重新构建84包，未重复计算652项。receipt同时绑定成功结果、失败日志及最终支架摘要。
+
+配合本机既有/opt/hermes-agent及其venv解释器，另完成11项Hermes和Trilium后端/编辑器合成宿主集成，无跳过；87个平台模块来源核实为解包目录。不是fresh soul采样，不读取真实业务配置/记忆或调用真实模型。主要证据：build84-console.txt、package84-validation.txt、package84-extracted-tests.json、package84-compatibility.json、83→84 upgrade verification和package84-runtime-validation.txt，位于artifacts/packaging。
+
+83源码/包/验收收据摘要再次核对未变。完成验证后仅清理本次makepkg的src/pkg缓存，源归档、包、日志和收据保留。没有pacman安装、推送、线上切换、身份/权限或Hermes配置变更。容量门槛仍未通过（广泛L2十万条约2.13秒、广泛L3一万条约5.04秒的本地暖样本，不同语料/测法），真实中文/模型/HTTP并发、证据贡献归属后的物理解除和整体原型其他缺口仍未由本包证明完成。

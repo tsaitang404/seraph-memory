@@ -555,3 +555,8 @@ privacy.credential_like新增纯ASCII快速否定：先沿用原逻辑移除双�
 证据 broad-l3-10000-shared-source.json，配套 structural-source-cache-capacity-acceptance.json 绑定前后全部核心.py/.sql摘要、基线提交、工具/包装支架和完整回归日志SHA-256；确认生产源码只修改promotion_conflicts.py/retrieval.py且运行后未漂移。支架 artifacts/plugin-migration/private/validate-structural-source-cache.py。三次暖样本、固定执行顺序、其他机器负载未隔离等限制仍在；只比较首个返回页及全量结果游标摘要，不称已遍历所有页。
 
 所有本轮基准进程正常退出，临时合成库/基线目录清理，83源码/包/验收收据摘要与封存值再次一致。未打包、推送、安装或部署，Hermes、线上记忆、身份、权限和真实模型均未改动。
+
+
+## 84 包外状态更新
+
+上述83之后的源码增量已封存为0.3.0-84（Core56），此前分段“尚未封包”均为当时开发状态。84本地包、解包和实际83→84非空合成升级验收通过；详细范围、不可变摘要和验收支架修正记录见docs/design/arch-package.md的84段及artifacts/packaging/package84-acceptance.json。默认宿主开关未启用、线上未部署，capacity_gate_passed=false；不得把安装包验收当成300ms、真实模型/Agent或整个原型完成的证明。
