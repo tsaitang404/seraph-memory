@@ -96,3 +96,21 @@ class HttpBenchmarkFailureTests(unittest.TestCase):
         self.assertEqual(result['warmup_failed_samples'],2)
         self.assertEqual(result['status_counts'],{'503':2});self.assertEqual(result['error_counts'],{'SERVER_BUSY':2})
         self.assertIsNone(result['successful_sample_p95_ms']);self.assertFalse(report['capacity_gate_passed'])
+
+    def test_cli_preserves_failed_report_and_returns_nonzero(self):
+        code="""import importlib.util,sys
+spec=importlib.util.spec_from_file_location('http_capacity_cli',sys.argv[1])
+module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+from seraph_platform import PlatformError
+def busy(*args,**kwargs):raise PlatformError('SERVER_BUSY','Synthetic saturation')
+module.ToolService.call=busy
+sys.argv=[sys.argv[1],'--output',sys.argv[2],'--rows','10','--entities','10','--readers','2','--repeats','1','--cases','L2_broad']
+raise SystemExit(module.main())
+"""
+        with tempfile.TemporaryDirectory(dir=ROOT/'artifacts/retrieval-capacity') as folder:
+            output=Path(folder)/'failed.json'
+            result=subprocess.run([sys.executable,'-B','-c',code,str(SCRIPT),str(output)],cwd=ROOT,
+                env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1'},capture_output=True,text=True,timeout=60)
+            self.assertEqual(result.returncode,1,result.stderr)
+            self.assertEqual(json.loads(result.stdout)['responses_verified'],0)
+            self.assertEqual(json.loads(output.read_text())['results']['L2_broad']['error_counts'],{'SERVER_BUSY':2})

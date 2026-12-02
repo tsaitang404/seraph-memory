@@ -163,4 +163,5 @@ def main():
     report['source_sha256']={str(path.relative_to(ROOT)):hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted((ROOT/'seraph_platform').glob('*.py'))}
     with output.open('x') as stream:json.dump(report,stream,ensure_ascii=False,indent=2)
     print(json.dumps({'report':str(output),'cases':len(cases),'responses_attempted':args.readers*args.repeats*len(cases),'responses_verified':sum(case['successful_samples'] for case in report['results'].values())}))
-if __name__=='__main__':main()
+    return 0 if report['all_responses_match_canonical'] else 1
+if __name__=='__main__':raise SystemExit(main())
