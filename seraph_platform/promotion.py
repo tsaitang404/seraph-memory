@@ -59,13 +59,22 @@ class Promotion:
             'family':att['origin_family'],'origin_ref':att['origin_ref'],'content_hash':source['content_hash'],
             'roots':sorted(lineage['roots']),'ancestor_families':sorted(lineage['families'])}
 
-    def check(self,session,scope_id,assertion_id,*,assertion_revision=None,_source_checks=None,_source_provenance=None):
+    def check(self,session,scope_id,assertion_id,*,assertion_revision=None,_source_checks=None,_source_provenance=None,_policy_snapshot=None):
         with self.store.transaction():
             record=self.store.get_assertion(session,scope_id,assertion_id,assertion_revision)
-            target=record['revision'];policy=self._policy(scope_id);rules=policy['values'];reasons=[]
+            target=record['revision'];key=('promotion',scope_id)
+            if _policy_snapshot is not None and key in _policy_snapshot:policy=_policy_snapshot[key]
+            else:
+                policy=self._policy(scope_id)
+                if _policy_snapshot is not None:_policy_snapshot[key]=policy
+            rules=policy['values'];reasons=[]
             review=self.store.db.execute('SELECT * FROM review_revisions WHERE scope_id=? AND assertion_id=? AND assertion_revision=? ORDER BY revision DESC LIMIT 1',(scope_id,assertion_id,target)).fetchone()
             from .automation import AutomationPolicy
-            verification_policy=AutomationPolicy(self.store)._read(scope_id)
+            key=('automation',scope_id)
+            if _policy_snapshot is not None and key in _policy_snapshot:verification_policy=_policy_snapshot[key]
+            else:
+                verification_policy=AutomationPolicy(self.store)._read(scope_id)
+                if _policy_snapshot is not None:_policy_snapshot[key]=verification_policy
             verify=verification_policy['values']
             threshold=max(rules['min_confidence'],verify['verify_below'] if verify['auto_verify'] else 0)
             if not review or review['status']!='verified':reasons.append('REVIEW_REQUIRED')
@@ -117,7 +126,7 @@ class Promotion:
                 groups=remaining+[(merged,tokens)]
             if len(groups)<rules['min_independent_sources']:reasons.append('INDEPENDENT_EVIDENCE_REQUIRED')
             from .promotion_conflicts import PromotionConflicts,REASON
-            structural=PromotionConflicts(self.store).check(session,scope_id,record,_source_checks=_source_checks)
+            structural=PromotionConflicts(self.store).check(session,scope_id,record,_source_checks=_source_checks,_policy_snapshot=_policy_snapshot)
             if not structural['complete']:reasons.append('CONFLICT_CHECK_INCOMPLETE')
             elif structural['conflicting_counterpart_count']:reasons.append(REASON)
             return {'assertion_id':assertion_id,'assertion_revision':target,'current_revision':record['current_revision'],'policy_revision':policy['revision'],

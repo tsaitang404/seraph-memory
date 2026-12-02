@@ -12,8 +12,13 @@ class PromotionConflicts:
         if candidate_index is not None and getattr(candidate_index,'store',None) is not store:
             raise ValueError('Candidate index must use the same store and transaction.')
         self.candidate_index=candidate_index
-    def check(self,session,scope,record,*,_source_checks=None):
-        policy=PredicatePolicy(self.store)._read(scope);body=record['body']
+    def check(self,session,scope,record,*,_source_checks=None,_policy_snapshot=None):
+        key=('predicate',scope)
+        if _policy_snapshot is not None and key in _policy_snapshot:policy=_policy_snapshot[key]
+        else:
+            policy=PredicatePolicy(self.store)._read(scope)
+            if _policy_snapshot is not None:_policy_snapshot[key]=policy
+        body=record['body']
         cardinality=policy['values']['predicates'].get(body.get('predicate'),'unspecified')
         report={'predicate_policy_revision':policy['revision'],'predicate_cardinality':cardinality,'complete':True,
             'checked_counterparts':0,'conflicting_counterpart_count':0,'conflicts':[],'truncated':False,

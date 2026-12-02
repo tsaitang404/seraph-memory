@@ -81,7 +81,10 @@ class PromotionTests(RetrievalTests):
         self.attest(self.a,'engineering',expected=1,status='retracted')
         self.assertEqual(self.search('Service',layer='L3')['total'],0)
         self.attest(self.a,'engineering',expected=2)
-        self.assertEqual(self.search('Service',layer='L3'),result)
+        restored=self.search('Service',layer='L3')
+        self.assertEqual(restored['items'],result['items'])
+        self.assertEqual(restored['total'],result['total'])
+        self.assertGreater(restored['watermark'],result['watermark'])
 
     def test_source_provenance_reuse_does_not_share_review_membership_or_escape_query(self):
         from unittest.mock import patch
@@ -124,6 +127,40 @@ class PromotionTests(RetrievalTests):
         self.store.set_grants(self.admin,self.agent.principal_id,self.scope,[])
         with self.assertRaises(PlatformError):self.promotion.check(self.agent,self.scope,self.id)
         with self.assertRaises(PlatformError):self.trust.identity_get(self.agent,self.scope,self.entities[0])
+
+    def test_recall_policy_snapshot_is_shared_only_for_current_query(self):
+        from unittest.mock import patch
+        from seraph_platform.automation import AutomationPolicy
+        from seraph_platform.predicate_policy import PredicatePolicy
+        self.ready()
+        for number in range(3):
+            body={**self.body,'text':'Service policy snapshot '+str(number),'predicate':'snapshot_'+str(number)}
+            for i,source in enumerate((self.a,self.b)):
+                claim=self.store.create_assertion(self.admin,self.scope,body=body,
+                    source_id=source['source_id'],source_revision=1,operation_id=f'policy-claim-{number}-{i}')
+            KnowledgeReview(self.store).assess(self.admin,self.scope,claim['assertion_id'],
+                assertion_revision=1,expected_review_revision=0,status='verified',confidence=.99,
+                evidence=[{'source_id':v['source_id'],'source_revision':1} for v in (self.a,self.b)],
+                reason='Synthetic policy snapshot',operation_id='policy-review-'+str(number))
+        before=self.store.db.total_changes
+        for _ in range(2):
+            with patch.object(Promotion,'_policy',autospec=True,side_effect=Promotion._policy) as promote, \
+                 patch.object(AutomationPolicy,'_read',autospec=True,side_effect=AutomationPolicy._read) as auto, \
+                 patch.object(PredicatePolicy,'_read',autospec=True,side_effect=PredicatePolicy._read) as predicate:
+                result=self.search('Service',layer='L3')
+                self.assertEqual(result['total'],4)
+                self.assertEqual((promote.call_count,auto.call_count,predicate.call_count),(1,1,1))
+        self.assertEqual(self.store.db.total_changes,before)
+        values={**self.promotion._policy(self.scope)['values'],'min_confidence':1}
+        self.promotion.policy_configure(self.admin,self.scope,values=values,expected_revision=0,
+            reason='Synthetic stricter threshold',operation_id='snapshot-stricter')
+        self.assertEqual(self.search('Service',layer='L3')['total'],0)
+        self.promotion.policy_configure(self.admin,self.scope,values={**values,'min_confidence':.95},expected_revision=1,
+            reason='Synthetic restore threshold',operation_id='snapshot-restore')
+        self.assertEqual(self.search('Service',layer='L3')['items'],result['items'])
+        AutomationPolicy(self.store).configure(self.admin,self.scope,values={'auto_verify':True,'verify_below':1},
+            expected_revision=0,reason='Synthetic verification threshold',operation_id='snapshot-verification')
+        self.assertEqual(self.search('Service',layer='L3')['total'],0)
 
     def test_high_score_alone_never_promotes_without_provenance(self):
         self.assess()
@@ -279,20 +316,7 @@ class PromotionTests(RetrievalTests):
 
 
 def load_tests(loader,tests,pattern):
-    return unittest.TestSuite(PromotionTests(name) for name in (
-        'test_reviewed_independent_sources_and_identities_promote_automatically',
-        'test_high_score_alone_never_promotes_without_provenance',
-        'test_same_family_and_explicit_copy_are_not_independent',
-        'test_retracted_provenance_stops_recall_before_background_dispute',
-        'test_manual_retraction_is_never_automatically_reversed',
-        'test_only_reviewed_evidence_counts_and_entity_edits_need_reverification',
-        'test_sources_with_equal_content_and_archive_versions_are_coalesced',
-        'test_cycles_and_unprivileged_attestations_are_rejected',
-        'test_identical_content_in_different_containers_is_one_family',
-        'test_transitive_parent_families_count_even_when_parent_is_not_selected_evidence',
-        'test_model_derived_summary_never_becomes_independent_evidence',
-        'test_disabling_auto_promotion_preserves_existing_acceptance_and_manual_policy',
-        'test_unprivileged_writer_cannot_rename_an_entity_used_by_l3',
-        'test_retracted_unselected_ancestor_invalidates_copied_evidence',
-        'test_omitted_parent_metadata_preserves_existing_derivation',
-        'test_promotion_policy_recheck_is_versioned_bounded_and_preserves_history'))
+    # Only local cases: inherited retrieval cases have their own module. Avoid a
+    # hand-maintained name list silently excluding newly added promotion guards.
+    return unittest.TestSuite(PromotionTests(name) for name in sorted(PromotionTests.__dict__)
+                              if name.startswith('test_'))

@@ -188,6 +188,7 @@ class Retrieval:
         # Source-only promotion facts live for this call's snapshot, never on
         # the service/store or in a policy/acceptance cache.
         source_provenance = {} if self.store.db.in_transaction else None
+        policy_snapshot = {} if self.store.db.in_transaction else None
         for row, sources in self._candidate_evidence(sql, params, scope_id):
             examined+=1
             if _promotion_conflicts and examined>500:fail('PROMOTION_CONFLICT_SCAN_LIMIT','Structural counterpart scan exceeds its budget; do not infer absence')
@@ -222,7 +223,7 @@ class Retrieval:
             # still undergo the same check in this transaction snapshot.
             if layer=='L3' and managed and not _promotion_conflicts:
                 from .promotion import Promotion
-                if not Promotion(self.store).check(session,scope_id,row['id'],assertion_revision=row['revision'],_source_checks=source_checks,_source_provenance=source_provenance)['ready']:
+                if not Promotion(self.store).check(session,scope_id,row['id'],assertion_revision=row['revision'],_source_checks=source_checks,_source_provenance=source_provenance,_policy_snapshot=policy_snapshot)['ready']:
                     continue
             evidence = []
             for source in sources((row['id'],row['revision'])):
@@ -247,7 +248,7 @@ class Retrieval:
                           'score': sum(searchable.count(term) for term in (terms or []))})
             if layer=='L3' and not managed and not _promotion_conflicts:
                 from .promotion_conflicts import PromotionConflicts
-                structural=PromotionConflicts(self.store,candidate_index=self.candidate_index).check(session,scope_id,found[-1],_source_checks=source_checks)
+                structural=PromotionConflicts(self.store,candidate_index=self.candidate_index).check(session,scope_id,found[-1],_source_checks=source_checks,_policy_snapshot=policy_snapshot)
                 if not structural['complete'] or structural['conflicting_counterpart_count']:
                     found[-1].update(requires_conflict_review=True,structural_conflicts=structural)
         return found
