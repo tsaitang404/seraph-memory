@@ -78,3 +78,29 @@ class ResultMergeTests(unittest.TestCase):
         merged=merge_revalidated(old,(),[],max_bytes=1024*1024,max_work_bytes=280000)
         self.assertIsNotNone(merged);self.assertEqual(merged.result_hash,old.result_hash)
         self.assertIsNone(merge_revalidated(old,(),[],max_bytes=1024*1024,max_work_bytes=200000))
+
+    def test_noop_reuses_all_blocks_without_compression(self):
+        from unittest.mock import patch
+        from seraph_platform.retrieval_projection import L2ResultProjections
+        rows=self.rows();old=self.projection(rows,'zlib')
+        with patch.object(L2ResultProjections,'_compress',side_effect=AssertionError('No compression for unchanged blocks')):
+            merged=merge_revalidated(old,(),[],max_bytes=1024*1024)
+        self.assertEqual(merged.result_hash,old.result_hash)
+        self.assertEqual(merged.record_offsets,old.record_offsets)
+        for before,after in zip(old.batches,merged.batches):self.assertIs(before,after)
+
+    def test_local_delete_and_gap_insertion_preserve_neighbor_block_bytes(self):
+        from unittest.mock import patch
+        from seraph_platform.retrieval_projection import L2ResultProjections
+        rows=[{'assertion_id':str(i).zfill(4),'score':1} for i in range(130)]
+        old=self.projection(rows,'zlib',sizes=(64,64))
+        with patch.object(L2ResultProjections,'_compress',wraps=L2ResultProjections._compress) as compress:
+            merged=merge_revalidated(old,('0064',),[],max_bytes=1024*1024)
+        self.assertEqual(compress.call_count,1);self.assertEqual(merged.record_offsets,(0,64,127,129))
+        self.assertIs(merged.batches[0],old.batches[0]);self.assertIs(merged.batches[2],old.batches[2])
+        inserted={'assertion_id':'0063z','score':1}
+        with patch.object(L2ResultProjections,'_compress',wraps=L2ResultProjections._compress) as compress:
+            merged=merge_revalidated(old,('0063z',),[inserted],max_bytes=1024*1024)
+        self.assertEqual(compress.call_count,1)
+        self.assertIs(merged.batches[0],old.batches[0]);self.assertIs(merged.batches[2],old.batches[1]);self.assertIs(merged.batches[3],old.batches[2])
+        self.assertEqual(merged.result_hash,results_digest(rows[:64]+[inserted]+rows[64:]))

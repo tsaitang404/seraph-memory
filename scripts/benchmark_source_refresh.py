@@ -67,8 +67,11 @@ def run(rows,entities,repeats):
                     matches=current is not None and current.projection.record_count==len(full) and current.projection.result_hash==expected
                     if matches:
                         matches=all(current.projection.page(offset,100)==full[offset:offset+100] for offset in range(0,len(full),100))
+                    old_blocks={id(block) for block in state.projection.batches}
                     samples.append({'refresh_available':current is not None,'matches_all_canonical_pages_and_digest':matches,
-                        'refresh_ms':elapsed,'canonical_full_ms':reference_ms,'canonical_total':len(full),'phases_nested_ms':phases})
+                        'refresh_ms':elapsed,'canonical_full_ms':reference_ms,'canonical_total':len(full),'phases_nested_ms':phases,
+                        'reused_blocks':sum(id(block) in old_blocks for block in current.projection.batches) if current is not None else 0,
+                        'output_blocks':len(current.projection.batches) if current is not None else 0})
                     if current is None:break
                     state=current
                 return {'rows':rows,'entities':entities,'capture_available':True,'capture_ms':capture_ms,'initial_accounted':initial_cost,

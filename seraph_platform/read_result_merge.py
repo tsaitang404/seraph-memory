@@ -37,53 +37,69 @@ def merge_revalidated(prior,selected,records,*,max_bytes,max_work_bytes=16*1024*
     bounds=prior._validated_offsets()
     if prior.codec not in ('json','zlib'):raise ProjectionUnavailable('Unknown projection codec.')
     encoder=json.JSONEncoder(ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False)
-    def original():
-        nonlocal work
-        seen=set();work+=sys.getsizeof(seen);last=None;count=0;digest=hashlib.sha256();digest.update(b'[')
+    blocks=[];lengths=[];offsets=[0];batch=[];count=0
+    cost=512+(sys.getsizeof(prior.dictionary) if prior.codec=='zlib' else 0)
+    digest=hashlib.sha256();digest.update(b'[')
+    original_digest=hashlib.sha256();original_digest.update(b'[')
+    seen=set();work+=sys.getsizeof(seen);last=None;original_count=0
+    template=None
+    def append_block(raw,data,size):
+        nonlocal count,cost
+        cost+=L2ResultProjections._cost(data,len(raw))
+        if cost>max_bytes:raise _BudgetExceeded()
+        if count:digest.update(b',')
+        digest.update(raw[1:-1]);count+=size
+        blocks.append(data);lengths.append(len(raw));offsets.append(count)
+    def flush():
+        nonlocal template
+        if not batch:return
+        raw=encode_result_batch(batch,encoder).encode()
+        if len(raw)>_MAX_RAW_BLOCK or work+len(raw)>max_work_bytes:raise _BudgetExceeded()
+        if prior.codec=='zlib':
+            if template is None:template=zlib.compressobj(_COMPRESSION_LEVEL,zdict=prior.dictionary)
+            data=L2ResultProjections._compress(raw,prior.dictionary,template=template)
+        else:data=raw
+        append_block(raw,data,len(batch));batch.clear()
+    def emit(row):
+        batch.append(row)
+        if len(batch)==64:flush()
+    try:
+        if cost>max_bytes:raise _BudgetExceeded()
+        incoming=iter(replacements);next_row=next(incoming,None)
         for index in range(len(prior.batches)):
             raw=prior.raw_block(index)
-            if count:digest.update(b',')
-            digest.update(raw[1:-1])
+            if original_count:original_digest.update(b',')
+            original_digest.update(raw[1:-1])
             try:rows=json.loads(raw)
             except (ValueError,UnicodeError):raise ProjectionUnavailable('Invalid result block.') from None
             if type(rows) is not list or len(rows)!=bounds[index+1]-bounds[index]:raise ProjectionUnavailable('Invalid result count.')
+            changed=False;first=None
             for row in rows:
                 key=order(row);identifier=key[1]
                 if (last is not None and key<=last) or identifier in seen:raise ProjectionUnavailable('Invalid global result order.')
                 previous_size=sys.getsizeof(seen);seen.add(identifier)
                 work+=sys.getsizeof(identifier)+sys.getsizeof(seen)-previous_size
                 if work+len(raw)>max_work_bytes:raise _BudgetExceeded()
-                last=key;count+=1
-                if identifier not in selected_set:yield row
-        digest.update(b']')
-        if count!=prior.record_count or digest.hexdigest()!=prior.result_hash:raise ProjectionUnavailable('Result digest mismatch.')
-    blocks=[];lengths=[];offsets=[0];batch=[];count=0
-    cost=512+(sys.getsizeof(prior.dictionary) if prior.codec=='zlib' else 0)
-    digest=hashlib.sha256();digest.update(b'[')
-    template=zlib.compressobj(_COMPRESSION_LEVEL,zdict=prior.dictionary) if prior.codec=='zlib' else None
-    def flush():
-        nonlocal count,cost
-        raw=encode_result_batch(batch,encoder).encode()
-        if len(raw)>_MAX_RAW_BLOCK or work+len(raw)>max_work_bytes:raise _BudgetExceeded()
-        data=L2ResultProjections._compress(raw,prior.dictionary,template=template) if template is not None else raw
-        cost+=L2ResultProjections._cost(data,len(raw))
-        if cost>max_bytes:raise _BudgetExceeded()
-        if count:digest.update(b',')
-        digest.update(raw[1:-1]);count+=len(batch)
-        blocks.append(data);lengths.append(len(raw));offsets.append(count);batch.clear()
-    try:
-        if cost>max_bytes:raise _BudgetExceeded()
-        incoming=iter(replacements);next_row=next(incoming,None)
-        for row in original():
-            while next_row is not None and order(next_row)<order(row):
-                batch.append(next_row);next_row=next(incoming,None)
-                if len(batch)==64:flush()
-            batch.append(row)
-            if len(batch)==64:flush()
+                if first is None:first=key
+                last=key;original_count+=1
+                if identifier in selected_set:changed=True
+            # Insertions preceding this block are emitted separately so that
+            # unchanged blocks retain their original bytes and boundaries.
+            while next_row is not None and order(next_row)<first:
+                emit(next_row);next_row=next(incoming,None)
+            if not changed and (next_row is None or order(next_row)>last):
+                flush();append_block(raw,prior.batches[index],len(rows))
+                continue
+            for row in rows:
+                while next_row is not None and order(next_row)<order(row):
+                    emit(next_row);next_row=next(incoming,None)
+                if row['assertion_id'] not in selected_set:emit(row)
+            flush()
+        original_digest.update(b']')
+        if original_count!=prior.record_count or original_digest.hexdigest()!=prior.result_hash:raise ProjectionUnavailable('Result digest mismatch.')
         while next_row is not None:
-            batch.append(next_row);next_row=next(incoming,None)
-            if len(batch)==64:flush()
-        if batch:flush()
+            emit(next_row);next_row=next(incoming,None)
+        flush()
     except _BudgetExceeded:return None
     digest.update(b']')
     return replace(prior,batches=tuple(blocks),raw_lengths=tuple(lengths),record_offsets=tuple(offsets),
