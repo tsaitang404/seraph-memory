@@ -638,3 +638,10 @@ PromotionConflicts原先在L2/L3资格扫描完成后才排除与目标相同的
 验收更正：本轮核对tests/test_promotion.py发现load_tests采用16个旧用例名的固定清单，前述119/251/253等相关集合的运行数是真实结果，但常规命令没有执行本文件后来新增的四项用例；不能把旧集合通过作为这些新增场景的覆盖证明。其中身份状态用例此前另点名通过，其余被遗漏的场景此前尚未由该模块默认加载证明。实际生产API合成基准报告不受此发现影响，未使用这些用例替代模型/生产证明。
 
 改为仅从PromotionTests.__dict__自动发现该类定义的test_方法，继续避免重复加载继承自RetrievalTests的用例。第一次完整加载257项发现一项原断言错误：来源证明撤回/恢复后，items和total恢复，但watermark应递增（28→30），不能与修改前整个响应相等。修正用例为核对知识项、总数恢复且水位严格增大，无生产代码修复或跳过。保留managed-policy-snapshot-core60-tests.txt（旧加载）、managed-policy-snapshot-core60-tests-discovered.txt（首次完整加载失败）及最终重跑日志；本更正优先于前面段落对新增用例覆盖范围的描述。
+
+
+完整重跑结果：257项全部通过（managed-policy-snapshot-core60-tests-final.txt），确认包括此前遗漏的四项新增晋升用例。测试发现和水位断言修复属于本轮实际改动，未删除安全场景或跳过失败。
+
+实际41e484c→706ae3c同一API合成库，一万实体/一万自动晋升断言、两个独立证明来源、无候选索引：全命中L3中位1372.426→1304.176ms，SQL320159→290162；选择性66.902→64.779ms、SQL113保持；零命中68.810→63.602ms、SQL16保持。每查询预热一次、计时三次、另一次SQL计数，完整响应（含游标）摘要一致、全表inventory保持、查询零写入。报告artifacts/retrieval-capacity/managed-l3-policy-snapshot-10000-core60.json（SHA-256 `f19c96f0b93a88f7f3bb3f2f816b1c43b5b1200bfc4491671623106f7866221b`），支架benchmark-managed-l3-policy-snapshot-10000.py；报告绑定支架及生产检索模块摘要。
+
+这个固定顺序、本地暖单读取进程的小样本只证明该语料减少29997条重复策略SQL和本次耗时改善；不是p95、HTTP并发、十万断言或模型验收，1304.176ms仍远超300ms，capacity_gate_passed=false。临时基线导出和合成库已清理，85封存包保持原样，没有打包、安装、推送、线上/Hermes、权限或凭据变更。
