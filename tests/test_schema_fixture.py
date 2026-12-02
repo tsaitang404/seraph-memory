@@ -5,8 +5,14 @@ import seraph_platform
 
 _MUTATION_SQL=(Path(seraph_platform.__file__).parent/'migration_v63.sql').read_text()
 READ_MUTATION_OBJECTS={a or b for a,b in re.findall(r'CREATE (?:TABLE|TRIGGER) (?:(?:"([^"]+)")|([A-Za-z_][A-Za-z0-9_]*))',_MUTATION_SQL)}
+REVIEW_LOOKUP_OBJECTS={'review_assertion_revision'}
+
+def without_review_lookup_schema(connection):
+    connection.execute('DROP INDEX IF EXISTS review_assertion_revision')
+    connection.execute("DELETE FROM platform_meta WHERE key='migration_64_digest'")
 
 def without_read_mutation_schema(connection):
+    without_review_lookup_schema(connection)
     for name in READ_MUTATION_OBJECTS-{'read_mutation_events'}:
         connection.execute('DROP TRIGGER IF EXISTS "'+name.replace('"','""')+'"')
     connection.execute('DROP TABLE IF EXISTS read_mutation_events')

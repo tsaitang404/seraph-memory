@@ -5,7 +5,7 @@ from collections import Counter
 from unittest.mock import patch
 import sqlite3,unittest
 import test_reader_version as fixtures
-from test_schema_fixture import without_read_mutation_schema,READ_MUTATION_OBJECTS
+from test_schema_fixture import without_read_mutation_schema,READ_MUTATION_OBJECTS,REVIEW_LOOKUP_OBJECTS
 from seraph_platform import PlatformStore,PlatformError
 from seraph_platform.read_mutation_tracking import OrdinaryMutationPlan
 
@@ -32,9 +32,9 @@ class MutationMigrationTests(unittest.TestCase):
             before=self.snapshot(db);objects={row[0] for row in db.execute('SELECT name FROM sqlite_master')}
         with closing(PlatformStore(path)) as upgraded:
             after=self.snapshot(upgraded.db)
-            self.assertEqual(upgraded.SCHEMA_VERSION,'63');self.assertEqual(path.stat().st_ino,inode)
+            self.assertEqual(upgraded.SCHEMA_VERSION,'64');self.assertEqual(path.stat().st_ino,inode)
             self.assertEqual({k:v for k,v in after.items() if k in before and k!='platform_meta'},{k:v for k,v in before.items() if k!='platform_meta'})
-            self.assertEqual({row[0] for row in upgraded.db.execute('SELECT name FROM sqlite_master')}-objects,READ_MUTATION_OBJECTS)
+            self.assertEqual({row[0] for row in upgraded.db.execute('SELECT name FROM sqlite_master')}-objects,READ_MUTATION_OBJECTS|REVIEW_LOOKUP_OBJECTS)
             self.assertTrue(OrdinaryMutationPlan.inspect(upgraded.db).audit(upgraded.db)['ordinary_tracking_intact'])
             self.assertEqual(upgraded.get_source(f.agent,f.scope,self.source['source_id'],1)['revision'],1)
             self.assertEqual(upgraded.db.execute('PRAGMA foreign_key_check').fetchall(),[])
@@ -49,7 +49,7 @@ class MutationMigrationTests(unittest.TestCase):
         with patch.object(Path,'read_text',broken),self.assertRaises(PlatformError):PlatformStore(path)
         with closing(sqlite3.connect(path)) as db:
             self.assertEqual(self.snapshot(db),before);self.assertEqual(db.execute('SELECT type,name,sql FROM sqlite_master ORDER BY type,name').fetchall(),objects)
-        with closing(PlatformStore(path)) as upgraded:self.assertEqual(upgraded.SCHEMA_VERSION,'63')
+        with closing(PlatformStore(path)) as upgraded:self.assertEqual(upgraded.SCHEMA_VERSION,'64')
 
     def test_cross_connection_native_source_write_and_reader_snapshot_are_recorded(self):
         f=self.f

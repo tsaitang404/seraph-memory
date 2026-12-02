@@ -5,7 +5,7 @@ import sqlite3,unittest
 from unittest.mock import patch
 from seraph_platform import PlatformStore,PlatformError
 from seraph_platform.read_evidence_index import ReadEvidenceIndex
-from test_schema_fixture import without_read_evidence_schema,READ_EVIDENCE_OBJECTS,READ_MUTATION_OBJECTS
+from test_schema_fixture import without_read_evidence_schema,READ_EVIDENCE_OBJECTS,READ_MUTATION_OBJECTS,REVIEW_LOOKUP_OBJECTS
 import test_retrieval as fixtures
 import test_evidence_withdrawals as withdrawals
 
@@ -135,11 +135,11 @@ class ReadEvidenceIndexTests(unittest.TestCase):
         with closing(sqlite3.connect(path)) as db:
             before=self.snapshot(db);names={r[0] for r in db.execute('SELECT name FROM sqlite_master')}
         with closing(PlatformStore(path)) as upgraded:
-            self.assertEqual(upgraded.SCHEMA_VERSION,'63');self.assertEqual(path.stat().st_ino,inode)
+            self.assertEqual(upgraded.SCHEMA_VERSION,'64');self.assertEqual(path.stat().st_ino,inode)
             after=self.snapshot(upgraded.db)
             for name in before:
                 if name!='platform_meta':self.assertEqual(before[name],after[name],name)
-            self.assertEqual({r[0] for r in upgraded.db.execute('SELECT name FROM sqlite_master')}-names,READ_EVIDENCE_OBJECTS|READ_MUTATION_OBJECTS)
+            self.assertEqual({r[0] for r in upgraded.db.execute('SELECT name FROM sqlite_master')}-names,READ_EVIDENCE_OBJECTS|READ_MUTATION_OBJECTS|REVIEW_LOOKUP_OBJECTS)
             self.assertEqual(upgraded.db.execute('PRAGMA foreign_key_check').fetchall(),[])
             self.assertEqual(upgraded.read_evidence_startup_status['state'],'unready')
 
