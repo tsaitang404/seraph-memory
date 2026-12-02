@@ -14,6 +14,30 @@ from seraph_platform.web_server import website,COOKIE
 
 
 class WebsiteTests(unittest.TestCase):
+    def test_authenticated_evidence_contribution_preview_and_withdrawal(self):
+        from seraph_platform.extraction import Extraction
+        from seraph_platform.models import ModelConfiguration
+        from test_model_transport import configuration
+        from test_extraction import FixtureLanguage
+        source=self.store.record_source(self.owner,self.scope,system='L1',external_id='evidence-web',content='Synthetic web contribution.',operation_id='evidence-web-source')
+        ModelConfiguration(self.store).configure(self.owner,self.scope,values=configuration(),expected_revision=0,reason='Synthetic configuration',operation_id='evidence-model')
+        transport=FixtureLanguage();api=Extraction(self.store,transport=transport)
+        job=api.enqueue(self.owner,self.scope,source_id=source['source_id'],source_revision=1,model_revision=1)
+        fact=api.run_one(self.owner,self.scope)['result']['ingested'][0]['assertion_id']
+        token,csrf=self.login()
+        def call(name,args,anti_csrf=csrf):return self.request('/api/call',{'name':name,'arguments':{'scope_id':self.scope,**args}},token=token,csrf=anti_csrf)
+        status,body,_=call('evidence_contributions_get',{'assertion_id':fact,'assertion_revision':1})
+        self.assertEqual(status,200);c=json.loads(body)['result']['items'][0]['contribution_id']
+        status,body,_=call('evidence_withdrawal_preview',{'contribution_id':c});self.assertEqual(status,200);plan=json.loads(body)['result']
+        args={'contribution_id':c,'preview_digest':plan['preview_digest'],'reason':'Synthetic correction','operation_id':'web-withdraw','confirm_withdraw':True}
+        self.assertNotEqual(call('evidence_withdrawal_apply',args,anti_csrf='invalid')[0],200)
+        status,body,_=call('evidence_withdrawal_apply',args);self.assertEqual(status,200);result=json.loads(body)['result'];self.assertTrue(result['withdrawn'])
+        self.assertEqual(json.loads(call('evidence_withdrawal_apply',args)[1])['result'],result)
+        self.assertEqual(self.store.get_assertion(self.owner,self.scope,fact)['evidence'],[])
+        self.assertEqual(transport.calls,1)
+        status,asset,headers=self.request('/evidence-ui.mjs');self.assertEqual(status,200)
+        self.assertIn(b'renderEvidenceContributions',asset);self.assertIn('javascript',headers['Content-Type'])
+
     def test_historical_knowledge_http_separates_selected_review_from_current_cas(self):
         from seraph_platform.review import KnowledgeReview
         source=self.store.record_source(self.owner,self.scope,system='fixture',external_id='history-web',content='Fictional historical evidence.',operation_id='history-source')

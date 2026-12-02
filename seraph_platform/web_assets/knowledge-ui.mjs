@@ -1,3 +1,4 @@
+import {renderEvidenceContributions} from './evidence-ui.mjs';
 import {renderHybridSearch} from './hybrid-search-ui.mjs';
 import {renderExtractionReviews} from './extraction-ui.mjs';
 import {renderVerificationTasks} from './verification-ui.mjs';
@@ -23,6 +24,7 @@ export function createKnowledgeUI({view,call,element,button,message,navigate,sco
  async function knowledgeSearch(defaultLayer){const serial=generation;const body=form('知识检索：关键词与向量');renderHybridSearch({body,call,element,button,scopeId,defaultLayer,openKnowledge:details,active:()=>serial===generation&&dialog().open&&dialog().contains(body)});}
  async function extractionReviews(){const serial=generation;const body=form('提取保留提案与证据');await renderExtractionReviews({body,call,element,button,openKnowledge:details,onKnowledgeChanged:()=>{if(serial===generation)view.replaceChildren(element('p','知识状态已变化，请重新读取列表。'),button('重新读取知识列表',()=>{if(serial!==generation)return;dialog().close();return renderL2();}));},active:()=>serial===generation&&dialog().open&&dialog().contains(body)});}
  async function verificationTasks(assertionId){const serial=generation;const body=form('查实任务与报告');await renderVerificationTasks({body,call,element,button,assertionId,openKnowledge:details,active:()=>serial===generation&&dialog().open&&dialog().contains(body)});}
+ async function contributions(id,revision){const serial=generation,request=++detailRead,body=form('证据贡献与撤回');await renderEvidenceContributions({parent:body,call,element,button,current:()=>serial===generation&&request===detailRead&&dialog().open&&dialog().contains(body),assertionId:id,revision,openKnowledge:details,onKnowledgeChanged:()=>{if(serial===generation)view.replaceChildren(element('p','知识状态已变化，请重新读取列表或图谱。'),button('重新读取当前页面',()=>{if(serial!==generation)return;dialog().close();return active?loadGraph():renderL2();}));}});}
  async function details(id,revision){
   const serial=generation,request=++detailRead,body=form('知识详情与证据');body.append(element('p','正在读取知识详情。'));
   const current=()=>serial===generation&&request===detailRead&&dialog().open&&dialog().contains(body);
@@ -31,6 +33,7 @@ export function createKnowledgeUI({view,call,element,button,message,navigate,sco
   if(data?.record?.assertion_id!==id||(revision&&data.record.revision!==revision)||(data.review?.assertion_revision!==undefined&&data.review.assertion_revision!==data.record.revision)){body.replaceChildren(element('p','返回的知识或审核版本不匹配，请重新打开。'));return;}
   body.replaceChildren();
   if(Number.isInteger(data.record.current_revision)&&data.record.revision!==data.record.current_revision)body.append(element('p',`当前 L2 已是第 ${data.record.current_revision} 版；以下是第 ${data.record.revision} 版归档及该版本的最新审核，不表示当前知识有效。`));
+  body.append(button('贡献记录与撤回',()=>{if(current())return contributions(id,data.record.revision);}));
   body.append(button('查看该知识查实任务',()=>{if(current())return verificationTasks(id);}),element('pre',data.record.body.text),element('p',`${id} · 第 ${data.record.revision} 版 · ${reviewNames[data.review.status]} · 置信度 ${data.review.confidence??'未评估'}`));
   for(const ref of data.evidence){const section=element('details');section.append(element('summary',`${ref.system} · 来源第 ${ref.source_revision} 版${ref.current_revision!==ref.source_revision?'（已有更新）':''}`),element('pre',ref.preview));
    section.append(button('查看完整来源',async()=>{

@@ -58,7 +58,7 @@ class KnowledgeReview:
             head = self._head(scope_id,assertion_id)
             job = None
             if kind in ('wrong','uncertain'):
-                if not head or head['assertion_revision'] != assertion_revision or head['status'] != 'needs_review':
+                if not head or head['assertion_revision'] != assertion_revision or head['status'] != 'needs_review' or head['confidence'] is not None:
                     rev = self._write(session,scope_id,assertion_id,assertion_revision,'needs_review',None,reason,[],operation_id)
                 else: rev = head['revision']
                 job = JobQueue(self.store)._enqueue(scope_id,kind='knowledge.verify',dedupe_key=f'verify:{assertion_id}:{rev}',

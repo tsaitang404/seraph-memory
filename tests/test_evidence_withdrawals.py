@@ -237,6 +237,15 @@ class WithdrawalTests(unittest.TestCase):
             self.assertEqual(restored.db.execute('PRAGMA foreign_key_check').fetchall(),[])
         self.assertEqual(file_sha(bundle/DB),fingerprint)
 
+    def test_withdrawal_clears_numeric_confidence_on_an_existing_pending_review(self):
+        f=self.f;_,key,c=self.auto();review=KnowledgeReview(f.store)
+        review.assess(f.admin,f.scope,key,assertion_revision=1,expected_review_revision=0,status='needs_review',confidence=.6,
+            evidence=[{'source_id':f.source['source_id'],'source_revision':1}],reason='Synthetic incomplete review',operation_id='pending-numeric')
+        plan=self.plan(c);self.assertEqual(plan['review']['confidence'],.6)
+        result=self.apply(c,plan);self.assertEqual(result['feedback']['review']['review_revision'],2)
+        self.assertIsNone(result['feedback']['review']['confidence']);self.assertEqual(result['feedback']['review']['status'],'needs_review')
+        self.assertEqual(f.store.db.execute("SELECT count(*) FROM jobs WHERE kind='knowledge.verify'").fetchone()[0],2)
+
     def test_core58_migration_keeps_original_tables_and_no_invented_withdrawals(self):
         f=self.f;_,key,c=self.auto();path=f.store.path.parent/'core58.db'
         with closing(sqlite3.connect(path)) as db:

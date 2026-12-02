@@ -257,7 +257,7 @@ class Extraction:
             if decision is None or decision['action']!='link_existing':blockers.append('PROPOSAL_NOT_LINKED')
             else:
                 target=self.store.get_assertion(session,scope_id,decision['target_assertion_id'],decision['target_revision'])
-                assessment=KnowledgeReview(self.store).get(session,scope_id,target['assertion_id'])
+                assessment=KnowledgeReview(self.store).get(session,scope_id,target['assertion_id'],assertion_revision=target['revision'])
                 row=self.store.db.execute('SELECT accepted_revision,revision,status FROM acceptances WHERE scope_id=? AND assertion_id=?',(scope_id,target['assertion_id'])).fetchone()
                 acceptance=None if row is None else dict(row)
                 if target['current_revision']!=decision['target_revision']:blockers.append('TARGET_REVISION_CHANGED')
