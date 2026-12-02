@@ -598,3 +598,16 @@ privacy.credential_like新增纯ASCII快速否定：先沿用原逻辑移除双�
 上述改动的检索/晋升/结构冲突/证据/验证/任务世代/worker/CLI/自动化相关回归251项全部通过（managed-provenance-core60-tests.txt）。实际1734077→013f5ae对照复用同一隔离2000实体/断言库、生产API创建完整自动晋升记录、两个独立证明来源，无候选索引，每次预热后3次计时，另一次SQL计数：全命中L3中位784.668→597.572ms，SQL146060→74096；选择性12.922→14.153ms、SQL118不变；零命中11.777→11.329ms、SQL16不变。所有完整响应（含游标）摘要一致、全表inventory保持、查询零写入；不把选择性样本略慢掩盖为普遍提速。
 
 报告：artifacts/retrieval-capacity/managed-l3-provenance-2000-core60.json，SHA-256 `e2e58b5292e2328a62c361b2a6f433ae2835cf64094ee64aa3571e06d19e0e61`；对应支架benchmark-managed-l3-provenance-2000.py及检索模块摘要绑定在报告中。语料和基线导出目录已随临时目录清理，仅保留证据。仍是本地单读取进程、暖合成语料和固定顺序，非p95或HTTP并发；597.572ms依然超出300ms目标，capacity_gate_passed=false。剩余逐断言的晋升/实体身份与结构复核开销需继续解决，不能只扩大来源缓存冒充整体容量完成。85包/归档不变，本增量尚未封包或安装，没有线上/Hermes/权限、真实模型变更。
+
+
+## Core60 后续：晋升身份状态与展示标识分离
+
+先以同一生产API合成方式创建2000实体/2000条自动晋升记录，对Core60完整全命中查询做cProfile。记录managed-l3-profile-2000-core60.json（SHA-256 `704d75cca0b9493bc90dca2960e344066fb43c925f192f1c04617fde0df55f72`）：2000次identity_get累计约0.305s，完整search约0.838s，含分析器开销，不当作普通读取延迟。identity_get原本为每实体读取全部外部键列表，entity_keys主键按空间/namespace/external_key排序，按entity_id过滤不能直接按实体定位；晋升结果只取status与attestation_revision，不使用键列表。
+
+提取EvidenceTrust._identity_state，由公共identity_get与Promotion.check共享：保持get_entity授权、当前实体修订/类型历史完整性检查及当前身份证明头，晋升不再取展示用键列表，也不再为该内部读取额外开启savepoint。公共identity_get仍在事务内读取完整排序keys，返回字段保持。没有身份缓存、模式/迁移或证明规则变化。
+
+新增真实晋升用例：完整check诊断一致且不读取entity_keys，公共identity_get仍返回原namespace/external_key；修改实体后晋升与公共读取均标记未验证；撤销读取授权后两入口都拒绝。相关检索/晋升/证据/自动化/队列等251项及实体类型/身份/身份审核52项通过，新用例另单独点名通过；各组可能有重叠，不累计。
+
+实际fd3d86e→c770d2e在同一隔离库中比较：无候选索引，全命中L3中位592.855→339.486ms，SQL74096→68096；选择性13.310→12.923ms、SQL118→115；零命中11.855→11.269ms、SQL16保持。完整响应（含分页游标）摘要一致，全部表inventory保持、查询零写入。报告artifacts/retrieval-capacity/managed-l3-identity-state-2000-core60.json（SHA-256 `2e51154a84a1bc0fdb64dc45b85c59b8af7a773415c09146f90d122fc41a1588`），支架benchmark-managed-l3-identity-state-2000.py；原profile支架profile-managed-l3-2000.py。两支架和检索模块摘要均绑定于对应报告。
+
+仍是一次本地单读取进程实验，每查询一次预热/三次计时/另一次SQL计数，固定基线→当前顺序、其他机器负载未隔离。339.486ms仍高于300ms，不能宣布容量通过；更大规模、不同语料与共享关系、HTTP并发/模型验收仍未完成。本轮没有打包、安装、推送、线上或Hermes/权限变更，85封存产物保持不变。
