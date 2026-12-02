@@ -5,6 +5,8 @@ ROOT=Path(__file__).resolve().parents[1]
 SCRIPT=ROOT/'scripts/benchmark_http_retrieval.py'
 
 class HttpBenchmarkTests(unittest.TestCase):
+    def setUp(self):
+        (ROOT/'artifacts/retrieval-capacity').mkdir(parents=True,exist_ok=True)
     def invoke(self,output,*options):
         return subprocess.run([sys.executable,'-B',str(SCRIPT),'--output',str(output),*options],cwd=ROOT,
             env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1'},capture_output=True,text=True,timeout=60)
@@ -71,6 +73,8 @@ class HttpBenchmarkTests(unittest.TestCase):
             self.assertTrue(report['all_responses_match_canonical']);self.assertTrue(report['inventory_unchanged'])
 
 class HttpBenchmarkFailureTests(unittest.TestCase):
+    def setUp(self):
+        (ROOT/'artifacts/retrieval-capacity').mkdir(parents=True,exist_ok=True)
     @classmethod
     def setUpClass(cls):
         import importlib.util

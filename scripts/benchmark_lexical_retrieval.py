@@ -5,7 +5,7 @@ Each version reads the same temporary database in its own isolated interpreter.
 Output records counts/digests only, never SQL text or credentials. Warm local
 samples, including optional multi-process runs, are not production capacity proof.
 """
-import argparse,hashlib,json,math,os,selectors,statistics,subprocess,sys,tempfile,time
+import argparse,hashlib,shutil,json,math,os,selectors,statistics,subprocess,sys,tempfile,time
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -76,7 +76,7 @@ def read_phase(processes, timeout=120):
 
 def main():
  benchmark_sha=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
- parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--baseline',required=True);parser.add_argument('--rows',type=int,default=1000);parser.add_argument('--repeats',type=int,default=5);parser.add_argument('--output',type=Path,required=True);parser.add_argument('--facts-per-source',type=int,default=1);parser.add_argument('--readers',type=int,default=1);parser.add_argument('--entities',type=int,default=0);parser.add_argument('--cases',default='L2_selective,L2_broad,L3_selective,L3_broad');parser.add_argument('--candidate-index',action='store_true');parser.add_argument('--baseline-index',action='store_true');args=parser.parse_args()
+ parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--baseline',required=True,help='Git revision or current-source for a Git-independent same-source protocol check');parser.add_argument('--rows',type=int,default=1000);parser.add_argument('--repeats',type=int,default=5);parser.add_argument('--output',type=Path,required=True);parser.add_argument('--facts-per-source',type=int,default=1);parser.add_argument('--readers',type=int,default=1);parser.add_argument('--entities',type=int,default=0);parser.add_argument('--cases',default='L2_selective,L2_broad,L3_selective,L3_broad');parser.add_argument('--candidate-index',action='store_true');parser.add_argument('--baseline-index',action='store_true');args=parser.parse_args()
  cases=args.cases.split(',')
  if not cases or len(set(cases))!=len(cases) or set(cases)-{'L2_selective','L2_broad','L3_selective','L3_broad','L2_entity'}:parser.error('Use unique known case names.')
  if not 0<=args.entities<=10000:parser.error('Use 0..10000 entities.')
@@ -86,11 +86,18 @@ def main():
  if not 10<=args.rows<=100000 or not 1<=args.repeats<=30:parser.error('Use 10..100000 rows and 1..30 repeats.')
  output=args.output.resolve()
  if not output.is_relative_to(ROOT/'artifacts/retrieval-capacity') or output.exists():parser.error('Use a new output inside artifacts/retrieval-capacity.')
- baseline=subprocess.check_output(['git','rev-parse',args.baseline],cwd=ROOT,text=True).strip()
- scratch=ROOT/'artifacts/packaging/tmp'
+ same_source=args.baseline=='current-source'
+ baseline=None if same_source else subprocess.check_output(['git','rev-parse',args.baseline],cwd=ROOT,text=True).strip()
+ source_hashes={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted((ROOT/'seraph_platform').iterdir()) if p.suffix in ('.py','.sql')} if same_source else None
+ scratch=ROOT/'artifacts/packaging/tmp';scratch.mkdir(parents=True,exist_ok=True)
  with tempfile.TemporaryDirectory(dir=scratch) as folder:
-  work=Path(folder);old=work/'baseline';old.mkdir();data=subprocess.check_output(['git','archive',baseline,'seraph_platform'],cwd=ROOT)
-  subprocess.run(['bsdtar','-xf','-','-C',str(old)],input=data,check=True)
+  work=Path(folder);old=work/'baseline';old.mkdir()
+  if same_source:
+   (old/'seraph_platform').mkdir()
+   for relative in source_hashes:shutil.copyfile(ROOT/relative,old/relative)
+  else:
+   data=subprocess.check_output(['git','archive',baseline,'seraph_platform'],cwd=ROOT)
+   subprocess.run(['bsdtar','-xf','-','-C',str(old)],input=data,check=True)
   sys.path.insert(0,str(ROOT))
   from seraph_platform import PlatformStore,Session
   db=work/'synthetic.db';s=PlatformStore(db,clock=lambda:1800000000)
@@ -170,7 +177,7 @@ def main():
     else:recovered.append(name)
    else:
     assert case['result_digest']==current['result_digest'];comparable.append(name)
-  report={'benchmark_script_sha256':benchmark_sha,'runner_sha256':hashlib.sha256(RUNNER.encode()).hexdigest(),'synthetic_only':True,'rows':args.rows,'entities':args.entities,'structured_assertions':bool(args.entities),'requested_cases':cases,'facts_per_source':args.facts_per_source,'repeats':args.repeats,'reader_processes':args.readers,'candidate_index_requested':args.candidate_index,'baseline_index_requested':args.baseline_index,'candidate_index_build':index_build,'schema':schema,'baseline_commit':baseline,'current_base_commit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),'working_tree_modified':bool(subprocess.check_output(['git','status','--porcelain'],cwd=ROOT,text=True).strip()),'all_cases_succeeded':all('error_code' not in case for result in (before,after) for case in result['cases'].values()),'comparable_result_digests_equal':True,'compared_cases':comparable,'recovered_baseline_errors':recovered,'before':before,'after':after,'real_model_called':False,'production_changed':False,'limitations':['warm local samples only','sample p95 only; not production p95', 'separate process connections; no HTTP or model workload','not a full target capacity acceptance']}
+  report={'benchmark_script_sha256':benchmark_sha,'runner_sha256':hashlib.sha256(RUNNER.encode()).hexdigest(),'synthetic_only':True,'rows':args.rows,'entities':args.entities,'structured_assertions':bool(args.entities),'requested_cases':cases,'facts_per_source':args.facts_per_source,'repeats':args.repeats,'reader_processes':args.readers,'candidate_index_requested':args.candidate_index,'baseline_index_requested':args.baseline_index,'candidate_index_build':index_build,'schema':schema,'baseline_mode':'current-source' if same_source else 'git-commit','same_source_sha256':source_hashes,'baseline_commit':baseline,'current_base_commit':None if same_source else subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),'working_tree_modified':None if same_source else bool(subprocess.check_output(['git','status','--porcelain'],cwd=ROOT,text=True).strip()),'all_cases_succeeded':all('error_code' not in case for result in (before,after) for case in result['cases'].values()),'comparable_result_digests_equal':True,'compared_cases':comparable,'recovered_baseline_errors':recovered,'before':before,'after':after,'real_model_called':False,'production_changed':False,'limitations':['warm local samples only','sample p95 only; not production p95', 'separate process connections; no HTTP or model workload','not a full target capacity acceptance']}
  output.parent.mkdir(parents=True,exist_ok=True)
  with output.open('x') as f:f.write(json.dumps(report,indent=2)+'\n')
  print(json.dumps({'output':str(output),'compared_cases':comparable,'recovered_baseline_errors':recovered,'before':before['cases'],'after':after['cases']},indent=2))
