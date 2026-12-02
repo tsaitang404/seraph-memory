@@ -103,6 +103,36 @@ class IndexedRetrievalTests(unittest.TestCase):
         with patch('seraph_platform.promotion.Promotion.check',return_value={'ready':True}):
             self.assertEqual(self.compare('managed',layer='L3')['total'],1)
 
+    def test_managed_scan_checks_only_matching_records_and_keeps_exact_revision(self):
+        facts=[]
+        for number in range(12):
+            fact,source=self.add('unique-target' if number==0 else 'unrelated '+str(number))
+            self.store.accept(self.admin,self.scope,fact['assertion_id'],assertion_revision=1,
+                expected_assertion_revision=1,expected_acceptance_revision=0,
+                reason='Synthetic',operation_id='managed-accept-'+str(number))
+            with self.store.transaction():
+                self.store.db.execute('INSERT INTO promotion_records VALUES (?,?,?,?,?,?,?,?,?)',
+                    ('managed-'+str(number),self.scope,fact['assertion_id'],1,1,'accepted',1,'{}',1800000000))
+            facts.append((fact,source))
+        fact,source=facts[0]
+        self.store.revise_assertion(self.admin,self.scope,fact['assertion_id'],body={'text':'replacement'},
+            source_id=source['source_id'],source_revision=1,expected_revision=1,
+            reason='Synthetic',operation_id='managed-revise')
+        before=self.store.db.total_changes
+        # Both an uninitialized index and no index must retain the cheap gate.
+        for api in (self.retrieval,self.fast):
+            with self.subTest(api=api), patch('seraph_platform.promotion.Promotion.check',return_value={'ready':True}) as check:
+                result=api.search(self.agent,self.scope,query='unique-target',layer='L3')
+                self.assertEqual(result['total'],1)
+                self.assertEqual(result['items'][0]['revision'],1)
+                check.assert_called_once_with(self.agent,self.scope,fact['assertion_id'],assertion_revision=1)
+            with patch('seraph_platform.promotion.Promotion.check',side_effect=AssertionError('Miss checked')):
+                self.assertEqual(api.search(self.agent,self.scope,query='absent',layer='L3')['total'],0)
+            with patch('seraph_platform.promotion.Promotion.check',return_value={'ready':False}) as check:
+                self.assertEqual(api.search(self.agent,self.scope,query='unique-target',layer='L3')['total'],0)
+                self.assertEqual(check.call_count,1)
+        self.assertEqual(self.store.db.total_changes,before)
+
     def test_stale_index_falls_back_to_new_entity_name_without_rebuilding_on_read(self):
         entity=self.store.create_entity(self.admin,self.scope,namespace='test',external_key='host',type_key='host',
             name='previous hostname',operation_id='host')['entity_id']

@@ -195,10 +195,6 @@ class Retrieval:
                 continue
             if layer=='L3':
                 managed=bool(row['managed'])
-                if managed and not _promotion_conflicts:
-                    from .promotion import Promotion
-                    if not Promotion(self.store).check(session,scope_id,row['id'],assertion_revision=row['revision'])['ready']:
-                        continue
             assessed = row['reviewed_revision'] == row['revision']
             if assessed and (row['review_status']=='rejected' or (row['review_status']=='needs_review' and not _promotion_conflicts)):
                 continue
@@ -214,6 +210,13 @@ class Retrieval:
             if credential_like(json.dumps(body,ensure_ascii=False)):continue
             if any(body.get(key) and ((datetime.fromisoformat(body[key].replace('Z','+00:00')) > now) if key=='valid_from' else (datetime.fromisoformat(body[key].replace('Z','+00:00')) <= now)) for key in ('valid_from','valid_until')):
                 continue
+            # A lexical miss cannot be returned. Defer the full managed
+            # promotion check until cheap canonical filters have passed; matches
+            # still undergo the same check in this transaction snapshot.
+            if layer=='L3' and managed and not _promotion_conflicts:
+                from .promotion import Promotion
+                if not Promotion(self.store).check(session,scope_id,row['id'],assertion_revision=row['revision'])['ready']:
+                    continue
             evidence = []
             for source in sources((row['id'],row['revision'])):
                 key = (source['source_id'], source['source_revision'], source['current_revision'])
