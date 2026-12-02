@@ -74,3 +74,22 @@ class VerificationReceiptTypeTests(unittest.TestCase):
         self.assertTrue(_same_json({'evidence':[{'source_revision':1,'source_id':'synthetic'}],'confidence':1},
                                   {'confidence':1,'evidence':[{'source_id':'synthetic','source_revision':1}]}))
         self.assertFalse(_same_json({'confidence':float('nan')},{'confidence':float('nan')}))
+
+    def test_journal_abandon_rejects_boolean_and_float_fences(self):
+        real=self.h.f.client
+        arguments={'job_id':'synthetic-job','fencing_token':1,'outcome':'uncertain',
+                   'confidence':1,'evidence':[self.h.ref],'reason':'Synthetic proposal','apply_assessment':False}
+        path=Path(self.h.f.fixture.temp.name)/'abandon-types.db'
+        with closing(VerificationDelivery(path,real)) as journal:
+            journal.enqueue_report(arguments)
+            for fence in (True,1.0):
+                receipt={'state':'abandoned','job_id':arguments['job_id'],'fencing_token':fence,
+                         'observed_job_state':'running','remote_task_cancelled':False,'report_saved':None}
+                with self.subTest(fence=repr(fence)):
+                    with self.assertRaises(ClientError) as error:journal.abandon(arguments,'Explicit local retirement',receipt)
+                    self.assertEqual(error.exception.code,'DELIVERY_ARGUMENTS_INVALID')
+                    self.assertEqual(journal.pending_report(),arguments)
+            receipt['fencing_token']=1
+            journal.abandon(arguments,'Explicit local retirement',receipt)
+            self.assertIsNone(journal.pending_report())
+            journal.abandon(arguments,'Explicit local retirement',dict(reversed(list(receipt.items()))))

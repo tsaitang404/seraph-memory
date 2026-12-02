@@ -82,7 +82,9 @@ class VerificationDelivery(SessionDelivery):
     def abandon(self,arguments,reason,receipt):
         if (not isinstance(reason,str) or not reason.strip() or len(reason)>2000 or credential_like(reason)
                 or not isinstance(receipt,dict) or receipt.get('state')!='abandoned'
-                or receipt.get('job_id')!=arguments.get('job_id') or receipt.get('fencing_token')!=arguments.get('fencing_token')
+                or receipt.get('job_id')!=arguments.get('job_id')
+                or type(receipt.get('fencing_token')) is not int or receipt['fencing_token']<1
+                or receipt.get('fencing_token')!=arguments.get('fencing_token')
                 or receipt.get('remote_task_cancelled') is not False or receipt.get('report_saved') is not None):
             raise ClientError('DELIVERY_ARGUMENTS_INVALID')
         self._record(arguments,{**receipt,'reason':reason})

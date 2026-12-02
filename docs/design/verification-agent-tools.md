@@ -302,3 +302,5 @@ worker 现在接受 `--verification-config /绝对路径/host.json`，配置合�
 通过真实认证环回 HTTP、私有 SQLite 交付日志复现七类旧校验错误接受；修复后七类均拒绝，关闭并重开日志后可只读核对成功，模型评估、领取和报告提交均各一次，只有一个裁决任务且没有知识接受记录。新增八项测试通过；包含上述七项的消费器、宿主、模型、核实、流水线及证据代际相关回归共 113 项通过。日志见 artifacts/retrieval-capacity/verification-receipt-types-{reproduction,after,final}.txt。最初 before 日志为测试夹具上下文管理错误，不作为缺陷证据。
 
 本轮仅本地源码与测试，未部署、未调用真实模型、未改变 Hermes 访问。容量与完整原型验收仍未完成。
+
+本地交付日志边界补充：VerificationDelivery.abandon 直接调用同样必须校验正整数租约代号，不能仅依赖消费器。新增回归在真实私有日志中验证 true/1.0 均拒绝且原待交付报告保持；整数 1 可明确放弃，键顺序变化的同一回执可幂等重放。修复前两个子用例失败，修复后报告类型、消费器、宿主及交付日志相关 53 项通过（verification-journal-types-{before,after}.txt）。只收紧无效输入，不改远端任务或访问路径。
