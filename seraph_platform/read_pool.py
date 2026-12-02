@@ -10,7 +10,9 @@ def eligible(name,arguments):
 
 
 class ReadServicePool:
-    def __init__(self,service,limit):
+    def __init__(self,service,limit,*,execution_slots=0):
+        if type(limit) is not int or not 1<=limit<=10 or type(execution_slots) is not int or not 0<=execution_slots<=limit:raise ValueError('Use bounded read admission and execution slots')
+        self._execution=threading.BoundedSemaphore(execution_slots) if execution_slots else None
         self.service=service;self.limit=limit
         self._slots=threading.BoundedSemaphore(limit);self._lock=threading.Lock();self._idle=[];self._closed=False
 
@@ -23,8 +25,13 @@ class ReadServicePool:
     @contextmanager
     def lease(self):
         if not self._slots.acquire(blocking=False):fail('SERVER_BUSY','Read connection limit reached; retry later.')
-        entry=None
+        entry=None;executing=False
         try:
+            # Bound admitted waiters by connection slots, before opening a read
+            # transaction. Grants/expiry are checked after the wait, never reused.
+            if self._execution is not None:
+                executing=self._execution.acquire(timeout=5)
+                if not executing:fail('SERVER_BUSY','Read execution wait expired; retry later.')
             with self._lock:
                 if self._closed:fail('SERVER_BUSY','Read service is closing.')
                 if self._idle:entry=self._idle.pop()
@@ -39,11 +46,14 @@ class ReadServicePool:
                     with self._lock:
                         if not self._closed and healthy:self._idle.append(entry);entry=None
                     if entry is not None:reader.db.close()
-            finally:self._slots.release()
+            finally:
+                if executing:self._execution.release()
+                self._slots.release()
 
     def call(self,credential,name,arguments):
         if not eligible(name,arguments):fail('INPUT_INVALID','Tool is not a pure pooled read.')
         with self.lease() as (reader,service):
+            if self._execution is not None:self.service._recheck_credential(credential)
             with reader.transaction(read_only=True):
                 reader.verify_reader_identity()
                 return service.call(credential,name,arguments)

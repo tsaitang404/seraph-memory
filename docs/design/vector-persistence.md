@@ -808,3 +808,15 @@ benchmark_http_retrieval新增显式--diagnostics，以只在该进程存活的�
 十读取者无索引各阶段（跨案例及预热）墙钟中位：authentication4.010ms，reader_identity17.676ms，retrieval1254.968ms，pooled_read1278.347ms；retrieval线程CPU中位344.357ms。单读取者retrieval墙钟22.339ms、线程CPU22.040ms。足以将下一步定位集中在检索内部并发开销；尚不足以断言具体由GIL、SQLite锁或调度中的哪一项导致。当前索引明显改善本样本选择性查询，但全命中仍慢，不能以开索引宣布整体容量通过。
 
 报告SHA-256：http-core60-1000-single-sequential.json=c716019be41f05bc0db45e58aab9816c74210e4c14060223a65c193495267033；http-core60-1000-index-sequential.json=7ea788e4140c7150e3aaa0ed769dcb96181bbd381983355daa7705c10c7a22b2；http-core60-1000-scan-sequential.json=a0c34d2253f3e23bcf7fb1c6597dca5c3d3a27747eccb309eceda0fbaa46b658。均绑定当前支架SHA与生产模块摘要；临时库及环回监听已随进程退出清理。本轮仅本地诊断工具、测试与文档，没有生产模块/包、线上/Hermes、权限或模型调用变更；capacity_gate_passed继续false。
+
+## 原生读取执行位：排队先于事务与当前认证复核
+
+在fabe1a3基础上，基准先以--retrieval-slots 1仅包装Retrieval.search实验（默认关闭），十HTTP请求仍全部保留并计入等待时间。1000事实/1000实体/十并发/每例3轮，无索引单条L2/全命中L2/单条L3的样本p95约268.968/789.460/314.398ms。检索线程CPU中位约25.325ms，明显低于此前十计算并发约344.357ms；证据支持约束同进程并行计算值得实现，不足以单独断言全部差异仅由GIL引起。
+
+原生ReadServicePool新增可选execution_slots，ToolService及两个CLI暴露read_execution_slots/--read-execution-slots，默认0保持原行为。接纳仍受原连接上限约束，取得执行位才借用连接；执行等待最长5秒，超时释放接纳位，排队期间不打开读取快照。取得执行位后复用从原_gateway_authorize抽出的_recheck_credential，重新核对静态/动态身份和有效期；随后原生读取快照内仍校验账户、scope和授权。不在排队前缓存授权；原网关调用保留同一凭据复核。饱和立即SERVER_BUSY，无自动重试、无权限扩展。
+
+新增队列8项最终通过：等候期间撤权、移除静态或动态凭据、过期均拒绝；正常等候释放后请求保留；等待超时不打开reader且释放所有接纳位；运行+等待满2时第三HTTP请求503；配置边界及两个CLI在打开数据库前拒绝错误值。实际子进程原生服务--read-connections 2 --read-execution-slots 1返回正确能力元数据。HTTP基准增加--execution-slots验证原生实现，不使用检索包装实验。服务/网页/读池/HTTP基准/关闭/OAuth/网关相关106项通过，最终队列8项另跑（有重叠，不累计）。首次单独CLI测试错将main局部导入当模块属性，错误日志read-execution-slots-queue-final.txt保留，修正测试patch目标后8项全通过，日志read-execution-slots-queue-verified.txt。
+
+原生实现顺序生成同构1000事实/1000实体/10HTTP读取者、每案例3轮、每份90计时请求。一个执行位无索引：L2单条/全命中/L3单条样本p95=251.371/653.239/246.986ms；一个执行位加现有索引=101.561/799.022/103.008ms。所有完整响应/游标与该库原生读取相同，未认证拒绝、全表inventory保持、读取阶段零写入。报告http-core60-native-one-execution-slot.json SHA-256 4d479d2b467029da3cd58916ac5d8887134e2cddce3f4dfc2dead99dd7b52691；http-core60-native-one-execution-slot-index.json SHA-256 610fb28c323f3e815f15aec8a3c57b60780a7abefab8ded87d10e4f01da5830d，均绑定支架和生产模块SHA并回读核对一致。
+
+此为含诊断开销、独立同构语料、顺序执行的本地小库样本，机器其他负载未隔离，不是严格同库对照或生产p95。一千条全命中仍超过300ms，更未满足十万断言/一万实体目标；capacity_gate_passed仍false。可选配置不会自动应用线上；本轮未打包、安装、推送、改变线上/Hermes、实际权限或调用真实模型。后续需要大库检索缩减全量计算，并评估不同执行位的吞吐/尾延迟，不能只靠增加排队掩盖总工作量。

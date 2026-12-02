@@ -26,7 +26,7 @@ class HttpBenchmarkTests(unittest.TestCase):
     def test_invalid_options_or_existing_output_do_not_create_or_overwrite_report(self):
         with tempfile.TemporaryDirectory(dir=ROOT/'artifacts/retrieval-capacity') as folder:
             output=Path(folder)/'report.json'
-            for options in (['--rows','9'],['--readers','11'],['--entities','10001'],['--cases','unknown'],['--cases','L2_broad,L2_broad']):
+            for options in (['--rows','9'],['--execution-slots','3'],['--retrieval-slots','3'],['--retrieval-slots','-1'],['--readers','11'],['--entities','10001'],['--cases','unknown'],['--cases','L2_broad,L2_broad']):
                 with self.subTest(options=options):
                     self.assertEqual(self.invoke(output,*options).returncode,2)
                     self.assertFalse(output.exists())
@@ -44,3 +44,28 @@ class HttpBenchmarkTests(unittest.TestCase):
             self.assertEqual(report['diagnostics']['phases']['retrieval']['calls'],4)
             self.assertTrue(report['diagnostics']['nested_phases_not_additive'])
             self.assertTrue(report['inventory_unchanged']);self.assertEqual(report['results']['L2_selective']['result_total'],1)
+
+    def test_computation_gate_retains_all_http_requests_and_exact_read_results(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'artifacts/retrieval-capacity') as folder:
+            output=Path(folder)/'gated.json'
+            result=self.invoke(output,'--rows','10','--entities','10','--readers','2','--repeats','1',
+                '--cases','L2_broad','--retrieval-slots','1','--diagnostics')
+            self.assertEqual(result.returncode,0,result.stderr)
+            report=json.loads(output.read_text())
+            self.assertEqual(report['observed_retrieval_peak'],1)
+            self.assertEqual(report['retrieval_slots_experiment'],1)
+            self.assertEqual(report['diagnostics']['phases']['retrieval']['calls'],4)
+            self.assertEqual(len(report['results']['L2_broad']['samples_ms']),2)
+            self.assertTrue(report['all_responses_match_canonical']);self.assertTrue(report['inventory_unchanged'])
+
+    def test_native_execution_limit_uses_real_pool_without_retrieval_patch(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'artifacts/retrieval-capacity') as folder:
+            output=Path(folder)/'native.json'
+            result=self.invoke(output,'--rows','10','--entities','10','--readers','2','--repeats','1',
+                '--cases','L2_broad','--execution-slots','1')
+            self.assertEqual(result.returncode,0,result.stderr)
+            report=json.loads(output.read_text())
+            self.assertEqual(report['read_execution_slots'],1)
+            self.assertEqual(report['retrieval_slots_experiment'],0)
+            self.assertIsNone(report['observed_retrieval_peak'])
+            self.assertTrue(report['all_responses_match_canonical']);self.assertTrue(report['inventory_unchanged'])

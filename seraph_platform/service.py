@@ -48,13 +48,15 @@ class Credential:
 
 class ToolService:
     def __init__(self, store, credentials, *, model_transport=None,legacy_http_bindings=None,
-                 trilium_resolver=None,trilium_read_enabled=False,trilium_write_enabled=False,gateway_routing_enabled=False,gateway_resolver=None,gateway_client_factory=None,gateway_timeout=60,gateway_cleanup_timeout=2,credential_lookup=None,lexical_index_enabled=False,read_connections=0):
+                 trilium_resolver=None,trilium_read_enabled=False,trilium_write_enabled=False,gateway_routing_enabled=False,gateway_resolver=None,gateway_client_factory=None,gateway_timeout=60,gateway_cleanup_timeout=2,credential_lookup=None,lexical_index_enabled=False,read_connections=0,read_execution_slots=0):
         if type(lexical_index_enabled) is not bool:raise ValueError('Explicit boolean lexical index switch required')
         if type(read_connections) is not int or not 0<=read_connections<=10:raise ValueError('Use 0..10 read connections')
+        if type(read_execution_slots) is not int or not 0<=read_execution_slots<=read_connections:raise ValueError('Use 0..read_connections execution slots')
+        self.read_execution_slots=read_execution_slots
         self.store = store
         self.read_connections=read_connections
         from .read_pool import ReadServicePool
-        self.read_pool=ReadServicePool(self,read_connections) if read_connections else None
+        self.read_pool=ReadServicePool(self,read_connections,execution_slots=read_execution_slots) if read_connections else None
         self.lexical_index_enabled=lexical_index_enabled
         from .lexical_canonical import CanonicalLexicalIndex
         self.lexical_index=CanonicalLexicalIndex(store) if lexical_index_enabled else None
@@ -460,9 +462,11 @@ class ToolService:
     def _oauth_suspension_apply(self,session,scope_id,*,upstream_id,plan_digest,reason,operation_id):
         if self.upstream_authorization is None:fail('GATEWAY_OAUTH_HOST_REQUIRED','Prepare the original native host first')
         return self.upstream_authorization.suspension_apply(session,scope_id,upstream_id=upstream_id,plan_digest=plan_digest,reason=reason,operation_id=operation_id)
-    def _gateway_authorize(self,credential,scope,permission):
+    def _recheck_credential(self,credential):
         current=credential if credential in self.credentials else self.credential_lookup(credential.digest) if self.credential_lookup is not None else None
         if current!=credential or credential.expires_at<=self.store.clock():fail('UNAUTHENTICATED','Authentication is no longer valid.')
+    def _gateway_authorize(self,credential,scope,permission):
+        self._recheck_credential(credential)
         if self.legacy_http is not None and credential.digest in self.legacy_http.bindings:fail('FORBIDDEN','Legacy credentials cannot route native tools.')
         if not isinstance(scope,str) or scope not in credential.scope_ids:fail('NOT_FOUND','Scope is unavailable.')
         self.store._authorize(Session(credential.principal_id),scope,permission)
@@ -514,7 +518,7 @@ class ToolService:
             return {'schema':'seraph.memory-capabilities/1','scope_id':scope_id,
                 'core_schema_version':self.store.SCHEMA_VERSION,'context_output_contracts':['seraph.memory-context/1','seraph.memory-context/2'],'read_only':True,
                 'retrieval_runtime':{'lexical_candidates_enabled':self.lexical_index_enabled,'fallback':'canonical_scan','does_not_grant_authority':True},
-                'read_runtime':{'connection_limit':self.read_connections,'explicit_opt_in':self.read_connections>0,'network_tools_pooled':False},
+                'read_runtime':{'connection_limit':self.read_connections,'execution_limit':self.read_execution_slots or self.read_connections,'explicit_opt_in':self.read_connections>0,'network_tools_pooled':False},
                 'permissions_authorized_now':permissions,'permissions_rechecked_per_call':True,
                 'observed_at':self.store.clock(),'policies':{'verification':self.automation.get(session,scope_id),'promotion':self.promotion.policy_get(session,scope_id)},
                 'catalog_complete':False,'groups':{group:[contracts[name] for name in names if name in contracts] for group,names in groups.items()},
@@ -934,6 +938,7 @@ def main(argv=None):
     parser.add_argument('--port', type=int, default=8766)
     parser.add_argument('--enable-model-network',action='store_true')
     parser.add_argument('--enable-lexical-index',action='store_true',help='Opt in to certified lexical candidates for search/context; unready or unsuitable queries fall back to canonical scans. Does not start maintenance.')
+    parser.add_argument('--read-execution-slots',type=int,default=0,help='Optional 1..read-connections concurrent read computations; wait at most 5 seconds before the read snapshot; 0 preserves existing behavior.')
     parser.add_argument('--read-connections',type=int,default=0,help='Explicit 1..10 read-only connections for pure keyword/context reads; 0 keeps the existing serial mode.')
     parser.add_argument('--model-secrets',type=Path)
     parser.add_argument('--enable-trilium-read',action='store_true',help='Allow administrator observation through configured existing Trilium instances; never enables remote writes')
@@ -945,6 +950,7 @@ def main(argv=None):
     from .upstream_runtime import add_host_arguments,open_host_vault
     add_host_arguments(parser)
     args = parser.parse_args(argv)
+    if not 0<=args.read_execution_slots<=args.read_connections<=10:parser.error('Use 0..10 read connections and 0..read-connections execution slots.')
     store = server = vault = None
     try:
         if not args.database.is_file() or args.database.is_symlink() or not 1 <= args.port <= 65535:
@@ -959,7 +965,7 @@ def main(argv=None):
         transport = ModelTransport(enabled=args.enable_model_network,resolve_secret=lambda ref:secrets.get(ref))
         bindings=None if args.legacy_http_bindings is None else load_legacy_http_bindings(args.legacy_http_bindings)
         trilium_secrets = None if args.trilium_secrets is None else load_secret_map(args.trilium_secrets)
-        service = ToolService(store, credentials, model_transport=transport,legacy_http_bindings=bindings,lexical_index_enabled=args.enable_lexical_index,read_connections=args.read_connections,
+        service = ToolService(store, credentials, model_transport=transport,legacy_http_bindings=bindings,lexical_index_enabled=args.enable_lexical_index,read_connections=args.read_connections,read_execution_slots=args.read_execution_slots,
             trilium_resolver=None if trilium_secrets is None else lambda ref:trilium_secrets.get(ref),
             trilium_read_enabled=args.enable_trilium_read,trilium_write_enabled=args.enable_trilium_write,gateway_routing_enabled=args.enable_gateway_routing,gateway_resolver=(lambda ref:load_secret_map(args.gateway_secrets).get(ref)) if args.gateway_secrets else None,gateway_timeout=args.gateway_timeout,gateway_cleanup_timeout=args.gateway_cleanup_timeout)
         vault,providers=open_host_vault(service,args,resolve_secret=service.gateway_router._resolver)

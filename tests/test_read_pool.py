@@ -159,12 +159,14 @@ class ReadPoolCLI(unittest.TestCase):
         import http.client,json,signal
         import test_service_shutdown as fixtures
         h=fixtures.ServiceShutdownTests();h.setUp();self.addCleanup(h.doCleanups)
-        child=h.start(read_connections=2)
+        child=h.start(read_connections=2,read_execution_slots=1)
         for name,args in [('memory_capabilities',{}),('memory_search',{'query':'synthetic'})]:
             with closing(http.client.HTTPConnection('127.0.0.1',h.port,timeout=5)) as connection:
                 connection.request('POST','/v1/tools/call',json.dumps({'name':name,'arguments':{'scope_id':h.f.scope,**args}}),
                     {'Content-Type':'application/json','Authorization':'Bearer '+h.token})
                 response=connection.getresponse();body=json.loads(response.read());self.assertEqual(response.status,200)
-                if name=='memory_capabilities':self.assertEqual(body['result']['read_runtime']['connection_limit'],2)
+                if name=='memory_capabilities':
+                    self.assertEqual(body['result']['read_runtime']['connection_limit'],2)
+                    self.assertEqual(body['result']['read_runtime']['execution_limit'],1)
                 else:self.assertEqual(body['result']['items'],[])
         child.send_signal(signal.SIGTERM);h.stopped(child)
