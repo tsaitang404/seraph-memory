@@ -36,6 +36,26 @@ class EvidenceHintRetrievalTests(fixtures.PreparedRetrievalTests):
         self.assertEqual(len(claim['evidence']),2)
         self.assertTrue(any('CROSS JOIN active_assertion_evidence v' in sql for sql in statements))
 
+    def test_key_ordered_batches_keep_all_multi_source_edges_across_boundaries(self):
+        f=self.f
+        with f.store.transaction():
+            for number in range(140):
+                claim,source=f.add('memory batched '+str(number))
+                if number%3==0:
+                    other=f.store.record_source(f.admin,f.scope,system='batch',external_id=str(number),
+                        content='Synthetic second source '+str(number),operation_id='batch-source-'+str(number))
+                    f.store.create_assertion(f.admin,f.scope,body={'text':'memory batched '+str(number)},
+                        source_id=other['source_id'],source_revision=1,operation_id='batch-edge-'+str(number))
+        self.index.rebuild();self.identities.rebuild();cursor=None;seen=set();multi=0
+        while True:
+            page=self.equal(limit=50,**({'cursor':cursor} if cursor else {}))
+            for row in page['items']:
+                self.assertNotIn(row['assertion_id'],seen);seen.add(row['assertion_id'])
+                multi+=len(row['evidence'])==2
+            cursor=page['next_cursor']
+            if not cursor:break
+        self.assertEqual(len(seen),142);self.assertEqual(multi,47)
+
     def test_same_source_two_revisions_falls_back_and_keeps_only_current_revision(self):
         f=self.f
         f.store.record_source(f.admin,f.scope,system='test',external_id='1',content='Synthetic newer source',expected_revision=1,operation_id='hint-source-next')

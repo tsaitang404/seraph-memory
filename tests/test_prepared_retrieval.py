@@ -196,6 +196,49 @@ class PreparedRetrievalTests(unittest.TestCase):
             with self.assertRaises(ValueError):Retrieval(self.f.store,prepared_bodies=value)
         with self.assertRaises(ValueError):Retrieval(self.reader,prepared_bodies=1)
 
+    def test_key_ordered_scan_keeps_score_ranking_exact_cursors_and_pages(self):
+        strongest,_=self.f.add('memory memory memory')
+        self.f.add('memory secondary memory');self.index.rebuild()
+        with patch.object(self.fast,'_candidate_evidence',wraps=self.fast._candidate_evidence) as scan:
+            first=self.equal(limit=1)
+        self.assertEqual(first['items'][0]['assertion_id'],strongest['assertion_id'])
+        sql,params,_=scan.call_args.args
+        self.assertTrue(sql.endswith(' ORDER BY a.id'))
+        with self.reader.transaction(read_only=True):
+            plan=[row[3] for row in self.reader.db.execute('EXPLAIN QUERY PLAN '+sql,params)]
+        self.assertTrue(any('a USING INDEX' in item or 'a USING COVERING INDEX' in item for item in plan),plan)
+        self.assertFalse(any('TEMP B-TREE FOR ORDER BY' in item for item in plan),plan)
+        seen=[first['items'][0]['assertion_id']];cursor=first['next_cursor']
+        while cursor:
+            page=self.equal(limit=1,cursor=cursor);seen.extend(row['assertion_id'] for row in page['items']);cursor=page['next_cursor']
+        self.assertEqual(len(seen),first['total']);self.assertEqual(len(set(seen)),len(seen))
+
+    def test_unready_and_l3_scans_keep_their_original_sql_ordering(self):
+        with patch.object(self.fast,'_candidate_evidence',wraps=self.fast._candidate_evidence) as scan:
+            self.equal(layer='L3')
+        self.assertFalse(scan.call_args.args[0].endswith(' ORDER BY a.id'))
+        self.f.store.revise_assertion(self.f.admin,self.f.scope,self.claim['assertion_id'],
+            body={'text':'memory revised for fallback'},source_id=self.source['source_id'],source_revision=1,
+            expected_revision=1,reason='Synthetic invalidation',operation_id='ordered-fallback')
+        with patch.object(self.fast,'_candidate_evidence',wraps=self.fast._candidate_evidence) as scan:
+            self.equal()
+        self.assertFalse(scan.call_args.args[0].endswith(' ORDER BY a.id'))
+
+    def test_bounded_id_and_index_candidate_reads_do_not_add_a_sort(self):
+        from seraph_platform.lexical_canonical import CanonicalLexicalIndex
+        with self.reader.transaction(read_only=True):
+            with patch.object(self.fast,'_candidate_evidence',wraps=self.fast._candidate_evidence) as scan:
+                actual=self.fast._eligible(self.f.agent,self.f.scope,'L2',None,['memory'],_assertion_ids=(self.claim['assertion_id'],))
+            expected=self.reference._eligible(self.f.agent,self.f.scope,'L2',None,['memory'],_assertion_ids=(self.claim['assertion_id'],))
+        self.assertEqual(actual,expected);self.assertFalse(scan.call_args.args[0].endswith(' ORDER BY a.id'))
+        CanonicalLexicalIndex(self.f.store).rebuild()
+        api=Retrieval(self.reader,prepared_bodies=True,candidate_index=CanonicalLexicalIndex(self.reader))
+        with patch.object(api,'_candidate_evidence',wraps=api._candidate_evidence) as scan:
+            actual=self.read(api)
+        self.assertEqual(actual,self.read(self.reference));self.assertEqual(self.reader.db.total_changes,0)
+        self.assertIn('a.id,r.revision) IN',scan.call_args.args[0])
+        self.assertFalse(scan.call_args.args[0].endswith(' ORDER BY a.id'))
+
 
 class PreparedSQLFilterTests(unittest.TestCase):
     def test_differential_substring_filter_handles_unicode_nul_and_split_terms(self):

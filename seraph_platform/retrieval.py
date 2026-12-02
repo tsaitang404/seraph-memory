@@ -368,6 +368,13 @@ class Retrieval:
             normalized_names={key:normalized(name) for key,name in names.items()}
             condition,bindings=_prepared_term_filter(terms,names,_normalized_names=normalized_names)
             sql+=condition;params+=bindings
+            # Walk the existing assertion-key index to keep revision/payload
+            # joins local instead of probing them in random insertion order.
+            # This is scan order only: callers still rank the complete result
+            # by score and ID before hashing or paginating it. Structural/L3
+            # scans and bounded ID/candidate selections stay unchanged.
+            if candidates is None and _assertion_ids is None and _assertion_id is None:
+                sql+=' ORDER BY a.id'
         validity = TemporalEligibility(self.store.clock())
         if _time_windows is not None:_time_windows.append(validity)
         found = [];examined=0
