@@ -15,9 +15,6 @@ class LexicalSchemaCandidateTests(unittest.TestCase):
     def setUp(self):
         fixtures.CanonicalLexicalIndexTests.setUp(self)
         from test_schema_fixture import without_lexical_schema
-        with self.store.transaction():
-            without_lexical_schema(self.store.db)
-            self.store.db.execute("UPDATE platform_meta SET value='53' WHERE key='schema_version'")
         host=self.store.create_entity(self.owner,self.scope,namespace='synthetic',external_key='host',type_key='host',
             name='previous-host',operation_id='host')['entity_id']
         body={'subject_id':host,'predicate':'online','object_value':{'type':'boolean','value':True}}
@@ -28,6 +25,10 @@ class LexicalSchemaCandidateTests(unittest.TestCase):
             source_id=self.source['source_id'],source_revision=1,expected_revision=1,reason='Synthetic proposal',operation_id='revised')
         self.store.revise_entity(self.owner,self.scope,host,name='current-host',description='',expected_revision=1,
             reason='Synthetic rename',operation_id='renamed')
+        # Finish current-core writes before constructing the historical fixture.
+        with self.store.transaction():
+            without_lexical_schema(self.store.db)
+            self.store.db.execute("UPDATE platform_meta SET value='53' WHERE key='schema_version'")
     def snapshot(self):
         names=[r[0] for r in self.store.db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'lexical_%'")]
         return {name:sorted(repr(tuple(r)) for r in self.store.db.execute('SELECT * FROM "'+name+'"')) for name in names}

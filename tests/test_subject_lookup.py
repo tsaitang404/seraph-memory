@@ -5,7 +5,7 @@ import sqlite3
 import unittest
 from unittest.mock import patch
 import test_retrieval as fixtures
-from test_schema_fixture import without_subject_lookup_schema
+from test_schema_fixture import without_subject_lookup_schema,EVIDENCE_CONTRIBUTION_OBJECTS
 from seraph_platform import PlatformStore,PlatformError
 from seraph_platform.retrieval import Retrieval
 from seraph_platform.lexical_canonical import CanonicalLexicalIndex
@@ -67,7 +67,7 @@ class SubjectLookupTests(unittest.TestCase):
     def test_nonempty55_upgrade_and_reopen_preserve_data_and_exact_revision_subjects(self):
         path,other=self.historical();before=self.snapshot(path);inode=path.stat().st_ino
         with closing(PlatformStore(path)) as upgraded:
-            self.assertEqual(upgraded.SCHEMA_VERSION,'56');self.assertEqual(path.stat().st_ino,inode)
+            self.assertEqual(upgraded.SCHEMA_VERSION,'57');self.assertEqual(path.stat().st_ino,inode)
             self.assertEqual(upgraded.lexical_startup_status['state'],'verified')
             retrieval=Retrieval(upgraded)
             with upgraded.transaction(read_only=True):
@@ -79,9 +79,12 @@ class SubjectLookupTests(unittest.TestCase):
             self.assertEqual(upgraded.db.execute('PRAGMA integrity_check').fetchone()[0],'ok')
         after=self.snapshot(path)
         self.assertEqual({k:v for k,v in before[1].items() if k!='platform_meta'},
-            {k:v for k,v in after[1].items() if k!='platform_meta'})
-        self.assertEqual(set(after[0])-set(before[0]),{('index','assertion_subject_revisions','assertion_revisions',
-            "CREATE INDEX assertion_subject_revisions ON assertion_revisions(scope_id,json_extract(body_json,'$.subject_id'),assertion_id,revision)")})
+            {k:after[1][k] for k in before[1] if k!='platform_meta'})
+        self.assertEqual(set(after[1])-set(before[1]),{'evidence_contributions'})
+        additions=set(after[0])-set(before[0])
+        self.assertEqual({row[1] for row in additions},EVIDENCE_CONTRIBUTION_OBJECTS|{'assertion_subject_revisions'})
+        self.assertIn(('index','assertion_subject_revisions','assertion_revisions',
+            "CREATE INDEX assertion_subject_revisions ON assertion_revisions(scope_id,json_extract(body_json,'$.subject_id'),assertion_id,revision)"),additions)
         with closing(PlatformStore(path)):pass
         self.assertEqual(self.snapshot(path),after)
 

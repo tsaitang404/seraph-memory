@@ -199,3 +199,30 @@ L2 已“不采用”的当前决定现在展示版本，并提供“重新审�
 两次实际浏览器运行使用生产页面和真实 Core、全部虚构资料与模拟浏览器身份。首次走通原报告→准确范围→理由确认→当前详情，回读显示待复核、第二次有争议采信历史及两条来源；退出报告确认原提取报告/关联决定/证据保留、仅一次反馈。发现背景列表仍显示旧快照后补齐失效机制；第二次重走确认，关闭弹窗显示重新读取提示，重读列表目标仅为 L2 待复核，无旧 L3 徽标。截图 link-correction-ui-preview.jpg / link-correction-ui-final-preview.jpg，初次与最终结果分别记录为 link-correction-ui-browser-result.json / link-correction-ui-browser-final-result.json。
 
 最终临时进程以 143 结束，未执行其退出报告；没有重复提交或重启。随后凭已观察目标/任务准确 ID 只读核对唯一合成数据库：disputed、needs_review、两条原证据、link_existing 决定、一次反馈，并核实目录仅含该临时 SQLite 运行文件后清理。最终运行未保存原报告前后哈希比较，不将该项写作最终运行的独立证明；初次报告和后台专项提供对应保留性证据。两次监听均已关闭，没有真实模型、真实业务资料、安装或线上/Hermes 访问变更。模拟会话不替代独立认证 Web 专项，也不是证据解除关联功能；该功能仍待单独实现。源码仍为 Core 53，未打包。
+
+
+## Core57：证据贡献账本基础（尚未打包）
+
+新增evidence_contributions追加账本，区分物理证据边与各次命令的贡献意图。同一主体知识/来源/修订可由多次独立操作支持；create_assertion复用已有身份或证据边也记录这次实际执行的命令，edge_added=false表示本次未新增物理边，不表示该命令没有贡献意图。revise_assertion记录准确新修订。既有命令参数、结果与幂等指纹保持不变，重放旧回执不补造贡献。
+
+每个新记录绑定workspace、scope、准确断言/来源修订、操作主体与操作ID；贡献ID由主体/操作确定性生成。延迟外键指向原operations回执，账本、证据边和回执在同一外层事务提交，末步失败全部回滚；记录为只追加，更新/删除均由触发器拒绝。没有新的模型调用、审核、置信度、实体、采信或自动回写行为。
+
+57迁移仅给每条历史物理边创建一个legacy_unknown基线，原操作主体、操作ID、添加结果和创建时间均保持NULL。不从assertion_revisions的创建者、operation字符串或现存共享关系猜测历史归属；两个旧操作共用一条边仍只有一条“历史归属未知”基线。该基线持续保留，新贡献不能覆盖它。业务旧表保持原值，新增账本及索引/不可变触发器，不删除证据。
+
+新增只读工具evidence_contributions_get（L2/L3能力索引）：scope_id、assertion_id和assertion_revision必填；after_sequence默认为0，limit默认50、1..100。按递增sequence分页，返回不透明contribution_id、准确来源/修订、origin_kind、attribution_known、edge_added及created_at；未知结果/时间为null，不返回原始操作ID或操作主体。返回has_unknown_attribution及has_unrecorded_evidence，未记账的直接证据写入只报告、不自动修复。分页只限制返回的贡献条目数，不声明全部元数据查询成本与页大小无关。沿用现有范围权限、令牌上限、撤权及恢复门禁；读取无数据库写入。
+
+exclusive_ownership_proven=false、withdrawal_available=false明确限制本阶段：已知命令贡献不等于该操作独占证据，也不等于知识已验证。尚未将命令贡献绑定为具体提取任务/关联决定的可撤销生产者，没有贡献撤回事件或有效证据投影。现有误关联纠错仍暂停准确知识版本供查实，原预览的evidence_ownership_proven=false和保留全部证据语义不变。安全撤销共享证据需要下一阶段的生产者绑定、引用计数/有效贡献与版本化撤销协议，不能直接删除assertion_evidence。
+
+新增10项覆盖独立贡献/共享边、重放与复用操作ID拒绝、准确新旧修订、顺序分页与非法输入、末事件失败全事务回滚、不可变及缺失真实回执拒绝、两连接同时贡献、私有范围/撤权与未记账边报告、旧56数据归属未知及原回执重放、迁移最后DDL失败回滚、真实loopback HTTP只读凭据与描述/schema。10个方法内含多种断言；48项相关迁移/索引/纠错/贡献回归通过（contribution-ledger-targeted-final-tests.txt），不与单独8项基础测试累加。
+
+首轮专项发现旧实验夹具先移除新格式表却继续用当前核心写入，以及HTTP夹具误调用schemas而非descriptors；修正夹具为先完成当前写入再构造历史53数据库，并修正接口名称/新增表期望，保留初始失败记录。生产路径没有增加“缺少账本时跳过记录”的旁路。历史夹具清理也提前注册，避免setup中断时丢失清理。
+
+实际封存84（Core56）在隔离子进程用两个旧命令共用一个证据边，关闭旧宿主后由当前Core57源码升级：159张原非元数据表及inode保留；历史不被伪造为两个已知生产者；两个旧回执重放均不增记，新操作新增一条已知贡献但不新增证据边，未知基线继续保留。旧84新开连接拒绝57且拒绝后数据不变。证据core57-package84-contribution-validation.json/txt，绑定旧84包摘要、当前全部核心文件和验证支架摘要，核实新旧模块来源。不是新安装包升级验收，当前57未打包、未部署、未调用真实模型。
+
+
+查询实现只做范围授权和准确修订存在性检查，不加载知识正文或完整证据列表；分页索引、按准确证据边查询索引和历史未知部分索引分别服务贡献页、缺失账本检测和未知标记。新增执行步数检查确认追加200条同边贡献后，limit=1的查询没有线性增长且不调用正文读取方法。最终相关专项21项通过（contribution-ledger-final-boundary-tests.txt），与此前48项重叠，不累加。
+
+首次全量1898项运行仅旧52→最新格式的恢复测试漏列新增evidence_contributions表而失败；原日志contribution-ledger-full-initial-fixture-failed.txt保留。更新准确新增表期望并补上述元数据查询检查/索引后重跑，生产路径仍强制完整记账，不用跳过记录通过测试。最终84→当前57实际合成迁移证据重新生成并绑定当前核心摘要，早期索引版本的证据另外保留为initial-validation，不混作当前结果。
+
+
+最终全量1899项运行、1886通过、13项既有可选环境跳过（contribution-ledger-full-python-tests.txt），ResourceWarning按错误处理；相关集合重叠，不相加。contribution-ledger-local-acceptance.json绑定当前全部核心.py/.sql摘要、新测试和最终回归/实际84迁移证据，并明确当前为未封包源码增量。无界面变更，未重跑前端或真实模型；84源码/安装包/验收收据摘要复核保持封存值。没有安装、推送、线上服务、权限或Hermes配置变更，本阶段不完成安全解除关联或整个原型目标。

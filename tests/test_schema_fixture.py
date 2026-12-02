@@ -2,7 +2,14 @@
 LEXICAL_TABLES={'lexical_documents','lexical_fts','lexical_fts_data','lexical_fts_idx','lexical_fts_docsize','lexical_fts_config','lexical_index_meta','lexical_canonical_generation'}
 LEXICAL_POLICY_TABLES={'lexical_policy_revisions','lexical_policy_heads','lexical_schedule_state'}
 
+EVIDENCE_CONTRIBUTION_OBJECTS={'evidence_contributions','sqlite_autoindex_evidence_contributions_1','sqlite_autoindex_evidence_contributions_2','evidence_contributions_edge','evidence_contributions_source','evidence_contributions_unknown','evidence_contributions_no_update','evidence_contributions_no_delete'}
+
+def without_evidence_contributions_schema(connection):
+    connection.execute('DROP TABLE IF EXISTS evidence_contributions')
+    connection.execute("DELETE FROM platform_meta WHERE key='migration_57_digest'")
+
 def without_subject_lookup_schema(connection):
+    without_evidence_contributions_schema(connection)
     connection.execute('DROP INDEX IF EXISTS assertion_subject_revisions')
     connection.execute("DELETE FROM platform_meta WHERE key='migration_56_digest'")
 

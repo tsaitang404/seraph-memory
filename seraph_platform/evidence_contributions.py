@@ -1,0 +1,50 @@
+"""Append-only command attribution, not exclusive ownership or unlink approval."""
+from .core import digest,fail,revision,text
+
+
+class EvidenceContributions:
+    def __init__(self,store):self.store=store
+
+    def _record(self,session,scope,assertion,assertion_revision,source,source_revision,*,operation_id,kind,edge_added):
+        if not self.store.db.in_transaction:raise RuntimeError('Contribution requires the enclosing command transaction')
+        if kind not in ('assertion.create','assertion.revise') or type(edge_added) is not bool:
+            raise ValueError('Use a canonical evidence command and its insertion result')
+        principal=self.store._principal(session)
+        key='ec:'+digest({'workspace':principal['workspace_id'],'principal':session.principal_id,'operation':operation_id})
+        self.store.db.execute('''INSERT INTO evidence_contributions
+            (id,workspace_id,scope_id,assertion_id,assertion_revision,source_id,source_revision,
+             origin_kind,principal_id,operation_id,edge_added,created_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?)''',
+            (key,principal['workspace_id'],scope,assertion,assertion_revision,source,source_revision,
+             kind,session.principal_id,operation_id,int(edge_added),self.store.clock()))
+
+    def get(self,session,scope_id,assertion_id,*,assertion_revision,after_sequence=0,limit=50):
+        text(assertion_id,'assertion_id');revision(assertion_revision)
+        if assertion_revision>=2**63 or type(after_sequence) is not int or not 0<=after_sequence<2**63 or type(limit) is not int or not 1<=limit<=100:
+            fail('INPUT_INVALID','Use a revision, nonnegative sequence and page size 1..100.')
+        with self.store.transaction(read_only=True):
+            self.store._authorize(session,scope_id,'read')
+            exists=self.store.db.execute('''SELECT 1 FROM assertions a JOIN assertion_revisions r
+                ON r.assertion_id=a.id WHERE a.scope_id=? AND r.scope_id=? AND a.id=? AND r.revision=?''',
+                (scope_id,scope_id,assertion_id,assertion_revision)).fetchone()
+            if not exists:fail('NOT_FOUND','Assertion revision is unavailable.')
+            args=(scope_id,assertion_id,assertion_revision)
+            rows=self.store.db.execute('''SELECT sequence,id,source_id,source_revision,origin_kind,edge_added,created_at
+                FROM evidence_contributions WHERE scope_id=? AND assertion_id=? AND assertion_revision=?
+                AND sequence>? ORDER BY sequence LIMIT ?''',(*args,after_sequence,limit+1)).fetchall()
+            unknown=bool(self.store.db.execute('''SELECT 1 FROM evidence_contributions
+                WHERE scope_id=? AND assertion_id=? AND assertion_revision=? AND origin_kind='legacy_unknown' LIMIT 1''',args).fetchone())
+            missing=bool(self.store.db.execute('''SELECT 1 FROM assertion_evidence e
+                WHERE e.scope_id=? AND e.assertion_id=? AND e.assertion_revision=? AND NOT EXISTS(
+                    SELECT 1 FROM evidence_contributions c WHERE c.scope_id=e.scope_id
+                    AND c.assertion_id=e.assertion_id AND c.assertion_revision=e.assertion_revision
+                    AND c.source_id=e.source_id AND c.source_revision=e.source_revision) LIMIT 1''',args).fetchone())
+            page=rows[:limit]
+            return {'schema':'seraph.evidence-contributions/1','scope_id':scope_id,'assertion_id':assertion_id,'assertion_revision':assertion_revision,
+                'items':[{'sequence':r['sequence'],'contribution_id':r['id'],'source_id':r['source_id'],
+                    'source_revision':r['source_revision'],'origin_kind':r['origin_kind'],
+                    'attribution_known':r['origin_kind']!='legacy_unknown',
+                    'edge_added':None if r['edge_added'] is None else bool(r['edge_added']),'created_at':r['created_at']} for r in page],
+                'has_more':len(rows)>limit,'next_after_sequence':page[-1]['sequence'] if len(rows)>limit else None,
+                'has_unknown_attribution':unknown,'has_unrecorded_evidence':missing,
+                'read_only':True,'withdrawal_available':False,'exclusive_ownership_proven':False}

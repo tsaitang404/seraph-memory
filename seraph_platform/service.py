@@ -114,6 +114,8 @@ class ToolService:
         self.plugins=PluginRegistry(store);self.config_documents=ConfigDocuments(store)
         from .knowledge_views import KnowledgeViews
         self.knowledge_views=KnowledgeViews(store)
+        from .evidence_contributions import EvidenceContributions
+        self.evidence_contributions=EvidenceContributions(store)
         from .knowledge_lifecycle import KnowledgeLifecycle
         self.knowledge_lifecycle=KnowledgeLifecycle(store)
         from .forgetting import Forgetting
@@ -342,6 +344,7 @@ class ToolService:
             'pipeline_dispatch': (self.pipeline.dispatch, 'Durably archive explicit memory.l1/1 source versions and queue extraction/embedding from outbox events. Requires read, write and work; no provider calls.'),
             'pipeline_run_once': (self.pipeline.step, 'Run one bounded dispatch/extraction/embedding cycle. Default model transport is disabled; never treats pending proposals as accepted knowledge.'),
             'extraction_enqueue': (self.extraction.enqueue, 'Queue source-version and model-version bound L1 to L2 extraction. Entity IDs must already exist in this scope; no name-based creation or promotion.'),
+            'evidence_contributions_get':(self.evidence_contributions.get,'Read exact-revision append-only evidence command attribution in ascending sequence pages. Historical edges remain legacy_unknown; shared contributors and insertion outcomes are distinct. No raw operation IDs, exclusive ownership proof, evidence withdrawal, model call or knowledge change.'),
             'extraction_link_correction_preview':(self.extraction.review_link_correction_preview,'Read exact current linked-proposal target, evidence, review and acceptance before pausing it for correction. Binds all versions and source lineage. No evidence ownership proof, deletion, reopening, model call or knowledge mutation.'),
             'extraction_link_correction':(self.extraction.review_link_correction,'Requires read/write/accept, fresh link-correction preview, stable operation ID, reason and explicit confirm_pause. Atomically record wrong-link feedback, needs_review and verification work; dispute still-current acceptance. Preserve original proposal decision, all evidence and identities. Not unlinking, deletion, model verification or automatic reacceptance.'),
             'extraction_review_reopen_preview':(self.extraction.review_reopen_preview,'Read-only version-bound plan to reopen an explicitly dismissed extraction proposal. Linked-evidence decisions are blocked; no evidence removal, confidence or promotion.'),
@@ -498,8 +501,8 @@ class ToolService:
             groups={
                 'context':['resident_policy_get','resident_policy_configure','resident_summary_refresh','resident_summary_enqueue','resident_summary_get','memory_context_build','context_pins_inspect','context_pins_get','context_pins_set','profile_context','profile_selection_get'],
                 'L1':['memory_cache_list','memory_cache_get','memory_cache_write','cache_workbench_process','cache_manual_summary','cache_processing_get'],
-                'L2':['memory_hybrid_search','memory_semantic_search','extraction_link_correction_preview','extraction_link_correction','memory_search','knowledge_detail','knowledge_feedback','knowledge_assess','extraction_list','extraction_review_preview','extraction_review_resolve'],
-                'L3':['memory_hybrid_search','memory_semantic_search','knowledge_graph','knowledge_edit','knowledge_promote','graph_entity_edit'],
+                'L2':['evidence_contributions_get','memory_hybrid_search','memory_semantic_search','extraction_link_correction_preview','extraction_link_correction','memory_search','knowledge_detail','knowledge_feedback','knowledge_assess','extraction_list','extraction_review_preview','extraction_review_resolve'],
+                'L3':['evidence_contributions_get','memory_hybrid_search','memory_semantic_search','knowledge_graph','knowledge_edit','knowledge_promote','graph_entity_edit'],
                 'maintenance':['lexical_policy_get','lexical_policy_configure','lexical_maintenance_inspect','lexical_maintenance_enqueue','lexical_maintenance_run_one','lexical_maintenance_restart_failed','lexical_maintenance_recover_completed'],
                 'verification':['verification_list','verification_claim','verification_context','verification_report']}
             contracts={item['name']:item for item in self.descriptors()}
@@ -558,6 +561,8 @@ class ToolService:
                     properties[key]={'type':['integer','null'],'minimum':1}
                 elif name in ('resident_policy_configure','lexical_policy_configure') and key=='values':
                     properties[key]={'type':'object','additionalProperties':False,'properties':{'enabled':{'type':'boolean'},'min_interval_seconds':{'type':'integer','minimum':0,'maximum':86400}},'required':['enabled','min_interval_seconds']}
+                elif name=='evidence_contributions_get' and key=='after_sequence':
+                    properties[key]={'type':'integer','minimum':0,'maximum':2**63-1}
                 elif name=='context_pins_get' and key=='selection_revision':
                     properties[key]={'type':['integer','null'],'minimum':1}
                 elif name=='memory_hybrid_search' and key=='use_semantic':
