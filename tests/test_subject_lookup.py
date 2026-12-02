@@ -26,7 +26,9 @@ class SubjectLookupTests(unittest.TestCase):
         retrieval=Retrieval(self.store)
         def measured(layer):
             captured=[]
-            def capture(sql,params,scope):captured.append((sql,params));return iter(())
+            def capture(sql,params,scope,*,_rows=None):
+                self.assertIsNone(_rows)  # This probe measures the native SQL path.
+                captured.append((sql,params));return iter(())
             with self.store.transaction(read_only=True),patch.object(retrieval,'_candidate_evidence',side_effect=capture):
                 retrieval._eligible(self.agent,self.scope,layer,None,_promotion_conflicts=True,_subject_id=self.subject)
                 sql,params=captured[0]
