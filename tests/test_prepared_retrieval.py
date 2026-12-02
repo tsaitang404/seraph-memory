@@ -92,7 +92,53 @@ class PreparedRetrievalTests(unittest.TestCase):
         with patch.object(ReadPayloadIndex,'ready_in_snapshot',side_effect=AssertionError('L2 only')):
             self.equal(layer='L3')
 
+    def test_sql_filter_excludes_nonmatches_before_python_but_keeps_name_matches(self):
+        observed=[];original=self.fast._candidate_evidence
+        def record(*args,**kwargs):
+            for row,sources in original(*args,**kwargs):
+                observed.append(row['id']);yield row,sources
+        with patch.object(self.fast,'_candidate_evidence',side_effect=record):
+            self.equal(query='alpha');self.assertEqual(observed,[self.claim['assertion_id']])
+            observed.clear();self.equal(query='absent');self.assertEqual(observed,[])
+        entity=self.f.store.create_entity(self.f.admin,self.f.scope,namespace='filter',external_key='host',type_key='host',name='Ｍｅｍｏｒｙ 主机',operation_id='filter-entity')
+        claim,_=self.f.add('ordinary body',predicate='runs',subject_id=entity['entity_id'],object_entity_id=entity['entity_id'])
+        self.index.rebuild()
+        self.assertEqual(self.equal(query='memory 主机 runs')['items'][0]['assertion_id'],claim['assertion_id'])
+
+    def test_existing_candidate_index_composes_with_sql_filter_and_fallback(self):
+        from seraph_platform.lexical_canonical import CanonicalLexicalIndex
+        CanonicalLexicalIndex(self.f.store).initialize()
+        for budget in (1,4096):
+            api=Retrieval(self.reader,prepared_bodies=True,candidate_index=CanonicalLexicalIndex(self.reader,candidate_budget=budget))
+            for query in ('memory','alpha','absent'):
+                self.assertEqual(self.read(api,query=query),self.read(self.reference,query=query))
+
     def test_opt_in_rejects_writers_and_nonboolean_values(self):
         for value in (True,1,'yes'):
             with self.assertRaises(ValueError):Retrieval(self.f.store,prepared_bodies=value)
         with self.assertRaises(ValueError):Retrieval(self.reader,prepared_bodies=1)
+
+
+class PreparedSQLFilterTests(unittest.TestCase):
+    def test_differential_substring_filter_handles_unicode_nul_and_split_terms(self):
+        import random,sqlite3
+        from seraph_platform.retrieval import _prepared_term_filter,normalized
+        rng=random.Random(19);tokens=['Straße','ＭＥＭＯＲＹ','主机','a\x00b','x%y','quote\'','ordinary','ｅ́']
+        db=sqlite3.connect(':memory:')
+        try:
+            for _ in range(400):
+                text='  '.join(rng.choices(tokens,k=3));subject=' '.join(rng.choices(tokens,k=2));target=' '.join(rng.choices(tokens,k=2))
+                names={'subject':subject,'target':target}
+                terms=normalized(' '.join(rng.choices(tokens,k=2))).split()
+                condition,params=_prepared_term_filter(terms,names)
+                body=normalized(text+' predicate')
+                sql="SELECT 1 FROM (SELECT 0 credential_content,? body_lexical_text,'subject' subject_id,'target' object_entity_id) pb WHERE 1=1"+condition
+                accepted=db.execute(sql,(body,*params)).fetchone() is not None
+                expected=all(term in normalized(text+' predicate '+subject+' '+target) for term in terms)
+                self.assertEqual(accepted,expected)
+        finally:db.close()
+
+    def test_large_name_bindings_fall_back_without_partial_filtering(self):
+        from seraph_platform.retrieval import _prepared_term_filter
+        self.assertEqual(_prepared_term_filter(['match'],{str(i):'match' for i in range(4097)}),('',()))
+        self.assertEqual(_prepared_term_filter(['match'],{str(i)+'x'*400:'match' for i in range(2000)}),('',()))

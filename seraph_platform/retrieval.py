@@ -72,6 +72,30 @@ def _structural_query(subject_count):
     return ' UNION ALL '.join(parts)
 
 
+def _prepared_term_filter(terms, names):
+    """Conservative SQL rejection only; native matching and all gates still run.
+
+    Use complete normalized names from this read snapshot, never persisted name
+    eligibility. If name bindings exceed the budget, skip filtering entirely.
+    Missing derived rows pass through to canonical decoding.
+    """
+    normalized_names={key:normalized(name) for key,name in names.items()}
+    clauses=[];params=[];binding_bytes=0
+    for term in terms:
+        ids=[key for key,name in normalized_names.items() if term in name]
+        clause='instr(pb.body_lexical_text,?)>0';params.append(term)
+        if ids:
+            if len(ids)>4096:return '',()
+            encoded=json.dumps(ids,ensure_ascii=False,separators=(',',':'))
+            binding_bytes+=2*len(encoded.encode('utf-8'))
+            if binding_bytes>1024*1024:return '',()
+            clause+=' OR pb.subject_id IN (SELECT value FROM json_each(?)) OR pb.object_entity_id IN (SELECT value FROM json_each(?))'
+            params.extend((encoded,encoded))
+        clauses.append('('+clause+')')
+    if not clauses:return '',()
+    return ' AND (pb.credential_content IS NULL OR (pb.credential_content=0 AND '+' AND '.join(clauses)+'))',tuple(params)
+
+
 class _StructuralRows:
     """Bounded native row batches, owned by one parent read iterator/snapshot."""
     SUBJECTS = 8
@@ -290,6 +314,9 @@ class Retrieval:
             sql+=" AND r.scope_id=? AND json_extract(r.body_json,'$.subject_id')=? LIMIT 501";params+=(scope_id,_subject_id)
         # Semantic and structural scans do not match or score lexical terms.
         names=self._entity_names(scope_id,candidates_json) if terms is not None else {}
+        if prepared:
+            condition,bindings=_prepared_term_filter(terms,names)
+            sql+=condition;params+=bindings
         validity = TemporalEligibility(self.store.clock())
         if _time_windows is not None:_time_windows.append(validity)
         found = [];examined=0
