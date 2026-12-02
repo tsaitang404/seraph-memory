@@ -728,3 +728,20 @@ _AssertionReads仅在已授权的当前事务内创建，记录store实例、Ses
 报告artifacts/retrieval-capacity/managed-l3-read-authority-10000-core60.json，SHA-256 `e312c6ca5383960e9215c77c90f02642b7c9679cf2b84de06af01e2d338bd686`；支架benchmark-managed-l3-read-authority-10000.py。验证收据read-authority-snapshot-validation.json，SHA-256 `5ef6dacb695d007f02a05cef2ddfbb0442e79e18f82f41cd2d1eb7f130490caf`，绑定代码/用例、首次与最终全量日志、精确跳过清单、实际性能对照及支架摘要。临时合成库/基线目录已清理。
 
 性能仍是固定旧→新顺序、暖单读取进程、其他机器负载未隔离的合成样本，不是p95、HTTP并发、十万断言、稠密主体或来源停止空间验收。970.997ms仍高于300ms，capacity_gate_passed=false。数据库格式仍Core60，无迁移、新包、安装、推送、线上/Hermes、真实权限或凭据变更。
+
+
+## Core60 后续：原生对照记录缺席证明
+
+先在d46fa9c对2000条真实API自动晋升合成记录重采cProfile，search约0.288s，PromotionConflicts.check累计约0.072s（含分析器开销）；4001次_eligible说明两层结构通用扫描仍重复执行。报告managed-l3-profile-read-authority-2000-core60.json与profile-managed-l3-read-authority-2000.py记录该诊断，不能把profile耗时当普通容量。
+
+6208e41新增只读快照内的原生缺席证明。先_authorize读取权限，再从assertion_revisions按scope/subject原生索引查找其他assertion ID，其修订必须是当前L2或准确采信L3头；不按审核、采信状态、来源或时间过滤。只有完全没有其他原始头时返回原complete/checked_counterparts=0报告；有任意其他头则继续原两层资格检查、源门槛、完整性和500/501扫描预算。当前主体只有自身时，每层至多一个原始头，必不超过500；SQL排除自身仅用于这个缺席证明，不用于缩小原资格扫描预算。未被当前/采信头选中的历史修订不属于对照记录。写事务和非受控读取保留原路径；结构批量原型仍默认关闭。
+
+新增7项覆盖：没有其他原始ID时跳过通用资格扫描且完整报告一致；当前负向记录触发两层原扫描；当前主体移走后，历史采信负向修订仍被发现；未采信历史不阻止真实缺席证明；499条未来生效记录+自身完整、再加一条即原预算不完整；授权在原生探针前拒绝且写事务不用捷径；查询计划使用assertion_subject_revisions，增加300条无关断言后VM工作量增幅不超过50步。相关314项、核心/服务/上下文/遗忘229项通过，集合可能重叠、不累计。
+
+最初111项中两个旧用例假定无其他记录时仍会执行通用扫描或UNION批次，出现失败（structural-absence-initial-tests.txt）。已给模拟扫描失败用例增加真实负向对照，并断言直接复核/检索均实际触发L2失败，保持不完整即关闭召回；显式批次比较用例给每主体增加无冲突的其他事实，继续验证UNION批次执行及完整响应/分页一致，没有删除原安全断言。
+
+实际d46fa9c→6208e41，同库、固定旧→新顺序，每查询一次预热、三次计时、另一次SQL计数。一万主体各一条API自动晋升事实、两独立来源：全命中L3中位948.585→713.560ms，SQL90159→80159；选择性63.725→64.495ms、SQL90→89；零命中62.507→64.691ms、SQL12保持。报告managed-l3-structural-absence-10000-core60.json，SHA-256 `ab800a439dc868cb66e147f5c806df5771edd78333c8b79ebd667db16da2d92e`。
+
+另一独立同构语料用100主体/1000条事实，每主体十条、同样两独立来源。全命中L3中位456.645→458.682ms，SQL11088→12088；选择性6.152→6.574ms、SQL92→93；零命中4.429→5.181ms、SQL12保持。报告managed-l3-structural-absence-dense1000-core60.json，SHA-256 `984f0c124a75744e31f0bbaf0be5d8ef16a31b4e41f293ecb8dc0946fc7344f6`。有其他记录时增加一次存在性查询，该场景未显示收益；不能以稀疏样本宣布普遍加速或统计上无回退。
+
+两个报告均完整响应（含游标）摘要一致、全表inventory保持、查询零写入，并核对新旧promotion_conflicts模块原点及摘要，临时库/基线已清理。支架benchmark-managed-l3-structural-absence-10000.py及benchmark-managed-l3-structural-absence-dense1000.py位于artifacts/plugin-migration/private。验证收据artifacts/retrieval-capacity/structural-absence-validation.json，SHA-256 `b4c0b517b66ccc8d0931f9822cc97612e3db5c8d8afbd3fbaf1e98a0dd66bec5`，绑定代码、用例、初始及最终日志、profile与两组对照及支架。其他机器负载未隔离，不是p95、HTTP并发、十万断言或真实模型验证；713.560ms仍超300ms，capacity_gate_passed=false。没有迁移、新包、安装、推送、线上/Hermes或真实权限变更。
