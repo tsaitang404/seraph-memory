@@ -22,6 +22,10 @@ class SourceEvidenceDependencies:
     observation: SourceRevisionObservation = field(repr=False)
     rows: tuple = field(repr=False)
     accounted_bytes: int
+    _rows_anchor: object = field(default=None,repr=False)
+
+    def __post_init__(self):
+        if self._rows_anchor is None:object.__setattr__(self,'_rows_anchor',self.rows)
 
     @classmethod
     def capture(cls,store,session,scope_id,*,max_versions=16384,max_edges=65536,max_bytes=4*1024*1024):
@@ -51,11 +55,48 @@ class SourceEvidenceDependencies:
         finally:cursor.close()
         return cls(observation,tuple(rows),cost)
 
+    def advance(self,session,*,max_versions=16384,max_edges=65536,max_bytes=4*1024*1024):
+        """Reuse immutable dependency rows only after complete source-only proof.
+
+        All evidence/attestation/policy/identity tables must be unchanged. A new
+        lineage metadata source is an addition and cannot pass the classifier;
+        revisions of existing metadata are themselves collected dependencies.
+        """
+        if (type(max_versions) is not int or not 1<=max_versions<=65536
+            or type(max_edges) is not int or not 1<=max_edges<=262144
+            or type(max_bytes) is not int or not 512<=max_bytes<=16*1024*1024):
+            raise ValueError('Use bounded evidence dependency budgets.')
+        store=self.observation.mutations.version.store;scope=self.observation.mutations.scope_id
+        # Capture authorizes the current snapshot before any dependency reuse.
+        observation=SourceRevisionObservation.capture(store,session,scope)
+        if observation is None:return None
+        changes=observation.changes_since(self.observation,session)
+        if changes is None or type(self.rows) is not tuple or self.rows is not self._rows_anchor or len(self.rows)>max_versions:return None
+        changed={source for source,_,_ in changes.revised};trust=EvidenceTrust(store)
+        rows=[];cost=512;edges=0
+        try:
+            for original in self.rows:
+                source,revision,dependencies=original
+                if dependencies & changed:
+                    current=set();trust.lineage(scope,source,revision,_head_dependencies=current)
+                    dependencies=frozenset(current);row=(source,revision,dependencies)
+                else:row=original
+                edges+=len(dependencies)
+                cost+=sys.getsizeof(row)+sys.getsizeof(source)+sys.getsizeof(revision)+sys.getsizeof(dependencies)+8+sum(sys.getsizeof(key) for key in dependencies)
+                if edges>max_edges or cost>max_bytes:return None
+                rows.append(row)
+        except PlatformError as error:
+            if error.code not in ('PROVENANCE_CYCLE','PROVENANCE_LIMIT','NOT_FOUND'):raise
+            return None
+        except (sqlite3.DatabaseError,ValueError,TypeError,KeyError):return None
+        return type(self)(observation,tuple(rows),cost)
+
     def affected_since(self,prior,session,*,max_assertions=16384,max_bytes=4*1024*1024):
         if (type(max_assertions) is not int or not 1<=max_assertions<=65536
             or type(max_bytes) is not int or not 512<=max_bytes<=16*1024*1024):
             raise ValueError('Use bounded impact result budgets.')
-        if type(prior) is not SourceEvidenceDependencies:return None
+        if (type(prior) is not SourceEvidenceDependencies or self.rows is not self._rows_anchor
+            or prior.rows is not prior._rows_anchor):return None
         changes=self.observation.changes_since(prior.observation,session)
         if changes is None:return None
         old={(source,revision):dependencies for source,revision,dependencies in prior.rows}

@@ -56,7 +56,7 @@ class L2SourceRefresh:
         old=self.dependencies.observation.mutations.version;certificate=self.projection.version
         if (old.store is not store or certificate.store is not store or old.connection is not certificate.connection
             or old.transaction is not certificate.transaction or old.data_version!=certificate.data_version or old.changes!=certificate.changes):return None
-        current=SourceEvidenceDependencies.capture(store,session,self.scope_id)
+        current=self.dependencies.advance(session)
         if current is None:return None
         impact=current.affected_since(self.dependencies,session)
         if impact is None:return None
