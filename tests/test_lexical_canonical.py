@@ -69,14 +69,16 @@ class CanonicalLexicalIndexTests(unittest.TestCase):
     def test_existing_canonical_content_is_fully_rebuilt_without_changing_business_rows(self):
         fact,_=self.add('original phrase')
         def snapshot():
-            tables=[r[0] for r in self.store.db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'lexical_%'")]
+            tables=[r[0] for r in self.store.db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'lexical_%' AND name!='read_mutation_events'")]
             return {name:sorted(repr(tuple(row)) for row in self.store.db.execute('SELECT * FROM "'+name+'"')) for name in tables}
-        before=snapshot();self.api.initialize()
+        before=snapshot();journal_before=self.store.db.execute('SELECT max(sequence) FROM read_mutation_events').fetchone()[0];self.api.initialize()
         self.assertIsNone(self.candidates('original'))
         report=self.api.rebuild()
         self.assertEqual(report['expected_documents'],1)
         self.assertTrue(report['coverage_matches']);self.assertTrue(report['fts_postings_checked'])
         self.assertEqual(before,snapshot())
+        events=self.store.db.execute('SELECT table_name FROM read_mutation_events WHERE sequence>?',(journal_before,)).fetchall()
+        self.assertTrue(events);self.assertTrue(all(row[0].startswith('lexical_') for row in events))
         self.assertEqual(self.candidates('original'),{(fact['assertion_id'],1)})
         changes=self.store.db.total_changes
         self.assertTrue(self.api.audit()['checkpoint_current'])

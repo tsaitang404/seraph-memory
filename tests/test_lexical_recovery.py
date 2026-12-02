@@ -20,10 +20,10 @@ class LexicalRecoveryTests(unittest.TestCase):
         with closing(PlatformStore(h.store.path)) as reopened:
             self.assertEqual(reopened.lexical_startup_status['state'],'quarantined')
 
-    def snapshot(self):
+    def snapshot(self,*,include_mutation_log=True):
         db=self.h.store.db
         tables=[row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'lexical_%'")]
-        return {name:sorted(repr(tuple(row)) for row in db.execute('SELECT * FROM "'+name+'"')) for name in tables}
+        return {name:sorted(repr(tuple(row)) for row in db.execute('SELECT * FROM "'+name+'"')) for name in tables if include_mutation_log or name!='read_mutation_events'}
 
     def assert_unrecovered(self):
         h=self.h
@@ -33,10 +33,12 @@ class LexicalRecoveryTests(unittest.TestCase):
         self.assertEqual(Retrieval(h.store).search(h.owner,h.scope,query='searchable')['total'],1)
 
     def test_explicit_rebuild_recovers_postings_and_preserves_all_business_rows(self):
-        h=self.h;before=self.snapshot()
+        h=self.h;before=self.snapshot(include_mutation_log=False)
+        journal_before=h.store.db.execute('SELECT max(sequence) FROM read_mutation_events').fetchone()[0]
         report=h.api.rebuild()
         self.assertTrue(report['postings_recovered']);self.assertTrue(report['coverage_matches'])
-        self.assertTrue(report['fts_postings_checked']);self.assertEqual(self.snapshot(),before)
+        self.assertTrue(report['fts_postings_checked']);self.assertEqual(self.snapshot(include_mutation_log=False),before)
+        self.assertGreater(h.store.db.execute('SELECT max(sequence) FROM read_mutation_events').fetchone()[0],journal_before)
         with closing(PlatformStore(h.store.path)) as reopened:
             self.assertEqual(reopened.lexical_startup_status['state'],'verified')
             with reopened.transaction(read_only=True):
@@ -124,7 +126,7 @@ class LexicalRecoveryTests(unittest.TestCase):
             expected_assertion_revision=1,expected_acceptance_revision=0,reason='Synthetic acceptance',operation_id='accept')
         h.store.revise_assertion(h.owner,h.scope,self.fact['assertion_id'],body={'text':'replacement observation'},
             source_id=self.source['source_id'],source_revision=1,expected_revision=1,reason='Synthetic revision',operation_id='revise')
-        before=self.snapshot();h.api.rebuild();self.assertEqual(self.snapshot(),before)
+        before=self.snapshot(include_mutation_log=False);h.api.rebuild();self.assertEqual(self.snapshot(include_mutation_log=False),before)
         retrieval=Retrieval(h.store,candidate_index=h.api)
         self.assertEqual(retrieval.search(h.owner,h.scope,query='searchable',layer='L3')['items'][0]['revision'],1)
         self.assertEqual(retrieval.search(h.owner,h.scope,query='replacement',layer='L2')['items'][0]['revision'],2)

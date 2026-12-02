@@ -19,7 +19,7 @@ class LexicalStartupTests(unittest.TestCase):
         return closing(PlatformStore(self.store.path))
 
     def canonical_rows(self):
-        tables=[row[0] for row in self.store.db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'lexical_%'")]
+        tables=[row[0] for row in self.store.db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'lexical_%' AND name!='read_mutation_events'")]
         return {name:sorted(repr(tuple(row)) for row in self.store.db.execute('SELECT * FROM "'+name+'"')) for name in tables}
 
     def assert_fallback(self,other):
@@ -52,12 +52,14 @@ class LexicalStartupTests(unittest.TestCase):
             self.store.db.execute("INSERT INTO lexical_fts(lexical_fts) VALUES('delete-all')")
         before=[tuple(row) for row in self.store.db.execute('SELECT * FROM lexical_documents')]
         canonical_before=self.canonical_rows()
+        journal_before=self.store.db.execute('SELECT max(sequence) FROM read_mutation_events').fetchone()[0]
         with self.reopen() as other:
             self.assertEqual(other.lexical_startup_status,{'state':'quarantined','code':'LEXICAL_INDEX_INTEGRITY'})
             self.assertEqual([tuple(row) for row in other.db.execute('SELECT * FROM lexical_documents')],before)
             self.assertEqual(other.db.execute("SELECT count(*) FROM lexical_fts WHERE lexical_fts MATCH 'searchable'").fetchone()[0],0)
             self.assert_fallback(other)
         self.assertEqual(self.canonical_rows(),canonical_before)
+        self.assertGreater(self.store.db.execute('SELECT max(sequence) FROM read_mutation_events').fetchone()[0],journal_before)
         # A second startup does not keep retrying expensive failed certification.
         with patch.object(CanonicalLexicalIndex,'_certify',side_effect=AssertionError('must not retry')):
             with self.reopen() as other:self.assertEqual(other.lexical_startup_status['state'],'unready')
