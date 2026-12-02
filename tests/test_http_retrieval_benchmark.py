@@ -80,6 +80,24 @@ class HttpBenchmarkTests(unittest.TestCase):
             self.assertNotEqual(rounds[0]['response_sha256'],rounds[1]['response_sha256'])
             self.assertEqual(report['projection_statistics'][0]['version_invalidations'],2)
 
+    def test_rotating_updates_change_the_result_set_each_round_and_keep_readers_readonly(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'artifacts/retrieval-capacity') as folder:
+            output=Path(folder)/'distinct.json'
+            result=self.invoke(output,'--rows','210','--entities','10','--readers','2','--repeats','3','--cases','L2_broad','--execution-slots','1','--l2-result-projection','--prepared-bodies','--prepared-evidence','--source-updates-between-rounds','--rotate-source-updates')
+            self.assertEqual(result.returncode,0,result.stderr);report=json.loads(output.read_text())
+            self.assertTrue(report['rotating_distinct_sources']);self.assertTrue(report['all_responses_match_canonical'])
+            self.assertEqual([r['result_total'] for r in report['results']['L2_broad']['rounds']],[110,10,0])
+            self.assertEqual(report['synthetic_mutations'],3);self.assertEqual(report['database_writes_during_reads'],0)
+            self.assertTrue(report['inventory_unchanged_during_reads']);self.assertFalse(report['inventory_unchanged'])
+            self.assertEqual(report['projection_statistics'][0]['version_invalidations'],3)
+
+    def test_rotating_updates_reject_missing_enablement_or_exhausted_sources_before_work(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'artifacts/retrieval-capacity') as folder:
+            for index,extra in enumerate(([],['--source-updates-between-rounds'])):
+                output=Path(folder)/(str(index)+'.json')
+                result=self.invoke(output,'--rows','10','--entities','1','--repeats','2','--cases','L2_broad','--rotate-source-updates',*extra)
+                self.assertEqual(result.returncode,2);self.assertFalse(output.exists())
+
     def test_authenticated_concurrent_http_matches_canonical_and_leaves_inventory_unchanged(self):
         with tempfile.TemporaryDirectory(dir=ROOT/'artifacts/retrieval-capacity') as folder:
             output=Path(folder)/'report.json'

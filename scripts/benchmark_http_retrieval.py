@@ -36,8 +36,9 @@ def summarize(outcomes):
             'status_counts':dict(Counter(str(item['status']) for item in outcomes)),
             'error_counts':dict(Counter(item['error_code'] for item in outcomes if not item['matches_canonical']))}
 
-def run(rows,entities,readers,repeats,cases,diagnostics=False,candidate_index=False,retrieval_slots=0,execution_slots=0,l2_result_projection=False,source_updates=False,prepared_bodies=False,prepared_evidence=False):
+def run(rows,entities,readers,repeats,cases,diagnostics=False,candidate_index=False,retrieval_slots=0,execution_slots=0,l2_result_projection=False,source_updates=False,prepared_bodies=False,prepared_evidence=False,rotate_source_updates=False):
     if prepared_evidence and not prepared_bodies:raise ValueError('Prepared evidence requires prepared bodies.')
+    if rotate_source_updates and (not source_updates or repeats*len(cases)>(rows+99)//100):raise ValueError('Rotating updates require enough distinct synthetic sources and source updates enabled.')
     scratch=ROOT/'artifacts/packaging/tmp';scratch.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=scratch) as directory:
         store=PlatformStore(Path(directory)/'synthetic.db');server=None;thread=None
@@ -147,9 +148,10 @@ def run(rows,entities,readers,repeats,cases,diagnostics=False,candidate_index=Fa
                     samples=[];rounds=[]
                     for _ in range(repeats):
                         if source_updates:
-                            head=store.db.execute("SELECT current_revision FROM sources WHERE scope_id=? AND system='synthetic' AND external_id='0'",(scope,)).fetchone()
+                            external_id=str(mutation_count*100) if rotate_source_updates else '0'
+                            head=store.db.execute("SELECT current_revision FROM sources WHERE scope_id=? AND system='synthetic' AND external_id=?",(scope,external_id)).fetchone()
                             mutation_count+=1
-                            store.record_source(owner,scope,system='synthetic',external_id='0',content='Synthetic source update '+str(mutation_count),expected_revision=head[0],operation_id='benchmark-update-'+str(mutation_count))
+                            store.record_source(owner,scope,system='synthetic',external_id=external_id,content='Synthetic source update '+str(mutation_count),expected_revision=head[0],operation_id='benchmark-update-'+str(mutation_count))
                             expected[label]=Retrieval(store).search(agent,scope,query=CASES[label][0],layer=CASES[label][1],limit=10)
                             before=inventory(store);changes=store.db.total_changes
                         barrier=Barrier(readers)
@@ -167,7 +169,7 @@ def run(rows,entities,readers,repeats,cases,diagnostics=False,candidate_index=Fa
             assert store.db.total_changes==changes and inventory(store)==before
             return {'schema':'seraph.http-capacity/1','synthetic_seed':{'wall_ms':seed_wall_ms,'assertion_batch_size':1000,'assertion_transaction_batches':(rows+999)//1000,'native_commands_used':True},'rows':rows,'entities':entities,'readers':readers,'repeats':repeats,
                     'read_execution_slots':execution_slots,'retrieval_slots_experiment':retrieval_slots,'observed_retrieval_peak':gate_state['peak'] if retrieval_slots else None,
-                    'transport':'authenticated-loopback-http','corpus':'synthetic-manual-L3','candidate_index_enabled':candidate_index,'l2_result_projection_enabled':l2_result_projection,'projection_statistics':projection_statistics,'prepared_evidence_enabled':prepared_evidence,'prepared_evidence_index_audit':evidence_audit,'prepared_bodies_enabled':prepared_bodies,'prepared_body_index_audit':prepared_audit,'cold_latency_measured':l2_result_projection or prepared_bodies,'source_updates_between_rounds':source_updates,'synthetic_mutations':mutation_count,
+                    'transport':'authenticated-loopback-http','corpus':'synthetic-manual-L3','candidate_index_enabled':candidate_index,'l2_result_projection_enabled':l2_result_projection,'projection_statistics':projection_statistics,'prepared_evidence_enabled':prepared_evidence,'prepared_evidence_index_audit':evidence_audit,'prepared_bodies_enabled':prepared_bodies,'prepared_body_index_audit':prepared_audit,'cold_latency_measured':l2_result_projection or prepared_bodies,'source_updates_between_rounds':source_updates,'rotating_distinct_sources':rotate_source_updates,'synthetic_mutations':mutation_count,
                     'unauthenticated_rejected':True,'all_responses_match_canonical':all(case['failed_samples']==0 and case['warmup_failed_samples']==0 and (case['cold_read'] is None or case['cold_read']['matches_canonical']) for case in result.values()),'inventory_unchanged':inventory(store)==initial_inventory,'inventory_unchanged_during_reads':True,'database_writes_during_reads':0,
                     'real_model_called':False,'production_changed':False,'results':result,'capacity_gate_passed':False,
                     'diagnostics':{'enabled':diagnostics,'includes_warmups':True,'nested_phases_not_additive':True,
@@ -195,6 +197,7 @@ def main():
     parser.add_argument('--prepared-bodies',action='store_true',help='Explicitly rebuild synthetic body preparation and opt in native reader hosts; measure first HTTP request separately.')
     parser.add_argument('--l2-result-projection',action='store_true',help='Explicit native-reader L2 projection opt-in; also measure the first request before warmups.')
     parser.add_argument('--source-updates-between-rounds',action='store_true',help='Revise only the synthetic source before each measured round and recheck canonical results; these are not concurrent writes.')
+    parser.add_argument('--rotate-source-updates',action='store_true',help='Use a different synthetic source each measured round; requires enough sources and --source-updates-between-rounds. Still not concurrent writes.')
     args=parser.parse_args();cases=args.cases.split(',');output=args.output.resolve()
     if args.prepared_evidence and not args.prepared_bodies:parser.error('--prepared-evidence requires --prepared-bodies.')
     if not 10<=args.rows<=100000 or not 1<=args.entities<=min(args.rows,10000):parser.error('Use 10..100000 rows and 1..min(rows,10000) entities.')
@@ -202,8 +205,9 @@ def main():
     if not 0<=args.execution_slots<=args.readers:parser.error('Use 0..readers execution slots.')
     if not 0<=args.retrieval_slots<=args.readers:parser.error('Use 0..readers retrieval slots.')
     if not cases or len(cases)!=len(set(cases)) or set(cases)-CASES.keys():parser.error('Use unique known cases.')
+    if args.rotate_source_updates and (not args.source_updates_between_rounds or args.repeats*len(cases)>(args.rows+99)//100):parser.error('Rotating updates require source updates and enough distinct sources for all rounds.')
     if not output.is_relative_to(ROOT/'artifacts/retrieval-capacity') or output.exists() or not output.parent.is_dir():parser.error('Use a new report in artifacts/retrieval-capacity.')
-    report=run(args.rows,args.entities,args.readers,args.repeats,cases,args.diagnostics,args.candidate_index,args.retrieval_slots,args.execution_slots,args.l2_result_projection,args.source_updates_between_rounds,args.prepared_bodies,args.prepared_evidence)
+    report=run(args.rows,args.entities,args.readers,args.repeats,cases,args.diagnostics,args.candidate_index,args.retrieval_slots,args.execution_slots,args.l2_result_projection,args.source_updates_between_rounds,args.prepared_bodies,args.prepared_evidence,args.rotate_source_updates)
     report['script_sha256']=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     report['source_sha256']={str(path.relative_to(ROOT)):hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted((ROOT/'seraph_platform').glob('*.py'))}
     with output.open('x') as stream:json.dump(report,stream,ensure_ascii=False,indent=2)
