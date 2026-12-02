@@ -698,3 +698,16 @@ _AssertionReads仅在已授权的当前事务内创建，记录store实例、Ses
 实际2633bf0→ac2b7e8，同一隔离API合成库、一万实体/一万自动晋升断言、两个独立来源、无来源停止/候选索引，结构批量原型双方均默认关闭。每查询一次预热、三次计时、另一次SQL计数：全命中L3中位1272.849→1102.576ms，SQL290162→250167；选择性66.875→62.905ms、SQL113→114（单条时初始化保护的语句开销不可忽略）；零命中64.836→64.264ms、SQL16保持。完整响应（含游标）摘要一致、全表inventory保持、查询零写入。报告artifacts/retrieval-capacity/managed-l3-assertion-reuse-10000-core60.json，SHA-256 `d02f46dd3b27fe19796b07e329c2622989b1dda94ee43e8d10f2adf1e847dc27`；支架benchmark-managed-l3-assertion-reuse-10000.py。
 
 本地验证收据assertion-read-reuse-core60-validation.json（artifacts/retrieval-capacity），SHA-256 `e73d0fb2a6312bb6e3d7de48435275c2844f349baad83ad6b5aaf251702ba2ae`，绑定最终代码/用例、两组回归、实际基准和支架摘要。上述固定旧→新顺序、暖单进程、机器其他负载未隔离，不是p95、HTTP并发、十万条或真实模型验收。1102.576ms仍高于300ms，capacity_gate_passed=false；稠密主体/混合语料及停止空间需继续验证。结构批量原型默认关闭，不把本项复用收益归给它。临时合成库与基线导出已清理，没有打包、安装、推送、线上/Hermes或权限变更。
+
+
+## Core60 后续：嵌套回滚更新读取状态身份
+
+5926f2c修复保存点回滚后的读取对象失效边界。此前状态身份只在外层事务开始/结束时变化，并配合total_changes检测写入；但SQLite回滚保存点不会减少total_changes。若借用/批次对象是在未提交写入后创建，随后该写入被回滚，旧身份与写入计数仍可同时相等，不能证明行仍属于当前状态。
+
+用真实修改前提交c68d885导出生产模块，在隔离子进程加载当前新增用例，复现两项错误结果：断言借用携带回滚前current_revision=2，而实际恢复为1；结构批次携带回滚前对照修订2，回滚后该修订证据不存在，导致漏掉实际仍存在的负向修订1，报告conflicting_counterpart_count=0而应为1。并非只验证一个内部布尔值；read-cache-nested-rollback-baseline-reproduction.txt记录完整真实基线失败。初始失效属性失败另保留read-cache-nested-rollback-before.txt。
+
+现在PlatformStore.transaction在嵌套异常执行ROLLBACK TO SAVEPOINT前更新易失读取状态身份，借用断言与结构批次看到旧身份即回退原读取。成功的嵌套savepoint仍共用当前身份，外层结束仍清除；同连接写入计数保护继续存在。此前“嵌套共用外层身份”应理解为成功的嵌套路径，回滚路径由本段更正。该字段不是数据库格式、持久化版本或访问凭据，不影响业务任务fencing_token、认证有效期或授权范围。
+
+两个focused用例修复后通过（read-cache-nested-rollback-after.txt），最终相关集合290项、核心/服务/客户端/来源停止/遗忘/上下文229项通过，集合可能重叠、不累计。用例确认回滚前后total_changes确实相同，之后公共晋升完整诊断current_revision恢复1、结构完整诊断仍含1条冲突，且旧上下文不再有效；并保留授权、原生只读连接、源码停止内容抑制和500/501预算回归。
+
+验证收据artifacts/retrieval-capacity/read-cache-nested-rollback-validation.json，SHA-256 `2ae0d80cbd46331d5604571a522a4e14c085ee3bed25954b022be28423ea7a9a`，绑定生产修复、两份用例、真实基线重现与最终日志。没有新schema迁移、打包、安装、推送、线上/Hermes、权限或凭据变更。结构批量仍默认关闭，本轮未重新计时容量；修复正确性不等于300ms或整体原型达标，capacity_gate_passed=false。
