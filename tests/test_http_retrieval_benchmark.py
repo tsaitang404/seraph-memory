@@ -222,3 +222,24 @@ raise SystemExit(module.main())
             self.assertEqual(result.returncode,1,result.stderr)
             self.assertEqual(json.loads(result.stdout)['responses_verified'],0)
             self.assertEqual(json.loads(output.read_text())['results']['L2_broad']['error_counts'],{'SERVER_BUSY':2})
+
+
+class HttpSourceRefreshBenchmarkTests(unittest.TestCase):
+    setUp=HttpBenchmarkTests.setUp
+    invoke=HttpBenchmarkTests.invoke
+
+    def test_source_refresh_http_rounds_report_budgets_and_exact_current_results(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'artifacts/retrieval-capacity') as folder:
+            output=Path(folder)/'refresh.json'
+            for conflict in ('--candidate-index','--l2-result-projection'):
+                self.assertEqual(self.invoke(output,'--l2-source-refresh',conflict).returncode,2);self.assertFalse(output.exists())
+            result=self.invoke(output,'--rows','300','--entities','30','--readers','2','--repeats','2','--cases','L2_broad',
+                               '--execution-slots','1','--prepared-bodies','--prepared-evidence','--l2-source-refresh',
+                               '--source-updates-between-rounds','--rotate-source-updates')
+            self.assertEqual(result.returncode,0,result.stderr);report=json.loads(output.read_text())
+            self.assertTrue(report['l2_source_refresh_enabled']);self.assertTrue(report['all_responses_match_canonical'])
+            self.assertEqual([item['result_total'] for item in report['results']['L2_broad']['rounds']],[200,100])
+            self.assertTrue(report['inventory_unchanged_during_reads']);self.assertEqual(report['database_writes_during_reads'],0)
+            self.assertTrue(report['unauthenticated_rejected']);self.assertFalse(report['capacity_gate_passed'])
+            stats=report['source_refresh_statistics'];self.assertEqual(len(stats),1);self.assertEqual(stats[0]['refreshes'],2)
+            self.assertEqual(stats[0]['entries'],1);self.assertLessEqual(stats[0]['accounted_bytes'],stats[0]['max_bytes'])

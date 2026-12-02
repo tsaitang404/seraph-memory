@@ -36,7 +36,8 @@ def summarize(outcomes):
             'status_counts':dict(Counter(str(item['status']) for item in outcomes)),
             'error_counts':dict(Counter(item['error_code'] for item in outcomes if not item['matches_canonical']))}
 
-def run(rows,entities,readers,repeats,cases,diagnostics=False,candidate_index=False,retrieval_slots=0,execution_slots=0,l2_result_projection=False,source_updates=False,prepared_bodies=False,prepared_evidence=False,rotate_source_updates=False):
+def run(rows,entities,readers,repeats,cases,diagnostics=False,candidate_index=False,retrieval_slots=0,execution_slots=0,l2_result_projection=False,source_updates=False,prepared_bodies=False,prepared_evidence=False,rotate_source_updates=False,l2_source_refresh=False):
+    if l2_source_refresh and (candidate_index or l2_result_projection):raise ValueError('Source refresh requires its exclusive native path.')
     if prepared_evidence and not prepared_bodies:raise ValueError('Prepared evidence requires prepared bodies.')
     if rotate_source_updates and (not source_updates or repeats*len(cases)>(rows+99)//100):raise ValueError('Rotating updates require enough distinct synthetic sources and source updates enabled.')
     scratch=ROOT/'artifacts/packaging/tmp';scratch.mkdir(parents=True,exist_ok=True)
@@ -107,7 +108,7 @@ def run(rows,entities,readers,repeats,cases,diagnostics=False,candidate_index=Fa
                                        (CanonicalLexicalIndex,'candidates','candidate_lookup'),(L2ResultProjections,'put','projection_build'),
                                        (PlatformStore,'verify_reader_identity','reader_identity')):
                     probes.enter_context(patch.object(cls,name,measure(getattr(cls,name),label)))
-            service=ToolService(store,[credential],read_connections=readers,lexical_index_enabled=candidate_index,read_execution_slots=execution_slots,l2_result_projection=l2_result_projection,prepared_bodies=prepared_bodies)
+            service=ToolService(store,[credential],read_connections=readers,lexical_index_enabled=candidate_index,read_execution_slots=execution_slots,l2_result_projection=l2_result_projection,prepared_bodies=prepared_bodies,l2_source_refresh=l2_source_refresh)
             server=local_server(service);thread=Thread(target=server.serve_forever,kwargs={'poll_interval':.01},daemon=True);thread.start()
             def request(label,barrier=None,authorized=True):
                 connection=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=180)
@@ -134,7 +135,7 @@ def run(rows,entities,readers,repeats,cases,diagnostics=False,candidate_index=Fa
                 for label in cases:
                     if source_updates:expected[label]=Retrieval(store).search(agent,scope,query=CASES[label][0],layer=CASES[label][1],limit=10)
                     phase_start={key:len(values) for key,values in phases.items()}
-                    cold=request(label) if l2_result_projection or prepared_bodies else None
+                    cold=request(label) if l2_result_projection or prepared_bodies or l2_source_refresh else None
                     cold_phases=None
                     if diagnostics and cold is not None:
                         cold_phases={key:{'calls':len(current),'wall_total_ms':sum(v[0] for v in current),'thread_cpu_total_ms':sum(v[1] for v in current)}
@@ -161,21 +162,23 @@ def run(rows,entities,readers,repeats,cases,diagnostics=False,candidate_index=Fa
                         rounds.append({'result_total':expected[label]['total'],'response_sha256':digest(expected[label]),**summarize(outcomes)})
                     result[label]={**summarize(samples),'warmup_failed_samples':sum(not item['matches_canonical'] for item in warm_outcomes),
                                    'result_total':expected[label]['total'],'response_sha256':digest(expected[label]),'cold_read':cold,'cold_read_diagnostics':cold_phases,'rounds':rounds}
-            projection_statistics=[]
+            projection_statistics=[];source_refresh_statistics=[]
             if service.read_pool is not None:
                 with service.read_pool._lock:
                     projection_statistics=[reader_service.retrieval._projection.statistics() for _,reader_service in service.read_pool._idle if reader_service.retrieval._projection is not None]
+                    source_refresh_statistics=[reader_service.retrieval._source_refresh.statistics() for _,reader_service in service.read_pool._idle if reader_service.retrieval._source_refresh is not None]
+                    assert all(reader.db.total_changes==0 for reader,_ in service.read_pool._idle)
             server.shutdown();thread.join();server.server_close();server=None
             assert store.db.total_changes==changes and inventory(store)==before
             return {'schema':'seraph.http-capacity/1','synthetic_seed':{'wall_ms':seed_wall_ms,'assertion_batch_size':1000,'assertion_transaction_batches':(rows+999)//1000,'native_commands_used':True},'rows':rows,'entities':entities,'readers':readers,'repeats':repeats,
                     'read_execution_slots':execution_slots,'retrieval_slots_experiment':retrieval_slots,'observed_retrieval_peak':gate_state['peak'] if retrieval_slots else None,
-                    'transport':'authenticated-loopback-http','corpus':'synthetic-manual-L3','candidate_index_enabled':candidate_index,'l2_result_projection_enabled':l2_result_projection,'projection_statistics':projection_statistics,'prepared_evidence_enabled':prepared_evidence,'prepared_evidence_index_audit':evidence_audit,'prepared_bodies_enabled':prepared_bodies,'prepared_body_index_audit':prepared_audit,'cold_latency_measured':l2_result_projection or prepared_bodies,'source_updates_between_rounds':source_updates,'rotating_distinct_sources':rotate_source_updates,'synthetic_mutations':mutation_count,
+                    'transport':'authenticated-loopback-http','corpus':'synthetic-manual-L3','candidate_index_enabled':candidate_index,'l2_result_projection_enabled':l2_result_projection,'projection_statistics':projection_statistics,'l2_source_refresh_enabled':l2_source_refresh,'source_refresh_statistics':source_refresh_statistics,'prepared_evidence_enabled':prepared_evidence,'prepared_evidence_index_audit':evidence_audit,'prepared_bodies_enabled':prepared_bodies,'prepared_body_index_audit':prepared_audit,'cold_latency_measured':l2_result_projection or prepared_bodies or l2_source_refresh,'source_updates_between_rounds':source_updates,'rotating_distinct_sources':rotate_source_updates,'synthetic_mutations':mutation_count,
                     'unauthenticated_rejected':True,'all_responses_match_canonical':all(case['failed_samples']==0 and case['warmup_failed_samples']==0 and (case['cold_read'] is None or case['cold_read']['matches_canonical']) for case in result.values()),'inventory_unchanged':inventory(store)==initial_inventory,'inventory_unchanged_during_reads':True,'database_writes_during_reads':0,
                     'real_model_called':False,'production_changed':False,'results':result,'capacity_gate_passed':False,
                     'diagnostics':{'enabled':diagnostics,'includes_warmups':True,'nested_phases_not_additive':True,
                         'phases':{label:{'calls':len(values),'wall_median_ms':statistics.median(v[0] for v in values),
                                           'thread_cpu_median_ms':statistics.median(v[1] for v in values)} for label,values in phases.items()}},
-                    'limitations':['cold and warm local synthetic samples' if l2_result_projection or prepared_bodies else 'warm local synthetic samples','no actual Agent or model','manual acceptance corpus','sample p95 is not production p95']}
+                    'limitations':['cold and warm local synthetic samples' if l2_result_projection or prepared_bodies or l2_source_refresh else 'warm local synthetic samples','no actual Agent or model','manual acceptance corpus','sample p95 is not production p95']}
         finally:
             if server is not None:
                 server.shutdown()
@@ -196,9 +199,11 @@ def main():
     parser.add_argument('--prepared-evidence',action='store_true',help='Prepare synthetic evidence identities explicitly; requires --prepared-bodies.')
     parser.add_argument('--prepared-bodies',action='store_true',help='Explicitly rebuild synthetic body preparation and opt in native reader hosts; measure first HTTP request separately.')
     parser.add_argument('--l2-result-projection',action='store_true',help='Explicit native-reader L2 projection opt-in; also measure the first request before warmups.')
+    parser.add_argument('--l2-source-refresh',action='store_true',help='Experimental exclusive native-reader source refresh; measures first request and state budgets, not enabled in service defaults.')
     parser.add_argument('--source-updates-between-rounds',action='store_true',help='Revise only the synthetic source before each measured round and recheck canonical results; these are not concurrent writes.')
     parser.add_argument('--rotate-source-updates',action='store_true',help='Use a different synthetic source each measured round; requires enough sources and --source-updates-between-rounds. Still not concurrent writes.')
     args=parser.parse_args();cases=args.cases.split(',');output=args.output.resolve()
+    if args.l2_source_refresh and (args.candidate_index or args.l2_result_projection):parser.error('--l2-source-refresh cannot combine with candidate index or the legacy projection.')
     if args.prepared_evidence and not args.prepared_bodies:parser.error('--prepared-evidence requires --prepared-bodies.')
     if not 10<=args.rows<=100000 or not 1<=args.entities<=min(args.rows,10000):parser.error('Use 10..100000 rows and 1..min(rows,10000) entities.')
     if not 1<=args.readers<=10 or not 1<=args.repeats<=30:parser.error('Use 1..10 readers and 1..30 repeats.')
@@ -207,9 +212,13 @@ def main():
     if not cases or len(cases)!=len(set(cases)) or set(cases)-CASES.keys():parser.error('Use unique known cases.')
     if args.rotate_source_updates and (not args.source_updates_between_rounds or args.repeats*len(cases)>(args.rows+99)//100):parser.error('Rotating updates require source updates and enough distinct sources for all rounds.')
     if not output.is_relative_to(ROOT/'artifacts/retrieval-capacity') or output.exists() or not output.parent.is_dir():parser.error('Use a new report in artifacts/retrieval-capacity.')
-    report=run(args.rows,args.entities,args.readers,args.repeats,cases,args.diagnostics,args.candidate_index,args.retrieval_slots,args.execution_slots,args.l2_result_projection,args.source_updates_between_rounds,args.prepared_bodies,args.prepared_evidence,args.rotate_source_updates)
-    report['script_sha256']=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-    report['source_sha256']={str(path.relative_to(ROOT)):hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted((ROOT/'seraph_platform').glob('*.py'))}
+    source_before={str(path.relative_to(ROOT)):hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted((ROOT/'seraph_platform').iterdir()) if path.suffix in ('.py','.sql')}
+    script_before=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    report=run(args.rows,args.entities,args.readers,args.repeats,cases,args.diagnostics,args.candidate_index,args.retrieval_slots,args.execution_slots,args.l2_result_projection,args.source_updates_between_rounds,args.prepared_bodies,args.prepared_evidence,args.rotate_source_updates,args.l2_source_refresh)
+    report['script_sha256']=script_before
+    report['script_unchanged']=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()==script_before
+    report['source_sha256']=source_before
+    report['source_unchanged']=source_before=={str(path.relative_to(ROOT)):hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted((ROOT/'seraph_platform').iterdir()) if path.suffix in ('.py','.sql')}
     with output.open('x') as stream:json.dump(report,stream,ensure_ascii=False,indent=2)
     print(json.dumps({'report':str(output),'cases':len(cases),'responses_attempted':args.readers*args.repeats*len(cases),'responses_verified':sum(case['successful_samples'] for case in report['results'].values())}))
     return 0 if report['all_responses_match_canonical'] else 1
