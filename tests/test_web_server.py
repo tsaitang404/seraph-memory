@@ -514,4 +514,31 @@ class WebsiteTests(unittest.TestCase):
         self.assertEqual(self.store.db.execute('SELECT count(*) FROM assertions').fetchone()[0],0)
 
 
+
+    def test_unlinked_graph_object_edit_and_layout_over_authenticated_http(self):
+        orphan=self.store.create_entity(self.owner,self.scope,namespace='web-test',external_key='orphan',type_key='host',name='Unlinked web host',operation_id='web-orphan')['entity_id']
+        private=self.store.create_scope(self.owner,'Private orphan scope')
+        hidden=self.store.create_entity(self.owner,private,namespace='web-test',external_key='hidden',type_key='host',name='Hidden web host',operation_id='web-hidden')['entity_id']
+        token,csrf=self.login()
+        def call(name,arguments):
+            status,body,_=self.request('/api/call',{'name':name,'arguments':{'scope_id':self.scope,**arguments}},token=token,csrf=csrf)
+            return status,json.loads(body)
+        status,body=call('knowledge_graph',{'include_candidates':False})
+        self.assertEqual(status,200);graph=body['result']
+        self.assertEqual({node['id'] for node in graph['nodes']},{orphan});self.assertEqual(graph['edges'],[])
+        edit={'entity_id':orphan,'name':'Edited unlinked web host','description':'Synthetic resource','type_key':'host','tags':['production'],
+              'expected_revision':1,'expected_tags_revision':0,'reason':'Synthetic HTTP edit','operation_id':'web-orphan-edit'}
+        self.assertEqual(call('graph_entity_edit',edit)[0],200)
+        denied_status,denied=call('graph_entity_edit',{**edit,'entity_id':hidden,'operation_id':'web-forbidden-orphan'})
+        self.assertEqual(denied_status,400);self.assertEqual(denied['error'],'NOT_FOUND')
+        document={'version':1,'layout':'manual','positions':[{'id':orphan,'x':400,'y':300}],'regions':[],'viewport':{'zoom':1,'x':0,'y':0}}
+        self.assertEqual(call('graph_view_set',{'document':document,'expected_revision':0,'operation_id':'web-orphan-layout'})[0],200)
+        self.assertEqual(call('graph_view_get',{})[1]['result']['value']['positions'],document['positions'])
+        node=call('knowledge_graph',{})[1]['result']['nodes'][0]
+        self.assertEqual(node['id'],orphan);self.assertEqual(node['name'],edit['name']);self.assertIn('production',node['tags'])
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM assertions').fetchone()[0],0)
+        for path in ('/graph-scope.mjs','/graph-view.mjs'):
+            self.assertEqual(self.request(path)[0],200)
+
+
 if __name__=='__main__':unittest.main()

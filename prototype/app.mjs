@@ -99,7 +99,7 @@ function summary() {
 function graphWorkspace(){
   const workspace=platform.graphWorkspace(actor);
   if(!workspace.layoutStorage){
-    const edges=platform.graph(actor,{includeUnreviewed:snapshot()}),nodeIds=new Set(edges.flatMap(m=>[m.subject,m.target]));
+    const nodeIds=new Set(platform.graphEntities(actor).map(e=>e.id));
     const tags=new Set(platform.state.entities.filter(e=>nodeIds.has(e.id)).flatMap(e=>e.tags||[]));
     const source=snapshot()?'soul-trilium-snapshot':platform.state.dataset?.kind==='tag-region-demo'?'tag-region-demo':'demo';
     try{connectLayoutStorage(workspace,window.localStorage,`seraph:graph-layout:v1:${source}:${actor}`,{nodeIds,tags});}catch{workspace.layoutStorage={unavailable:true};workspace.layoutStorageMessage='浏览器布局存储不可用，本次仅在当前页生效。';}
@@ -341,17 +341,17 @@ document.addEventListener('click',e=>{
   if(action==='graph-overview-expand'){const workspace=graphWorkspace();workspace.type=id;workspace.tag='all';workspace.selected.clear();offset=0;render();return;}
   if(action==='graph-overview-close'){document.querySelector('#graph-plugin-panel').innerHTML='';return;}
   if(['graph-auto-layout','graph-manual-layout','graph-select-page','graph-select-range','graph-clear-selection'].includes(action)){
-    const workspace=graphWorkspace(),query=workspace.query(platform.state.entities,platform.graph(actor,{includeUnreviewed:snapshot()}),filter);
-    if(action==='graph-auto-layout'){workspace.layout='auto';for(const edge of query.matching.slice(offset,offset+workspace.limit)){workspace.positions.delete(edge.subject);workspace.positions.delete(edge.target);}}
+    const workspace=graphWorkspace(),query=workspace.query(platform.graphEntities(actor),platform.graph(actor,{includeUnreviewed:snapshot()}),filter);
+    if(action==='graph-auto-layout'){workspace.layout='auto';for(const nodeId of workspace.page(query,offset).nodeIds)workspace.positions.delete(nodeId);}
     if(action==='graph-manual-layout')workspace.layout='manual';
-    if(action==='graph-select-page')workspace.select(query.matching.slice(offset,offset+workspace.limit).flatMap(m=>[m.subject,m.target]));
+    if(action==='graph-select-page')workspace.select(workspace.page(query,offset).nodeIds);
     if(action==='graph-select-range')workspace.select(query.nodeIds);
     if(action==='graph-clear-selection')workspace.selected.clear();render();return;
   }
   if(action==='graph-zoom-in'){graphControls?.zoom(1.2);return;}
   if(action==='graph-zoom-out'){graphControls?.zoom(1/1.2);return;}
   if(action==='graph-fit'){graphControls?.reset();return;}
-  if(action==='plugin-command'){e.preventDefault();try{const result=platform.pluginHost.invoke(id,{actor,entityId:el.dataset.entity});if(result?.view==='trilium-sync'){dialog.close();if(page!=='graph'){page='graph';location.hash='graph';render();}document.querySelector('#graph-plugin-panel').innerHTML=notes(result.entityId);document.querySelector('#graph-plugin-panel').scrollIntoView({behavior:'smooth'});}else if(result?.view==='graph-overview'){const workspace=graphWorkspace(),query=workspace.query(platform.state.entities,platform.graph(actor,{includeUnreviewed:snapshot()}),filter);document.querySelector('#graph-plugin-panel').innerHTML=overviewView(platform.state.entities,query.matching,{esc,button});document.querySelector('#graph-plugin-panel').scrollIntoView({behavior:'smooth'});}else toast(result?.message||'插件操作已完成。');}catch(error){toast(error.message);}return;}
+  if(action==='plugin-command'){e.preventDefault();try{const result=platform.pluginHost.invoke(id,{actor,entityId:el.dataset.entity});if(result?.view==='trilium-sync'){dialog.close();if(page!=='graph'){page='graph';location.hash='graph';render();}document.querySelector('#graph-plugin-panel').innerHTML=notes(result.entityId);document.querySelector('#graph-plugin-panel').scrollIntoView({behavior:'smooth'});}else if(result?.view==='graph-overview'){const workspace=graphWorkspace(),query=workspace.query(platform.graphEntities(actor),platform.graph(actor,{includeUnreviewed:snapshot()}),filter);document.querySelector('#graph-plugin-panel').innerHTML=overviewView(query.available.filter(e=>query.nodeIds.has(e.id)),query.matching,{esc,button,includeUnlinked:true});document.querySelector('#graph-plugin-panel').scrollIntoView({behavior:'smooth'});}else toast(result?.message||'插件操作已完成。');}catch(error){toast(error.message);}return;}
   if(action==='push-note'){if(platform.integrationSettings.trilium.direction==='pull'){toast('当前插件设置仅允许从 Trilium 拉取。');return;}run(()=>platform.pluginHost.invoke('trilium.push',{id,actor}),'已模拟同步到 Trilium，人工补充已保留。');return;}
   if(action==='pull-note'){if(platform.integrationSettings.trilium.direction==='push'){toast('当前插件设置仅允许向 Trilium 推送。');return;}run(()=>platform.pluginHost.invoke('trilium.pull',{id,actor}),'已通过插件导入原生图谱。向量待重建，常驻摘要待刷新。');return;}
   if(action==='vector-search'){

@@ -152,4 +152,27 @@ class KnowledgeViewsTests(unittest.TestCase):
         self.assertEqual(caught.exception.code,'CREDENTIAL_CONTENT')
 
 
+
+    def test_unlinked_entity_remains_scoped_editable_and_layout_survives_new_reader(self):
+        orphan=self.store.create_entity(self.owner,self.scope,namespace='test',external_key='orphan',type_key='host',name='Unlinked host',operation_id='orphan-entity')['entity_id']
+        private=self.store.create_entity(self.owner,self.private,namespace='test',external_key='private-orphan',type_key='host',name='Private orphan',operation_id='private-orphan-entity')['entity_id']
+        before=self.store.db.total_changes
+        graph=self.views.graph(self.agent,self.scope,include_candidates=False)
+        self.assertIn(orphan,{node['id'] for node in graph['nodes']})
+        self.assertNotIn(private,{node['id'] for node in graph['nodes']})
+        self.assertFalse(any(orphan in (edge['subject'],edge['target']) for edge in graph['edges']))
+        self.assertEqual(self.store.db.total_changes,before)
+        assertions=self.store.db.execute('SELECT COUNT(*) FROM assertions').fetchone()[0]
+        saved=self.views.entity_edit(self.agent,self.scope,entity_id=orphan,name='Renamed unlinked host',description='Synthetic scoped resource',type_key='host',tags=['production'],expected_revision=1,expected_tags_revision=0,reason='Synthetic edit',operation_id='orphan-edit')
+        self.assertEqual(saved['entity']['entity_id'],orphan)
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM assertions').fetchone()[0],assertions)
+        layout=self.layout();layout['positions']=[{'id':orphan,'x':420,'y':320}]
+        self.views.view_set(self.agent,self.scope,document=layout,expected_revision=0,operation_id='orphan-layout')
+        reader=self.store.open_reader()
+        try:self.assertEqual(KnowledgeViews(reader).view_get(self.agent,self.scope)['value']['positions'],layout['positions'])
+        finally:reader.close()
+        with self.assertRaises(PlatformError):
+            self.views.entity_edit(self.agent,self.scope,entity_id=private,name='Forbidden',description='',type_key='host',tags=[],expected_revision=1,expected_tags_revision=0,reason='Scope boundary',operation_id='forbidden-orphan-edit')
+
+
 if __name__=='__main__':unittest.main()

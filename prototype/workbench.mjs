@@ -122,8 +122,8 @@ export class MemoryWorkbench extends WorkflowPlatform {
     return super.deriveRelation(id,{...data,predicate},actor);
   }
   editableEntity(id,actor){
-    this.agent(actor);const entity=this.state.entities.find(e=>e.id===id),links=this.state.memories.filter(m=>m.subject===id||m.target===id);
-    if(!entity||!links.some(m=>this.visible(m,actor)))fail('NOT_FOUND','当前范围没有这个实体。');
+    this.agent(actor);const entity=this.state.entities.find(e=>e.id===id),links=this.state.memories.filter(m=>m.subject===id||m.target===id||m.entityId===id);
+    if(!entity||(!links.some(m=>this.visible(m,actor))&&!(links.length===0&&typeof entity.scope==='string'&&this.visible({scope:entity.scope},actor))))fail('NOT_FOUND','当前范围没有这个实体。');
     if(links.some(m=>!this.visible(m,actor)))fail('SCOPE_MISMATCH','实体跨越当前不可见范围，不能整体修改。');
     return structuredClone(entity);
   }

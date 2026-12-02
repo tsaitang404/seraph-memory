@@ -9,7 +9,7 @@ export const seed = {
     { id: 'service-twikoo', name: 'Twikoo', type: '服务', noteId: 'demo-note-service' },
     { id: 'worker-twikoo', name: 'twikoo-worker', type: 'Worker', noteId: 'demo-note-worker' },
     { id: 'bucket-assets', name: 'twikoo-assets', type: 'R2 存储桶', noteId: 'demo-note-assets' },
-    { id: 'bucket-media', name: 'twikoo-media', type: 'R2 存储桶', noteId: 'demo-note-media' },
+    { id: 'bucket-media', scope: 'project:image-host', name: 'twikoo-media', type: 'R2 存储桶', noteId: 'demo-note-media' },
   ],
   memories: [
     { id: 'MEM-001', revision: 1, text: 'Twikoo 使用 twikoo-assets 存储桶。', status: 'confirmed', core: true, pinned: true, importance: 'high', scope: 'project:image-host', subject: 'service-twikoo', predicate: '使用', target: 'bucket-assets', evidence: [{ id: 'SRC-001', kind: 'configuration', text: '演示配置中的存储绑定', strong: true }], history: [] },
@@ -51,6 +51,12 @@ export class MemoryPlatform {
     const m = this.state.memories.find(m => m.id === id);
     if (!m || !this.visible(m, actor)) throw new PlatformError('NOT_FOUND', '当前范围内没有这条记忆。');
     return structuredClone(m);
+  }
+  graphEntities(actor) {
+    this.agent(actor);
+    const visibleRefs=new Set(this.state.memories.filter(m=>this.visible(m,actor)).flatMap(m=>[m.subject,m.target,m.entityId]).filter(Boolean));
+    return structuredClone(this.state.entities.filter(e=>visibleRefs.has(e.id)||
+      (typeof e.scope==='string'&&this.visible({scope:e.scope},actor))));
   }
   graph(actor, { includeUnreviewed = false } = {}) {
     return this.list(actor).filter(m => m.core && (m.status === 'confirmed' || (includeUnreviewed && m.imported && m.status === 'candidate')));
