@@ -185,6 +185,9 @@ class Retrieval:
         # Share with child structural checks, not with another top-level call.
         # Bound memory even when every assertion has a distinct source.
         source_checks = (_source_checks if _source_checks is not None else {}) if self.store.db.in_transaction else None
+        # Source-only promotion facts live for this call's snapshot, never on
+        # the service/store or in a policy/acceptance cache.
+        source_provenance = {} if self.store.db.in_transaction else None
         for row, sources in self._candidate_evidence(sql, params, scope_id):
             examined+=1
             if _promotion_conflicts and examined>500:fail('PROMOTION_CONFLICT_SCAN_LIMIT','Structural counterpart scan exceeds its budget; do not infer absence')
@@ -215,7 +218,7 @@ class Retrieval:
             # still undergo the same check in this transaction snapshot.
             if layer=='L3' and managed and not _promotion_conflicts:
                 from .promotion import Promotion
-                if not Promotion(self.store).check(session,scope_id,row['id'],assertion_revision=row['revision'],_source_checks=source_checks)['ready']:
+                if not Promotion(self.store).check(session,scope_id,row['id'],assertion_revision=row['revision'],_source_checks=source_checks,_source_provenance=source_provenance)['ready']:
                     continue
             evidence = []
             for source in sources((row['id'],row['revision'])):

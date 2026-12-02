@@ -40,7 +40,26 @@ class Promotion:
                 return self._policy(scope_id)
             return self.store._command(session,scope_id,'write',operation_id,'promotion.configure',payload,action)
 
-    def check(self,session,scope_id,assertion_id,*,assertion_revision=None,_source_checks=None):
+    def _source_candidate(self,scope_id,sid,ver):
+        """Source-only facts; review membership and all claim gates stay per record.
+
+        The caller may memoize this result only inside its current read snapshot.
+        It contains no time-dependent or principal-dependent acceptance decision.
+        """
+        current=self.store.db.execute('SELECT current_revision FROM sources WHERE id=? AND scope_id=?',(sid,scope_id)).fetchone()
+        att=self.trust._head('source',scope_id,sid)
+        if not current or current[0]!=ver:return 'STALE_SOURCE',None
+        if not att or att['source_revision']!=ver or att['status']!='verified':return 'SOURCE_UNVERIFIED',None
+        if self.store.db.execute("""SELECT 1 FROM trilium_notes n JOIN migration_decision_heads h ON h.batch_id=n.batch_id AND (h.review_id='note:'||n.note_id OR h.review_id='invalid:note:'||n.note_id) JOIN migration_decision_events e ON e.id=h.event_id WHERE n.scope_id=? AND n.source_id=? AND e.action IN ('historical','retract') LIMIT 1""",(scope_id,sid)).fetchone():return 'MIGRATION_SOURCE_WITHDRAWN',None
+        lineage=self.trust.lineage(scope_id,sid,ver)
+        if lineage['derived']:return 'MODEL_DERIVED_SOURCE',None
+        if lineage['invalid_ancestor']:return 'INVALID_SOURCE_ANCESTRY',None
+        source=self.store._source(scope_id,sid,ver)
+        return None,{'source_id':sid,'source_revision':ver,'attestation_revision':att['revision'],
+            'family':att['origin_family'],'origin_ref':att['origin_ref'],'content_hash':source['content_hash'],
+            'roots':sorted(lineage['roots']),'ancestor_families':sorted(lineage['families'])}
+
+    def check(self,session,scope_id,assertion_id,*,assertion_revision=None,_source_checks=None,_source_provenance=None):
         with self.store.transaction():
             record=self.store.get_assertion(session,scope_id,assertion_id,assertion_revision)
             target=record['revision'];policy=self._policy(scope_id);rules=policy['values'];reasons=[]
@@ -63,22 +82,22 @@ class Promotion:
             reviewed=set() if not review else {(r['source_id'],r['source_revision']) for r in json.loads(review['evidence_json'])}
             eligible=[];excluded=[]
             for ref in record['evidence']:
-                sid,ver=ref['source_id'],ref['source_revision'];reason=None
-                current=self.store.db.execute('SELECT current_revision FROM sources WHERE id=? AND scope_id=?',(sid,scope_id)).fetchone()
-                att=self.trust._head('source',scope_id,sid)
-                if (sid,ver) not in reviewed:reason='NOT_REVIEWED_EVIDENCE'
-                elif not current or current[0]!=ver:reason='STALE_SOURCE'
-                elif not att or att['source_revision']!=ver or att['status']!='verified':reason='SOURCE_UNVERIFIED'
-                elif self.store.db.execute('''SELECT 1 FROM trilium_notes n JOIN migration_decision_heads h ON h.batch_id=n.batch_id AND (h.review_id='note:'||n.note_id OR h.review_id='invalid:note:'||n.note_id) JOIN migration_decision_events e ON e.id=h.event_id WHERE n.scope_id=? AND n.source_id=? AND e.action IN ('historical','retract') LIMIT 1''',(scope_id,sid)).fetchone():reason='MIGRATION_SOURCE_WITHDRAWN'
+                sid,ver=ref['source_id'],ref['source_revision']
+                if (sid,ver) not in reviewed:
+                    excluded.append({'source_id':sid,'reason':'NOT_REVIEWED_EVIDENCE'});continue
+                key=(scope_id,sid,ver)
+                if _source_provenance is not None and key in _source_provenance:
+                    reason,candidate=_source_provenance[key]
                 else:
-                    lineage=self.trust.lineage(scope_id,sid,ver)
-                    if lineage['derived']:reason='MODEL_DERIVED_SOURCE'
-                    elif lineage['invalid_ancestor']:reason='INVALID_SOURCE_ANCESTRY'
+                    reason,candidate=self._source_candidate(scope_id,sid,ver)
+                    # Bound both entry count and ancestry retained in memory.
+                    # Large/distinct provenance simply uses canonical reads.
+                    if (_source_provenance is not None and len(_source_provenance)<256
+                        and (candidate is None or len(candidate['roots'])+len(candidate['ancestor_families'])<=64)):
+                        _source_provenance[key]=(reason,candidate)
                 if reason:
                     excluded.append({'source_id':sid,'reason':reason});continue
-                source=self.store._source(scope_id,sid,ver)
-                eligible.append({'source_id':sid,'source_revision':ver,'attestation_revision':att['revision'],
-                    'family':att['origin_family'],'origin_ref':att['origin_ref'],'content_hash':source['content_hash'],'roots':sorted(lineage['roots']),'ancestor_families':sorted(lineage['families'])})
+                eligible.append(candidate)
             # Connected components coalesce copies, same-family claims and canonical ancestors.
             groups=[]
             for candidate in eligible:

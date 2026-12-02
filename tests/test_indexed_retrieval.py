@@ -125,7 +125,7 @@ class IndexedRetrievalTests(unittest.TestCase):
                 result=api.search(self.agent,self.scope,query='unique-target',layer='L3')
                 self.assertEqual(result['total'],1)
                 self.assertEqual(result['items'][0]['revision'],1)
-                check.assert_called_once_with(self.agent,self.scope,fact['assertion_id'],assertion_revision=1,_source_checks=ANY)
+                check.assert_called_once_with(self.agent,self.scope,fact['assertion_id'],assertion_revision=1,_source_checks=ANY,_source_provenance=ANY)
             with patch('seraph_platform.promotion.Promotion.check',side_effect=AssertionError('Miss checked')):
                 self.assertEqual(api.search(self.agent,self.scope,query='absent',layer='L3')['total'],0)
             with patch('seraph_platform.promotion.Promotion.check',return_value={'ready':False}) as check:

@@ -67,8 +67,11 @@ class PromotionTests(RetrievalTests):
                 evidence=[{'source_id':v['source_id'],'source_revision':1} for v in (self.a,self.b)],
                 reason='Synthetic shared evidence',operation_id='shared-managed-review-'+str(number))
         original=Retrieval._source_eligible;before=self.store.db.total_changes
-        with patch.object(Retrieval,'_source_eligible',autospec=True,side_effect=original) as checked:
+        original_candidate=Promotion._source_candidate
+        with patch.object(Promotion,'_source_candidate',autospec=True,side_effect=original_candidate) as candidates, \
+             patch.object(Retrieval,'_source_eligible',autospec=True,side_effect=original) as checked:
             result=self.search('Service',layer='L3')
+            self.assertEqual(candidates.call_count,2)
             self.assertEqual(result['total'],4)
             self.assertEqual(checked.call_count,2)
         self.assertEqual(self.store.db.total_changes,before)
@@ -79,6 +82,29 @@ class PromotionTests(RetrievalTests):
         self.assertEqual(self.search('Service',layer='L3')['total'],0)
         self.attest(self.a,'engineering',expected=2)
         self.assertEqual(self.search('Service',layer='L3'),result)
+
+    def test_source_provenance_reuse_does_not_share_review_membership_or_escape_query(self):
+        from unittest.mock import patch
+        self.ready()
+        unreviewed={**self.body,'predicate':'unreviewed','text':'Service unreviewed counterpart'}
+        for number,source in enumerate((self.a,self.b)):
+            other=self.store.create_assertion(self.admin,self.scope,body=unreviewed,
+                source_id=source['source_id'],source_revision=1,operation_id='unreviewed-'+str(number))['assertion_id']
+        with self.store.transaction(read_only=True):
+            cache={}
+            expected=self.promotion.check(self.agent,self.scope,self.id)
+            self.assertEqual(self.promotion.check(self.agent,self.scope,self.id,_source_provenance=cache),expected)
+            self.assertEqual(len(cache),2)
+            before=dict(cache)
+            report=self.promotion.check(self.agent,self.scope,other,_source_provenance=cache)
+            self.assertEqual(report['eligible_sources'],[])
+            self.assertEqual({v['reason'] for v in report['excluded_sources']},{'NOT_REVIEWED_EVIDENCE'})
+            self.assertFalse(report['ready'])
+            self.assertEqual(cache,before)
+        original=Promotion._source_candidate
+        with patch.object(Promotion,'_source_candidate',autospec=True,side_effect=original) as checked:
+            for _ in range(2):self.promotion.check(self.agent,self.scope,self.id)
+            self.assertEqual(checked.call_count,4)
 
     def test_high_score_alone_never_promotes_without_provenance(self):
         self.assess()
