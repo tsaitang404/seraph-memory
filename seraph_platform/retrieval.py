@@ -322,6 +322,14 @@ class Retrieval:
         # Semantic and structural scans do not match or score lexical terms.
         names=self._entity_names(scope_id,candidates_json) if terms is not None else {}
         if prepared:
+            # Only ordinary L2 uses this path. These are conservative copies of
+            # the Python gates below, so excluded bodies never cross SQLite.
+            # Keep the native gates too; this is not an eligibility certificate.
+            sql+=" AND (c.status IS NULL OR c.status NOT IN ('retracted','disputed'))"
+            sql+=" AND (v.assertion_revision IS NULL OR v.assertion_revision!=r.revision OR v.status IS NULL OR v.status NOT IN ('rejected','needs_review'))"
+            if min_confidence is not None:
+                sql+=" AND v.assertion_revision=r.revision AND v.status='verified' AND v.confidence>=?"
+                params+=(min_confidence,)
             normalized_names={key:normalized(name) for key,name in names.items()}
             condition,bindings=_prepared_term_filter(terms,names,_normalized_names=normalized_names)
             sql+=condition;params+=bindings

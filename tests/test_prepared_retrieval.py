@@ -157,6 +157,40 @@ class PreparedRetrievalTests(unittest.TestCase):
         self.assertEqual(self.equal(query='memory host')['total'],0)
         self.assertEqual(self.equal(query='renamed host')['total'],30)
 
+    def test_sql_rejection_matches_native_review_acceptance_and_confidence_gates(self):
+        from seraph_platform.review import KnowledgeReview
+        review=KnowledgeReview(self.f.store)
+        for number,(status,confidence) in enumerate((('verified',.49),('verified',.5),('verified',1),('rejected',.9),('needs_review',.8))):
+            claim,source=self.f.add('memory assessed '+str(number))
+            review.assess(self.f.admin,self.f.scope,claim['assertion_id'],assertion_revision=1,expected_review_revision=0,status=status,confidence=confidence,
+                evidence=[{'source_id':source['source_id'],'source_revision':1}],reason='Synthetic gate',operation_id='sql-review-'+str(number))
+        for status in ('retracted','disputed'):
+            claim,_=self.f.add('memory '+status)
+            self.f.store.accept(self.f.admin,self.f.scope,claim['assertion_id'],assertion_revision=1,expected_assertion_revision=1,expected_acceptance_revision=0,status=status,reason='Synthetic acceptance',operation_id='sql-accept-'+status)
+        self.index.rebuild()
+        for threshold in (None,0,.49,.5,.75,1):self.equal(min_confidence=threshold)
+        observed=[];original=self.fast._candidate_evidence
+        def record(*args,**kwargs):
+            for row,sources in original(*args,**kwargs):observed.append(row);yield row,sources
+        with patch.object(self.fast,'_candidate_evidence',side_effect=record):
+            # Native automation returns the two low-score reviews to needs_review.
+            self.assertEqual(self.read(min_confidence=.5)['total'],1)
+        self.assertEqual(len(observed),1)
+
+    def test_unassessed_confidence_filter_fetches_no_bodies_and_new_revision_is_unassessed(self):
+        from seraph_platform.review import KnowledgeReview
+        observed=[];original=self.fast._candidate_evidence
+        def record(*args,**kwargs):
+            for row,sources in original(*args,**kwargs):observed.append(row);yield row,sources
+        with patch.object(self.fast,'_candidate_evidence',side_effect=record):
+            self.assertEqual(self.read(min_confidence=0)['total'],0)
+        self.assertEqual(observed,[]);self.equal(min_confidence=0)
+        KnowledgeReview(self.f.store).assess(self.f.admin,self.f.scope,self.claim['assertion_id'],assertion_revision=1,expected_review_revision=0,status='verified',confidence=.9,
+            evidence=[{'source_id':self.source['source_id'],'source_revision':1}],reason='Synthetic prior review',operation_id='sql-prior-review')
+        self.f.store.revise_assertion(self.f.admin,self.f.scope,self.claim['assertion_id'],body={'text':'memory new revision'},source_id=self.source['source_id'],source_revision=1,expected_revision=1,reason='Synthetic revision',operation_id='sql-unreviewed-revision')
+        self.index.rebuild();self.assertEqual(self.equal(min_confidence=.5)['total'],0)
+        self.assertEqual(self.equal()['total'],2)
+
     def test_opt_in_rejects_writers_and_nonboolean_values(self):
         for value in (True,1,'yes'):
             with self.assertRaises(ValueError):Retrieval(self.f.store,prepared_bodies=value)
