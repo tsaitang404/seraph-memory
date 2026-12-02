@@ -156,6 +156,56 @@ class ProjectionTests(unittest.TestCase):
                 for limit in (1,64,100):self.assertEqual(entry.page(offset,limit),rows[offset:offset+limit])
             self.assertEqual(cache.statistics()['compressed_entries'],1)
 
+    def test_variable_block_sizes_preserve_all_page_boundaries_and_exact_result_digest(self):
+        from dataclasses import replace
+        import zlib
+        from seraph_platform.reader_version import ReaderDatabaseVersion
+        from seraph_platform.retrieval_time import TemporalEligibility
+        from seraph_platform.retrieval import results_digest
+        rows=[{'id':i,'body':{'text':'中文 '+str(i),'nested':[None,True]}} for i in range(129)]
+        with self.reader.transaction(read_only=True):
+            original=L2ResultProjections().put(('fixture','variable'),ReaderDatabaseVersion.capture(self.reader),TemporalEligibility(self.reader.clock()),rows)
+        encoder=json.JSONEncoder(ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False)
+        for bounds in ((0,1,4,5,69,129),(0,64,65,128,129),tuple(range(130))):
+            raw=[encoder.encode(rows[start:end]).encode() for start,end in zip(bounds,bounds[1:])]
+            for codec in ('json','zlib'):
+                blocks=raw
+                if codec=='zlib':
+                    def compress(value):
+                        stream=zlib.compressobj(4,zdict=b'');return stream.compress(value)+stream.flush()
+                    blocks=[compress(value) for value in raw]
+                entry=replace(original,batches=tuple(blocks),raw_lengths=tuple(map(len,raw)),record_offsets=bounds,codec=codec,dictionary=b'')
+                self.assertEqual(entry.result_hash,results_digest(rows))
+                for offset in range(131):
+                    for limit in (1,10,64,100):self.assertEqual(entry.page(offset,limit),rows[offset:offset+limit])
+
+    def test_variable_block_builder_hashes_complete_records_and_enforces_bounds(self):
+        from seraph_platform.reader_version import ReaderDatabaseVersion
+        from seraph_platform.retrieval_time import TemporalEligibility
+        from seraph_platform.retrieval import results_digest
+        rows=[{'id':i,'body':{'text':'中文'*200}} for i in range(129)]
+        for budget in (32768,1024*1024):
+            cache=L2ResultProjections(max_bytes=budget)
+            with self.reader.transaction(read_only=True):
+                version=ReaderDatabaseVersion.capture(self.reader);window=TemporalEligibility(self.reader.clock())
+                groups=[[],rows[:1],rows[1:4],rows[4:5],rows[5:69],rows[69:],[]]
+                entry=cache._put_batches(('fixture','built-variable'),version,window,iter(groups))
+                self.assertIsNotNone(entry);self.assertEqual(entry.record_offsets,(0,1,4,5,69,129))
+                self.assertEqual(entry.result_hash,results_digest(rows));self.assertLessEqual(entry.cost,budget)
+                self.assertEqual(entry.codec,'zlib' if budget==32768 else 'json')
+                for offset in range(131):self.assertEqual(entry.page(offset,100),rows[offset:offset+100])
+                for bad in ([rows[:1],rows],[[{}]*65],['invalid']):
+                    with self.assertRaises(ValueError):cache._put_batches(('fixture','bad'),version,window,bad)
+                self.assertEqual(cache.statistics()['entries'],1)
+        self.assertEqual(self.reader.db.total_changes,0)
+
+    def test_invalid_variable_block_offsets_fail_closed(self):
+        from dataclasses import replace
+        from seraph_platform.retrieval_projection import ProjectionUnavailable
+        cache,rows,entry=self.stale_block_fixture()
+        for offsets in ((),(0,129),(1,64,128,129),(0,65,128,129),(0,64,63,129),(0,64,128,130),(0,64,128,True)):
+            with self.subTest(offsets=offsets),self.assertRaises(ProjectionUnavailable):replace(entry,record_offsets=offsets).page(0,10)
+
     def test_compression_template_is_initialized_once_and_preserves_every_block_byte(self):
         import json,zlib
         from seraph_platform.reader_version import ReaderDatabaseVersion
@@ -304,13 +354,14 @@ class ProjectionTests(unittest.TestCase):
 
     def test_corrupt_compressed_blocks_fall_back_to_full_canonical_scan(self):
         from dataclasses import replace
-        for fault in ('truncated','trailing','dictionary','length','bound','codec'):
+        for fault in ('truncated','trailing','dictionary','length','bound','codec','offsets'):
             expected=self.compressed_native();cache=self.fast._projection;key=next(iter(cache._entries));entry=cache._entries[key]
             if fault=='truncated':bad=replace(entry,batches=(entry.batches[0][:-1],)+entry.batches[1:])
             elif fault=='trailing':bad=replace(entry,batches=(entry.batches[0]+b'extra',)+entry.batches[1:])
             elif fault=='dictionary':bad=replace(entry,dictionary=b'wrong dictionary')
             elif fault=='length':bad=replace(entry,raw_lengths=(entry.raw_lengths[0]-1,)+entry.raw_lengths[1:])
             elif fault=='bound':bad=replace(entry,raw_lengths=(8*1024*1024+1,)+entry.raw_lengths[1:])
+            elif fault=='offsets':bad=replace(entry,record_offsets=(0,))
             else:bad=replace(entry,codec='unknown')
             cache._entries[key]=bad
             with patch.object(self.fast,'_eligible',wraps=self.fast._eligible) as scan:

@@ -4,6 +4,7 @@ No authorization decisions or write operations are cached here. The caller must
 first authorize inside the current managed snapshot and supply its observation.
 """
 from collections import Counter, OrderedDict
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
@@ -33,6 +34,7 @@ class _Projection:
     codec: str
     dictionary: bytes
     raw_lengths: tuple
+    record_offsets: tuple
 
     def time_unchanged(self, timestamp):
         try:now=datetime.fromtimestamp(timestamp,timezone.utc)
@@ -57,17 +59,23 @@ class _Projection:
             raise ProjectionUnavailable('Projection decode failed.') from None
 
     def page(self, offset, limit):
-        # At most three independent blocks for the native 100-record page.
-        first=offset//64;last=min(len(self.batches),(offset+limit+63)//64)
         decoded=[]
         try:
+            bounds=self.record_offsets
+            if (len(bounds)!=len(self.batches)+1 or not bounds or bounds[0]!=0
+                or bounds[-1]!=self.record_count or any(type(value) is not int for value in bounds)
+                or any(not 1<=end-start<=64 for start,end in zip(bounds,bounds[1:]))):
+                raise ValueError('Block record offsets')
+            if offset>=self.record_count:return []
+            first=bisect_right(bounds,offset)-1
+            last=bisect_left(bounds,min(self.record_count,offset+limit))
             for index in range(first,last):
                 values=json.loads(self.raw_block(index))
-                if type(values) is not list or len(values)!=min(64,self.record_count-index*64):raise ValueError('Block records')
+                if type(values) is not list or len(values)!=bounds[index+1]-bounds[index]:raise ValueError('Block records')
                 decoded.extend(values)
-        except (ValueError,TypeError,UnicodeError):
+        except (ValueError,TypeError,UnicodeError,IndexError):
             raise ProjectionUnavailable('Projection decode failed.') from None
-        start=offset%64
+        start=offset-bounds[first]
         return decoded[start:start+limit]
 
 
@@ -110,7 +118,7 @@ class L2ResultProjections:
 
     @staticmethod
     def _cost(data, raw_length):
-        return sys.getsizeof(data)+8+sys.getsizeof(raw_length)+8
+        return sys.getsizeof(data)+8+sys.getsizeof(raw_length)+8+sys.getsizeof(0)+8
 
     @staticmethod
     def _compress(data, dictionary, *, template=None):
@@ -121,6 +129,11 @@ class L2ResultProjections:
         return compressor.compress(data)+compressor.flush()
 
     def put(self, key, version, validity, records):
+        iterator=iter(records)
+        return self._put_batches(key,version,validity,iter(lambda:list(islice(iterator,64)),[]))
+
+    def _put_batches(self, key, version, validity, batches):
+        """Encode already revalidated records; block boundaries confer no authority."""
         if not version.active():return None
         if self._version is not None and not version.matches_prior(self._version):self.clear()
         hint=self._rebuild_hint[1] if self._rebuild_hint is not None and self._rebuild_hint[0]==key else None
@@ -133,18 +146,20 @@ class L2ResultProjections:
                         return hint.batches[index]
                 except ProjectionUnavailable:pass
             return self._compress(raw,dictionary,template=template)
-        encoded=[];lengths=[];cost=512;count=0;codec='json';dictionary=b'';sources=Counter();template=None
-        result=hashlib.sha256();result.update(b'[');iterator=iter(records)
+        encoded=[];lengths=[];offsets=[0];cost=512;count=0;codec='json';dictionary=b'';sources=Counter();template=None
+        result=hashlib.sha256();result.update(b'[')
         if cost>self.max_bytes:
             self._oversized+=1;return None
         encoder=json.JSONEncoder(ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False)
-        while batch:=list(islice(iterator,64)):
+        for batch in batches:
+            if type(batch) not in (list,tuple) or len(batch)>64:raise ValueError('Use bounded record blocks.')
+            if not batch:continue
             from .read_result_encoding import encode_result_batch
             raw=encode_result_batch(batch,encoder).encode('utf-8');raw_length=len(raw)
             if raw_length>_MAX_RAW_BLOCK:
                 self._oversized+=1;return None
             if count:result.update(b',')
-            result.update(raw[1:-1]);count+=len(batch);lengths.append(raw_length)
+            result.update(raw[1:-1]);count+=len(batch);lengths.append(raw_length);offsets.append(count)
             if codec=='json':
                 # Bounded evidence-ID sample, not body text. Most frequent
                 # substrings end the dictionary, as required by zlib.
@@ -170,7 +185,7 @@ class L2ResultProjections:
                     self._oversized+=1;return None
                 encoded.append(data)
         result.update(b']')
-        entry=_Projection(version,validity.evaluated_at,validity.next_transition,tuple(encoded),count,result.hexdigest(),cost,codec,dictionary,tuple(lengths))
+        entry=_Projection(version,validity.evaluated_at,validity.next_transition,tuple(encoded),count,result.hexdigest(),cost,codec,dictionary,tuple(lengths),tuple(offsets))
         if key in self._entries:self._bytes-=self._entries.pop(key).cost
         while self._entries and (len(self._entries)>=self.max_entries or self._bytes+cost>self.max_bytes):
             _,old=self._entries.popitem(last=False);self._bytes-=old.cost
