@@ -758,3 +758,13 @@ _AssertionReads仅在已授权的当前事务内创建，记录store实例、Ses
 密集100主体/1000事实（每主体十条）：全命中L3中位453.472→445.928ms，SQL12088→9088；选择性6.512→6.339ms、SQL93→90；零命中4.559→4.812ms、SQL12保持。报告managed-l3-identity-state-join-dense1000-core60.json，SHA-256 `33ccc8ce1814463ff4392ac65e8159def463d8eee0d99c4141886179ed05e7e2`。两组完整响应（含游标）摘要相等、全表inventory保持、查询零写入，核实新旧trust模块原点及摘要，临时语料/基线已清理；不把个别零命中略慢掩盖为全面加速。
 
 支架benchmark-managed-l3-identity-state-join-10000.py和benchmark-managed-l3-identity-state-join-dense1000.py位于artifacts/plugin-migration/private。验证收据artifacts/retrieval-capacity/identity-state-join-validation.json，SHA-256 `3b1a969babb30f827e392fd1d0e2c44394e2a0e6936d4e47b8c14f8a3e08a020`，绑定源码/用例、两组回归及性能证据。性能是本地暖单读取进程，其他机器负载未隔离、固定执行顺序，不是p95/HTTP并发/十万断言或真实模型结论。645.186ms仍高于300ms，capacity_gate_passed=false。Core60格式、结构批量默认关闭保持，无新包、安装、推送、线上/Hermes、权限或凭据变更。
+
+## Core60 后续：混合 Unicode 语料凭据检查的快速否定
+
+先对9439a6d当前源码重采2000条自动晋升事实：全命中中位112.676ms，profile中Promotion.check仍是主要逐条门槛。扩大到10000主体/事实、正文包含“生产主机与服务知识 synthetic”的混合语料后，中位878.310ms；profile中credential_like累计0.212s、其中正则search约0.194s，说明原先仅ASCII的否定门槛在常见中文正文完全失效。报告managed-l3-profile-current-2000-core60.json与managed-l3-profile-mixed-10000-core60.json，不将分析器耗时当正常请求耗时。
+
+privacy.credential_like保留原凭据正则；对Unicode输入先将İ/ı映为i并casefold（覆盖re.I对ASCII字母额外接受的ſ/K），只在全部英文标记及中文“密码/密钥”均不存在时返回False。有标记仍执行原正则，不将casefold后的文本交给最终分类器，额外折叠至多增加正则候选而不直接判定敏感。去双引号步骤保持不变。新增每个标签位置的Unicode大小写变体覆盖，原2000组确定性随机差分、全部标签/密钥格式回归继续通过；65项分类/索引/检索/晋升与45项隐私出口/上下文/混合检索/证据撤回测试通过，集合未累计为全量结果。
+
+实际9439a6d基线与当前源码同库对照，10000主体/自动晋升事实、两个独立来源、无候选索引，每查询预热一次/计时三次/另计SQL。全命中中位856.778→686.935ms；选择性72.185→73.160ms；零命中70.157→74.390ms。完整响应及游标摘要一致、全表inventory保持、查询零写入，额外核对新旧privacy模块SHA与本地源码/实际git基线完全一致。报告artifacts/retrieval-capacity/managed-l3-unicode-gate-10000-core60.json，SHA-256 a64462931815ed484e0507c929edc0d4890d7dac88ee88692b7c49f9024badcf；支架benchmark-managed-l3-unicode-gate-10000.py位于artifacts/plugin-migration/private，临时语料/基线随进程退出清理。
+
+固定旧→新顺序、其他负载未隔离、暖单进程合成样本，不是p95、HTTP并发或十万条验证；选择性/零命中未显示收益，686.935ms仍超过300ms，容量门槛未通过。此前2016项完整回归绑定521acbc，不声称覆盖本次新改动。本轮未打包、安装、推送、改变线上/Hermes或调用真实模型。

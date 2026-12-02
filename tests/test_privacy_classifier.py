@@ -1,4 +1,4 @@
-"""The ASCII fast-negative gate must preserve the original credential regex."""
+"""The conservative fast-negative gate must preserve the original credential regex."""
 import itertools,json,random,unittest
 from unittest.mock import patch
 from seraph_platform import privacy
@@ -28,15 +28,17 @@ class CredentialClassifierTests(unittest.TestCase):
             for wrapped in (value,json.dumps({'text':value},ensure_ascii=False)):
                 with self.subTest(value=wrapped):self.assertEqual(privacy.credential_like(wrapped),self.original(wrapped))
 
-    def test_only_marker_free_ascii_bypasses_regex(self):
+    def test_only_marker_free_text_bypasses_regex(self):
         pattern=privacy.CREDENTIAL_PATTERN
         with patch.object(privacy,'CREDENTIAL_PATTERN',wraps=pattern) as observed:
             for value in ('ordinary host 123','{"subject_id":"host-one","predicate":"online"}',''):
                 self.assertFalse(privacy.credential_like(value))
-            observed.search.assert_not_called()
-            for value in ('tokenize ordinary','中文普通观察','API documentation'):
+            for value in ('中文普通观察','生产主机与服务知识 synthetic','中文K普通ſ文本İı'):
                 self.assertFalse(privacy.credential_like(value))
-            self.assertEqual(observed.search.call_count,3)
+            observed.search.assert_not_called()
+            for value in ('tokenize ordinary','API documentation'):
+                self.assertFalse(privacy.credential_like(value))
+            self.assertEqual(observed.search.call_count,2)
 
     def test_deterministic_mixed_inputs_match_original_including_quote_removal(self):
         rng=random.Random(1983)
@@ -45,3 +47,14 @@ class CredentialClassifierTests(unittest.TestCase):
         for _ in range(2000):
             value=''.join(rng.choice(fragments) for _ in range(rng.randrange(1,20)))
             self.assertEqual(privacy.credential_like(value),self.original(value),repr(value))
+
+    def test_unicode_ignorecase_variants_at_every_label_position(self):
+        variants={'i':'İı','s':'ſ','k':'K'}
+        labels=['apikey','access_token','refresh_token','secret','password','passphrase','private_key']
+        for label in labels:
+            for index,letter in enumerate(label):
+                for replacement in variants.get(letter,''):
+                    value='中文 '+label[:index]+replacement+label[index+1:]+': synthetic'
+                    with self.subTest(value=value):
+                        self.assertTrue(self.original(value))
+                        self.assertTrue(privacy.credential_like(value))

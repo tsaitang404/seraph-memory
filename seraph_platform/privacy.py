@@ -6,7 +6,8 @@ CREDENTIAL_PATTERN=re.compile(r'(?i)(?:api[_-]?key|(?:access|refresh)[_-]?token|
 
 # Every ASCII match of the pattern above contains at least one of these
 # literals (case-insensitive, after removing quotes). Keep all pattern branches
-# covered when changing the classifier. Unicode always uses the original regex.
+# covered when changing the classifier. Unicode case variants are folded only
+# for a conservative negative gate; positive candidates still use the regex.
 _ASCII_MARKERS=('api','token','secret','password','passphrase','private','bearer','sk-','eyj')
 
 
@@ -14,7 +15,13 @@ def credential_like(value):
     clean=value.replace(chr(34),'')
     if clean.isascii():
         lowered=clean.lower()
-        if not any(marker in lowered for marker in _ASCII_MARKERS):return False
+        markers=_ASCII_MARKERS
+    else:
+        # re.I adds dotted/dotless I, long S and Kelvin sign to ASCII case
+        # pairs. casefold handles the latter two; map both I variants first.
+        lowered=clean.replace('İ','i').replace('ı','i').casefold()
+        markers=(*_ASCII_MARKERS,'密码','密钥')
+    if not any(marker in lowered for marker in markers):return False
     return bool(CREDENTIAL_PATTERN.search(clean))
 
 
