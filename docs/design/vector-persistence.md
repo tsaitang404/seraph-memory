@@ -611,3 +611,19 @@ privacy.credential_like新增纯ASCII快速否定：先沿用原逻辑移除双�
 实际fd3d86e→c770d2e在同一隔离库中比较：无候选索引，全命中L3中位592.855→339.486ms，SQL74096→68096；选择性13.310→12.923ms、SQL118→115；零命中11.855→11.269ms、SQL16保持。完整响应（含分页游标）摘要一致，全部表inventory保持、查询零写入。报告artifacts/retrieval-capacity/managed-l3-identity-state-2000-core60.json（SHA-256 `2e51154a84a1bc0fdb64dc45b85c59b8af7a773415c09146f90d122fc41a1588`），支架benchmark-managed-l3-identity-state-2000.py；原profile支架profile-managed-l3-2000.py。两支架和检索模块摘要均绑定于对应报告。
 
 仍是一次本地单读取进程实验，每查询一次预热/三次计时/另一次SQL计数，固定基线→当前顺序、其他机器负载未隔离。339.486ms仍高于300ms，不能宣布容量通过；更大规模、不同语料与共享关系、HTTP并发/模型验收仍未完成。本轮没有打包、安装、推送、线上或Hermes/权限变更，85封存产物保持不变。
+
+
+## Core60 后续：结构扫描计数后跳过自身证据
+
+PromotionConflicts原先在L2/L3资格扫描完成后才排除与目标相同的assertion_id。现向私有_eligible传入_exclude_assertion_id，仅在_promotion_conflicts模式中生效；先累计examined并执行原500上限，再跳过自身的正文解析/证据校验。SQL仍取原LIMIT 501，不能通过SQL提前排除自身扩大预算；相同ID的当前/历史修订仍都不是另一条冲突记录。其他记录、主体候选选择、来源/审核/时间过滤、冲突类型和输出上限不变。普通检索和向量资格扫描不使用此排除参数。
+
+新增回归：仅自身时结构检查无需读取自身证据，但加入另一条负向记录仍发现冲突；自身+499条其他记录完整且checked_counterparts=499，新增一条即返回PROMOTION_CONFLICT_SCAN_LIMIT。原无事务回归最初预期自身在两个子层重复校验，出现1次失败；保留原始日志managed-self-exclusion-core60-tests.txt，将该用例扩展为两条真正不同的已采信记录，验证无事务时两外层与四次真实counterpart均不复用，完整253项重新通过，日志managed-self-exclusion-core60-tests-final.txt。
+
+实际a09f400→eb66f36的2000实体/2000条真实API自动晋升合成库，无候选索引，每查询预热一次/计时三次/另一次SQL计数：全命中L3中位340.224→243.068ms，SQL68096→64096；选择性12.844→12.659ms、SQL115→113；零命中11.270→12.815ms、SQL16不变。完整响应（含游标）摘要一致、全表inventory保持、查询零写入。报告artifacts/retrieval-capacity/managed-l3-self-exclusion-2000-core60.json（SHA-256 `8266091c1bbddd28bde2b545c8d8d5de837cfec1c5c1515e8e047e9381e8d649`），支架benchmark-managed-l3-self-exclusion-2000.py；生产模块和支架摘要由报告绑定。
+
+仅该2000条本地暖合成样本低于300ms；固定版本顺序、机器其他负载未隔离，不是p95、十万断言/万实体、不同主体密度、HTTP并发或真实模型验收。整体capacity_gate_passed仍false，不据此启用宿主开关或宣布完成。
+
+
+扩大至10000实体/10000条API自动晋升记录、同样两个独立来源后，实际a09f400→eb66f36同库对照完成：全命中L3中位1927.889→1442.368ms，SQL340159→320159；选择性72.787→72.463ms、SQL115→113；零命中70.989→73.509ms、SQL16保持。完整响应（含游标）摘要相同、全表inventory保持、查询零写入。报告artifacts/retrieval-capacity/managed-l3-self-exclusion-10000-core60.json（SHA-256 `19d90537b91588848e56daa9ec6845d52db11d3442b31cf95f867b0cbcda00c0`），支架benchmark-managed-l3-self-exclusion-10000.py。基线/当前均一次预热、三次计时、另一次SQL计数；固定顺序且不是HTTP并发或p95，不能泛化收益。
+
+1442.368ms明确超标，容量门槛仍未通过。这个实验覆盖一万实体但仅一万断言，每实体一条、来源高度共享，不等同设计十万断言，也不代表高密度结构关系。进一步改善需要处理逐记录晋升与结构查询的线性语句开销、全结果构建/摘要以及实体名称读取，不能削弱来源/审核/权限/冲突门槛或把只返回前十条误作全量检索优化。基线导出与合成库已随临时目录清理，报告/日志保留。未打包、安装、推送或改线上、Hermes及权限；85封存产物保持不变。
