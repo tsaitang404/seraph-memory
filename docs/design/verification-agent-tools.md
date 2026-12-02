@@ -294,3 +294,11 @@ worker 现在接受 `--verification-config /绝对路径/host.json`，配置合�
 追加实际连续 worker 子进程验收：本地虚构模型收到查实请求后暂停响应，期间通过原认证 API 排入独立的第二项查实任务，并确认独立宿主 status 因同日志 inode 被占用返回 VERIFICATION_HOST_BUSY。向 worker 发送 SIGTERM，再释放当前模型响应；worker 完成当前提案交付并以 0 退出，没有再次领取。第二项任务仍 queued/attempts=0，模型查实请求恰好一次；原任务 succeeded、交付日志无 pending、独立 status 可重新取得日志锁，无 L3 采信。
 
 五项实际 CLI 集成测试通过，日志 artifacts/packaging/pipeline-verification-drain-tests.txt。新增的是同步在途排空与下一任务边界证据，不承诺即时中断模型或严格墙钟停止，也不等于 SIGKILL/断电场景；后者仍依赖原私有日志与显式恢复。测试子进程和临时监听均已结束；没有真实模型、系统服务或线上变更。75 包未覆盖，本轮仅补源码验收。
+
+### 本地回执类型校验验收（2026-12-02）
+
+报告确认改为比较精确 JSON 值，区分 true/1、整数/浮点表示及 false/0；对象键顺序不影响确认。提交、只读核对和本地放弃入口均拒绝非正整数租约代号。异常回执保留原持久化报告，不重新评估或领取任务。
+
+通过真实认证环回 HTTP、私有 SQLite 交付日志复现七类旧校验错误接受；修复后七类均拒绝，关闭并重开日志后可只读核对成功，模型评估、领取和报告提交均各一次，只有一个裁决任务且没有知识接受记录。新增八项测试通过；包含上述七项的消费器、宿主、模型、核实、流水线及证据代际相关回归共 113 项通过。日志见 artifacts/retrieval-capacity/verification-receipt-types-{reproduction,after,final}.txt。最初 before 日志为测试夹具上下文管理错误，不作为缺陷证据。
+
+本轮仅本地源码与测试，未部署、未调用真实模型、未改变 Hermes 访问。容量与完整原型验收仍未完成。

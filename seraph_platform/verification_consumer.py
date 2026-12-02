@@ -6,6 +6,15 @@ from .client import ClientError
 from .privacy import credential_like
 
 
+def _same_json(left,right):
+    """Compare exact JSON values, retaining boolean and numeric representation."""
+    try:
+        options={'sort_keys':True,'ensure_ascii':False,'allow_nan':False}
+        return json.dumps(left,**options)==json.dumps(right,**options)
+    except (TypeError,ValueError,RecursionError):
+        return False
+
+
 class VerificationConsumer:
     """The host supplies a trusted local evaluator and an existing scoped client.
 
@@ -58,13 +67,14 @@ class VerificationConsumer:
     def _accept_receipt(self,result,*,allow_evidence_superseded=False):
         expected={key:value for key,value in self._pending.items() if key not in ('job_id','fencing_token')}
         if (not isinstance(result,dict) or result.get('id')!=self._pending['job_id']
+                or type(result.get('fencing_token')) is not int or result['fencing_token']<1
                 or (result.get('fencing_token')!=self._pending['fencing_token'] and not (allow_evidence_superseded and self._evidence_superseded(result)))
                 or result.get('state') not in ('succeeded','superseded')):
             raise ClientError('CLIENT_RESPONSE_INVALID')
         saved=result.get('result')
         if result['state']=='succeeded':
             if (not isinstance(saved,dict) or saved.get('applied') is not False
-                    or saved.get('submission')!=expected
+                    or not _same_json(saved.get('submission'),expected)
                     or not isinstance(saved.get('adjudication_job_id'),str) or not saved['adjudication_job_id']):
                 raise ClientError('CLIENT_RESPONSE_INVALID')
         elif saved is not None:raise ClientError('CLIENT_RESPONSE_INVALID')
@@ -97,7 +107,8 @@ class VerificationConsumer:
         self._busy=True
         try:
             job=self.client.call('verification_get',{'job_id':self._pending['job_id']})
-            if not isinstance(job,dict) or job.get('id')!=self._pending['job_id']:raise ClientError('CLIENT_RESPONSE_INVALID')
+            if (not isinstance(job,dict) or job.get('id')!=self._pending['job_id']
+                    or type(job.get('fencing_token')) is not int or job['fencing_token']<1):raise ClientError('CLIENT_RESPONSE_INVALID')
             if job.get('fencing_token')!=self._pending['fencing_token']:
                 return {'state':'unconfirmed','reason':'LEASE_GENERATION_CHANGED','job_id':self._pending['job_id']}
             if job.get('state') not in ('succeeded','superseded'):
@@ -119,7 +130,8 @@ class VerificationConsumer:
         self._busy=True
         try:
             job=self.client.call('verification_get',{'job_id':expected_job_id})
-            if not isinstance(job,dict) or job.get('id')!=expected_job_id:raise ClientError('CLIENT_RESPONSE_INVALID')
+            if (not isinstance(job,dict) or job.get('id')!=expected_job_id
+                    or type(job.get('fencing_token')) is not int or job['fencing_token']<1):raise ClientError('CLIENT_RESPONSE_INVALID')
             if job.get('fencing_token')==expected_fencing_token and job.get('state') in ('succeeded','superseded'):
                 raise ClientError('CLIENT_RECONCILE_REQUIRED')
             summary={'state':'abandoned','job_id':expected_job_id,'fencing_token':expected_fencing_token,
