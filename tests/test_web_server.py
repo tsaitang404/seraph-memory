@@ -528,7 +528,11 @@ class WebsiteTests(unittest.TestCase):
         self.assertEqual({node['id'] for node in graph['nodes']},{orphan});self.assertEqual(graph['edges'],[])
         edit={'entity_id':orphan,'name':'Edited unlinked web host','description':'Synthetic resource','type_key':'host','tags':['production'],
               'expected_revision':1,'expected_tags_revision':0,'reason':'Synthetic HTTP edit','operation_id':'web-orphan-edit'}
-        self.assertEqual(call('graph_entity_edit',edit)[0],200)
+        status,saved=call('graph_entity_edit',edit);self.assertEqual(status,200)
+        self.assertEqual(saved['result']['entity']['entity_id'],orphan)
+        self.assertEqual(saved['result']['entity']['revision'],saved['result']['entity']['current_revision'])
+        self.assertEqual(saved['result']['tags']['entity_id'],orphan)
+        self.assertIs(type(saved['result']['tags']['revision']),int)
         denied_status,denied=call('graph_entity_edit',{**edit,'entity_id':hidden,'operation_id':'web-forbidden-orphan'})
         self.assertEqual(denied_status,400);self.assertEqual(denied['error'],'NOT_FOUND')
         document={'version':1,'layout':'manual','positions':[{'id':orphan,'x':400,'y':300}],'regions':[],'viewport':{'zoom':1,'x':0,'y':0}}
