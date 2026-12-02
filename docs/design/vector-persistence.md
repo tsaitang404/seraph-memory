@@ -745,3 +745,16 @@ _AssertionReads仅在已授权的当前事务内创建，记录store实例、Ses
 另一独立同构语料用100主体/1000条事实，每主体十条、同样两独立来源。全命中L3中位456.645→458.682ms，SQL11088→12088；选择性6.152→6.574ms、SQL92→93；零命中4.429→5.181ms、SQL12保持。报告managed-l3-structural-absence-dense1000-core60.json，SHA-256 `984f0c124a75744e31f0bbaf0be5d8ef16a31b4e41f293ecb8dc0946fc7344f6`。有其他记录时增加一次存在性查询，该场景未显示收益；不能以稀疏样本宣布普遍加速或统计上无回退。
 
 两个报告均完整响应（含游标）摘要一致、全表inventory保持、查询零写入，并核对新旧promotion_conflicts模块原点及摘要，临时库/基线已清理。支架benchmark-managed-l3-structural-absence-10000.py及benchmark-managed-l3-structural-absence-dense1000.py位于artifacts/plugin-migration/private。验证收据artifacts/retrieval-capacity/structural-absence-validation.json，SHA-256 `b4c0b517b66ccc8d0931f9822cc97612e3db5c8d8afbd3fbaf1e98a0dd66bec5`，绑定代码、用例、初始及最终日志、profile与两组对照及支架。其他机器负载未隔离，不是p95、HTTP并发、十万断言或真实模型验证；713.560ms仍超300ms，capacity_gate_passed=false。没有迁移、新包、安装、推送、线上/Hermes或真实权限变更。
+
+
+## Core60 后续：身份证明状态的单查询投影
+
+1a1341c将EvidenceTrust._identity_state的实体头、当前实体修订、最近有效类型历史和当前身份证明头合并成单个LEFT JOIN投影。保留同一store锁与_authorize，错误判断仍按原顺序：实体不存在、当前修订不存在、类型历史缺失、类型头与不可变历史不一致；只有身份证明绑定准确当前实体修订时才返回其状态，否则unverified。最近类型使用同一scope/entity内revision<=current_revision的MAX，与原倒序LIMIT 1等价。只读取复核需要的版本/类型/状态，不读取实体名称、正文或其他完整详情；公共get_entity保持原实现，identity_get仍补齐完整keys列表。
+
+新增6项完整对照回归：未证明/verified/retracted/disputed与原get_entity+_head一致；改名/改类型后旧证明失效、准确新修订重新证明；缺失实体/外空间/即时委派限制错误一致；缺失当前修订在类型/证明前失败；缺失类型历史及头不匹配保持fail closed；快照授权已完成时仅一个SELECT、零写入。故障注入均在临时事务回滚，未保留损坏数据。相关集合372项、核心/服务/客户端/遗忘/上下文229项通过，集合可能重叠、不累计。
+
+实际a27db30→1a1341c，各自加载git基线和当前生产模块，同库固定旧→新顺序，每查询一次预热、三次计时、另一次SQL计数。稀疏一万主体/一万API自动晋升事实：全命中L3中位703.618→645.186ms，SQL80159→50159；选择性66.170→64.265ms、SQL89→86；零命中62.733→59.633ms、SQL12保持。报告managed-l3-identity-state-join-10000-core60.json，SHA-256 `8d4ef4c90fd91e17b0896f449359e16b234e77da60f5e8526adf7d94889fe4f9`。
+
+密集100主体/1000事实（每主体十条）：全命中L3中位453.472→445.928ms，SQL12088→9088；选择性6.512→6.339ms、SQL93→90；零命中4.559→4.812ms、SQL12保持。报告managed-l3-identity-state-join-dense1000-core60.json，SHA-256 `33ccc8ce1814463ff4392ac65e8159def463d8eee0d99c4141886179ed05e7e2`。两组完整响应（含游标）摘要相等、全表inventory保持、查询零写入，核实新旧trust模块原点及摘要，临时语料/基线已清理；不把个别零命中略慢掩盖为全面加速。
+
+支架benchmark-managed-l3-identity-state-join-10000.py和benchmark-managed-l3-identity-state-join-dense1000.py位于artifacts/plugin-migration/private。验证收据artifacts/retrieval-capacity/identity-state-join-validation.json，SHA-256 `3b1a969babb30f827e392fd1d0e2c44394e2a0e6936d4e47b8c14f8a3e08a020`，绑定源码/用例、两组回归及性能证据。性能是本地暖单读取进程，其他机器负载未隔离、固定执行顺序，不是p95/HTTP并发/十万断言或真实模型结论。645.186ms仍高于300ms，capacity_gate_passed=false。Core60格式、结构批量默认关闭保持，无新包、安装、推送、线上/Hermes、权限或凭据变更。
