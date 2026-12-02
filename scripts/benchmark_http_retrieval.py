@@ -111,10 +111,20 @@ def run(rows,entities,readers,repeats,cases,diagnostics=False,candidate_index=Fa
                 if l2_source_refresh:
                     from seraph_platform.read_l2_refresh_slot import SourceRefreshSlot
                     from seraph_platform.read_l2_source_refresh import L2SourceRefresh
+                    from seraph_platform.read_source_impact import SourceEvidenceDependencies
+                    from seraph_platform.read_source_revision_changes import SourceRevisionObservation
+                    from seraph_platform.read_result_proofs import EncodedBlockFacts
                     from seraph_platform import read_l2_refresh_slot as slot_module,read_l2_source_refresh as refresh_module
                     for target,name,label in ((SourceRefreshSlot,'get','source_state'),(L2SourceRefresh,'refresh','source_refresh'),
                                               (slot_module,'retained_bytes','state_accounting'),(refresh_module,'merge_revalidated','source_merge')):
                         probes.enter_context(patch.object(target,name,measure(getattr(target,name),label)))
+                    # Preserve classmethod binding: the saved method is already
+                    # bound, so a normal replacement would supply cls twice.
+                    for target,label in ((SourceEvidenceDependencies,'source_dependencies'),
+                                         (SourceRevisionObservation,'source_observation')):
+                        probes.enter_context(patch.object(target,'capture',staticmethod(measure(target.capture,label))))
+                    for name,label in (('observe','encoded_block_facts'),('finish','encoded_facts_binding')):
+                        probes.enter_context(patch.object(EncodedBlockFacts,name,measure(getattr(EncodedBlockFacts,name),label)))
             service=ToolService(store,[credential],read_connections=readers,lexical_index_enabled=candidate_index,read_execution_slots=execution_slots,l2_result_projection=l2_result_projection,prepared_bodies=prepared_bodies,l2_source_refresh=l2_source_refresh)
             server=local_server(service);thread=Thread(target=server.serve_forever,kwargs={'poll_interval':.01},daemon=True);thread.start()
             def request(label,barrier=None,authorized=True):

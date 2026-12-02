@@ -237,6 +237,11 @@ class HttpSourceRefreshBenchmarkTests(unittest.TestCase):
                                '--execution-slots','1','--prepared-bodies','--prepared-evidence','--l2-source-refresh',
                                '--source-updates-between-rounds','--rotate-source-updates','--diagnostics')
             self.assertEqual(result.returncode,0,result.stderr);report=json.loads(output.read_text())
+            cold=report['results']['L2_broad']['cold_read_diagnostics']
+            for phase in ('source_dependencies','source_observation','encoded_facts_binding'):
+                self.assertEqual(cold[phase]['calls'],1)
+                self.assertGreater(cold[phase]['thread_cpu_total_ms'],0)
+            self.assertEqual(cold['encoded_block_facts']['calls'],5)
             for item in report['results']['L2_broad']['rounds']:
                 for phase in ('source_refresh','source_merge','state_accounting'):
                     self.assertEqual(item['diagnostics'][phase]['calls'],1)
