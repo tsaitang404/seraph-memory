@@ -139,3 +139,49 @@ class AssertionReadTests(unittest.TestCase):
             result=Retrieval(reader).search(f.agent,f.scope,query='Service',layer='L3')
         self.assertEqual(result,f.search('Service',layer='L3'))
         self.assertEqual(reader.db.total_changes,before)
+
+    def test_canonical_review_projection_matches_without_second_review_select(self):
+        f=self.f
+        with f.store.transaction(read_only=True):
+            expected=f.promotion.check(f.agent,f.scope,f.id,assertion_revision=1)
+            _,borrowed=self.capture();self.assertTrue(borrowed.review_loaded)
+            statements=[];f.store.db.set_trace_callback(statements.append)
+            try:actual=f.promotion.check(f.agent,f.scope,f.id,assertion_revision=1,_read_record=borrowed)
+            finally:f.store.db.set_trace_callback(None)
+            self.assertEqual(actual,expected)
+            self.assertFalse(any('SELECT * FROM review_revisions' in sql for sql in statements))
+
+    def test_older_projection_without_review_column_uses_canonical_fallback(self):
+        f=self.f
+        with f.store.transaction(read_only=True):
+            context,borrowed=self.capture()
+            borrowed.review_loaded=False;borrowed.review=None
+            expected=f.promotion.check(f.agent,f.scope,f.id,assertion_revision=1)
+            statements=[];f.store.db.set_trace_callback(statements.append)
+            try:actual=f.promotion.check(f.agent,f.scope,f.id,assertion_revision=1,_read_record=borrowed)
+            finally:f.store.db.set_trace_callback(None)
+            self.assertEqual(actual,expected)
+            self.assertTrue(any('SELECT * FROM review_revisions' in sql for sql in statements))
+
+    def test_review_change_invalidates_borrowed_review(self):
+        f=self.f
+        with f.store.transaction():
+            context,borrowed=self.capture()
+            f.assess(expected_review_revision=1,status='needs_review',confidence=.2,operation_id='review-updated')
+            self.assertFalse(context.valid())
+            expected=f.promotion.check(f.agent,f.scope,f.id,assertion_revision=1)
+            actual=f.promotion.check(f.agent,f.scope,f.id,assertion_revision=1,_read_record=borrowed)
+            self.assertEqual(actual,expected);self.assertFalse(actual['ready'])
+
+    def test_absent_review_is_borrowed_as_absence_not_previous_review(self):
+        f=self.f
+        claim,_=f.add('Synthetic unreviewed manual fact')
+        f.id=claim['assertion_id']
+        f.store.accept(f.admin,f.scope,f.id,assertion_revision=1,expected_assertion_revision=1,
+            expected_acceptance_revision=0,status='accepted',reason='Synthetic manual acceptance',operation_id='manual-unreviewed')
+        with f.store.transaction(read_only=True):
+            expected=f.promotion.check(f.agent,f.scope,f.id,assertion_revision=1)
+            _,borrowed=self.capture()
+            self.assertTrue(borrowed.review_loaded);self.assertIsNone(borrowed.review)
+            actual=f.promotion.check(f.agent,f.scope,f.id,assertion_revision=1,_read_record=borrowed)
+            self.assertEqual(actual,expected);self.assertIn('REVIEW_REQUIRED',actual['reasons'])

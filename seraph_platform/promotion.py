@@ -28,14 +28,19 @@ class _AssertionReads:
     def capture(self,row,body,edges):
         if not self.valid():return None
         refs=sorted({(edge['source_id'],edge['source_revision']) for edge in edges})
+        review_loaded='review_evidence_json' in row.keys()
+        review=({'revision':row['review_revision'],'status':row['review_status'],
+                 'confidence':row['confidence'],'evidence_json':row['review_evidence_json']}
+                if review_loaded and row['review_revision'] is not None else None)
         return _AssertionRead(self,{'assertion_id':row['id'],'revision':row['revision'],
             'current_revision':row['current_revision'],'body':body,
-            'evidence':[{'source_id':source,'source_revision':version} for source,version in refs]})
+            'evidence':[{'source_id':source,'source_revision':version} for source,version in refs]},review=review,review_loaded=review_loaded)
 
 
 class _AssertionRead:
     """Private promotion input, not a public assertion-detail response."""
-    def __init__(self,context,record):self.context=context;self.record=record
+    def __init__(self,context,record,*,review=None,review_loaded=False):
+        self.context=context;self.record=record;self.review=review;self.review_loaded=review_loaded
 
     def resolve(self,store,session,scope,assertion,revision):
         owner=self.context
@@ -99,6 +104,7 @@ class Promotion:
         with self.store.transaction():
             record=(_read_record.resolve(self.store,session,scope_id,assertion_id,assertion_revision)
                     if isinstance(_read_record,_AssertionRead) else None)
+            review_loaded=record is not None and _read_record.review_loaded
             if record is None:record=self.store.get_assertion(session,scope_id,assertion_id,assertion_revision)
             else:self.store._authorize(session,scope_id,'read')
             target=record['revision'];key=('promotion',scope_id)
@@ -107,7 +113,7 @@ class Promotion:
                 policy=self._policy(scope_id)
                 if _policy_snapshot is not None:_policy_snapshot[key]=policy
             rules=policy['values'];reasons=[]
-            review=self.store.db.execute('SELECT * FROM review_revisions WHERE scope_id=? AND assertion_id=? AND assertion_revision=? ORDER BY revision DESC LIMIT 1',(scope_id,assertion_id,target)).fetchone()
+            review=_read_record.review if review_loaded else self.store.db.execute('SELECT * FROM review_revisions WHERE scope_id=? AND assertion_id=? AND assertion_revision=? ORDER BY revision DESC LIMIT 1',(scope_id,assertion_id,target)).fetchone()
             from .automation import AutomationPolicy
             key=('automation',scope_id)
             if _policy_snapshot is not None and key in _policy_snapshot:verification_policy=_policy_snapshot[key]

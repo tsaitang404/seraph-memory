@@ -768,3 +768,13 @@ privacy.credential_like保留原凭据正则；对Unicode输入先将İ/ı映为
 实际9439a6d基线与当前源码同库对照，10000主体/自动晋升事实、两个独立来源、无候选索引，每查询预热一次/计时三次/另计SQL。全命中中位856.778→686.935ms；选择性72.185→73.160ms；零命中70.157→74.390ms。完整响应及游标摘要一致、全表inventory保持、查询零写入，额外核对新旧privacy模块SHA与本地源码/实际git基线完全一致。报告artifacts/retrieval-capacity/managed-l3-unicode-gate-10000-core60.json，SHA-256 a64462931815ed484e0507c929edc0d4890d7dac88ee88692b7c49f9024badcf；支架benchmark-managed-l3-unicode-gate-10000.py位于artifacts/plugin-migration/private，临时语料/基线随进程退出清理。
 
 固定旧→新顺序、其他负载未隔离、暖单进程合成样本，不是p95、HTTP并发或十万条验证；选择性/零命中未显示收益，686.935ms仍超过300ms，容量门槛未通过。此前2016项完整回归绑定521acbc，不声称覆盖本次新改动。本轮未打包、安装、推送、改变线上/Hermes或调用真实模型。
+
+## Core60 后续：借用原生审核行避免重复查询
+
+常规L3原生候选查询已有review_revisions的准确断言修订/最新审核JOIN；本次补齐其evidence_json投影，让_AssertionReads在同一受控事务中连同审核revision/status/confidence借用。Promotion.check仅在原有_read_record.resolve成功且投影确实包含审核字段时使用；无审核明确保留None，不与“旧投影未加载审核”混淆。后者及无效事务/身份/范围/修订继续原SELECT；_authorize仍执行。L2和结构子扫描不增加该字段，避免改变两层UNION列数或载入不用的审核内容。数据格式仍Core60。
+
+四项新增回归覆盖完整诊断相等且无第二次审核SELECT、旧投影回退、同连接审核变更使借用失效、真正未审核断言不借用其他记录。已有来源停止、历史采信修订、委派收紧、写计数与嵌套回滚保护继续通过。边界集合107项，最终断言借用/原生主体查询/检索/晋升56项通过（集合重叠，不累计）；初轮79项日志保留。
+
+实际74e4f3c→本次源码，同一混合中文合成库（10000主体/10000自动晋升事实、两独立来源、无候选索引），每查询一次预热、三次计时、另计SQL。全命中中位694.268→673.031ms，SQL50159→40159；选择性73.675→76.241ms，SQL86→85；零命中72.397→75.878ms，SQL12保持。完整响应/分页摘要相同、全表inventory保持、查询零写入；新旧promotion与retrieval模块摘要分别核对实际源码/git基线。报告artifacts/retrieval-capacity/managed-l3-review-row-10000-core60.json，SHA-256 59698931d6ea641b4f7148f34111fa2cffa02ce7f1fd833012b22cbee7a832fa；私有支架benchmark-managed-l3-review-row-10000.py，临时数据库/基线已清理。
+
+减少重复SQL的实际收益较小，选择性和零命中并未提速。固定版本顺序、暖单进程、其他负载未隔离，不能视为统计性加速、p95或HTTP并发；673.031ms仍高于300ms，容量验收未通过。未打包、安装、推送、改变线上/Hermes、真实权限或调用模型。
