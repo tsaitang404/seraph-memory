@@ -33,6 +33,7 @@ class StructuralReadTests(unittest.TestCase):
             host=self.host('public-'+str(number))
             fact,_=f.add('memory public '+str(number),subject_id=host,predicate='online',object_value={'type':'boolean','value':True})
             self.accept(fact,'public-'+str(number))
+            f.add('auxiliary '+str(number),subject_id=host,predicate='other_online',object_value={'type':'boolean','value':True})
         before=f.store.db.total_changes;statements=[]
         expected=f.search('memory',layer='L3',limit=2)
         fast=Retrieval(f.store,structural_batch=True)

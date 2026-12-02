@@ -12,6 +12,16 @@ class PromotionConflicts:
         if candidate_index is not None and getattr(candidate_index,'store',None) is not store:
             raise ValueError('Candidate index must use the same store and transaction.')
         self.candidate_index=candidate_index
+    def _raw_counterpart_exists(self,scope,subject,assertion):
+        # A strict superset of qualified counterparts: no review, status, source
+        # or time filter. Any other raw head falls back to the original budget.
+        return bool(self.store.db.execute("""SELECT 1 FROM assertion_revisions r
+            CROSS JOIN assertions a LEFT JOIN acceptances c ON c.assertion_id=a.id
+            WHERE r.scope_id=? AND json_extract(r.body_json,'$.subject_id')=?
+              AND r.assertion_id<>? AND a.id=r.assertion_id AND a.scope_id=r.scope_id
+              AND (r.revision=a.current_revision OR r.revision=c.accepted_revision)
+            LIMIT 1""",(scope,subject,assertion)).fetchone())
+
     def check(self,session,scope,record,*,_source_checks=None,_policy_snapshot=None,_structural_rows=None):
         key=('predicate',scope)
         if _policy_snapshot is not None and key in _policy_snapshot:policy=_policy_snapshot[key]
@@ -24,6 +34,12 @@ class PromotionConflicts:
             'checked_counterparts':0,'conflicting_counterpart_count':0,'conflicts':[],'truncated':False,
             'verified_contradiction':False,'method':'promotion-structural-hold/v1'}
         if not body.get('subject_id') or not body.get('predicate'):return report
+        snapshot=self.store._read_authority
+        if snapshot is not None and snapshot.valid(self.store):
+            self.store._authorize(session,scope,'read')
+            # No other raw ID implies at most the target's single current/head
+            # row per layer, so the unchanged 500-row budget cannot be exceeded.
+            if not self._raw_counterpart_exists(scope,body['subject_id'],record['assertion_id']):return report
         from .retrieval import Retrieval
         rows={}
         try:

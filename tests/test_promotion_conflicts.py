@@ -237,14 +237,16 @@ class PromotionConflictTests(unittest.TestCase):
         with self.assertRaises(PlatformError) as error:ToolService(f.store,[]).call(credential,'memory_search',dict(scope_id=f.scope,query='Service',_promotion_conflicts=True))
         self.assertEqual(error.exception.code,'INPUT_INVALID')
     def test_scan_failure_is_incomplete_not_conflict_free(self):
-        f=self.f;f.ready()
-        original=Retrieval._eligible
+        f=self.f;f.ready();self.counterpart(f,polarity='negative')
+        original=Retrieval._eligible;limited_calls=[]
         def limited(api,*a,**kw):
-            if kw.get('_promotion_conflicts'):raise PlatformError('PROMOTION_CONFLICT_SCAN_LIMIT','Synthetic bounded scan')
+            if kw.get('_promotion_conflicts'):
+                limited_calls.append(a[2]);raise PlatformError('PROMOTION_CONFLICT_SCAN_LIMIT','Synthetic bounded scan')
             return original(api,*a,**kw)
         with patch.object(Retrieval,'_eligible',limited):
             r=f.promotion.check(f.agent,f.scope,f.id);self.assertFalse(r['ready']);self.assertIn('CONFLICT_CHECK_INCOMPLETE',r['reasons'])
             self.assertEqual(f.search('Service',layer='L3')['total'],0)
+        self.assertEqual(limited_calls,['L2','L2'])
     def test_actual_subject_scan_limit_fails_closed_even_without_declared_single_rule(self):
         f=self.f;f.ready()
         for i in range(500):
