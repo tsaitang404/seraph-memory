@@ -711,3 +711,20 @@ _AssertionReads仅在已授权的当前事务内创建，记录store实例、Ses
 两个focused用例修复后通过（read-cache-nested-rollback-after.txt），最终相关集合290项、核心/服务/客户端/来源停止/遗忘/上下文229项通过，集合可能重叠、不累计。用例确认回滚前后total_changes确实相同，之后公共晋升完整诊断current_revision恢复1、结构完整诊断仍含1条冲突，且旧上下文不再有效；并保留授权、原生只读连接、源码停止内容抑制和500/501预算回归。
 
 验证收据artifacts/retrieval-capacity/read-cache-nested-rollback-validation.json，SHA-256 `2ae0d80cbd46331d5604571a522a4e14c085ee3bed25954b022be28423ea7a9a`，绑定生产修复、两份用例、真实基线重现与最终日志。没有新schema迁移、打包、安装、推送、线上/Hermes、权限或凭据变更。结构批量仍默认关闭，本轮未重新计时容量；修复正确性不等于300ms或整体原型达标，capacity_gate_passed=false。
+
+
+## Core60 后续：只读快照内的成功授权复用
+
+在e9bfded中，PlatformStore只为最外层受控read_only事务（含原生只读连接）创建_ReadAuthoritySnapshot；普通写事务、事务外读取及所有非read权限保持数据库重查。每次_authorize仍先检查当前request_authority的空间/权限上限；只对原生Session及原生字符串ID、read权限和bool recovery_metadata复用成功的数据库判断，键含principal ID/空间/恢复元数据模式。_admin不使用此复用，_command通过_fresh=True强制数据库校验，包含read权限的幂等命令重放。
+
+只复用已经通过身份启用、空间归属、读取授权、导入撤回和恢复读屏障检查的结果；拒绝不缓存。SQLite Row不可变，业务内容不缓存于此对象。对象绑定线程、外层事务状态身份和total_changes，嵌套回滚/同连接写入使其重新创建；最外层finally清除，下一事务重新查数据库。当前委派上限变化在缓存查询之前立即生效。其他连接撤权或停用身份在下一WAL快照生效，当前固定快照的行为与原SQL重查一致。最多128个成功键，超额继续原表校验，不拒绝合法读取；没有跨请求TTL或授权数据写入。
+
+新增13项授权边界覆盖：快照内复用/事务外与下一事务重查；委派范围和权限收紧、无效Session拒绝；主体/空间分离且拒绝不缓存；写事务、写权限及读权限命令重放强制重查；跨连接撤权/停用与下一快照；嵌套回滚/外层失败清理；受控绕过主连接query_only的测试中，写入及回滚不能保留临时授权；只读连接；跨线程不复用；128键上限不截断合法访问；恢复元数据成功不能绕过已armed的普通内容读屏障。read-authority-snapshot-command-boundary-tests.txt中13项通过，已包含在后续全量中，不重复累计。
+
+第一次完整运行1994项，出现1个旧测试桩错误、13项预设跳过：test_subject_lookup的capture未接纳此前结构批次新增的_rows参数。f506cba仅让测试桩接纳该参数并assertIsNone，保留原生索引计划和无关断言增长时的VM工作量断言；该模块4项单独通过。保留read-authority-snapshot-full-tests.txt原失败日志。之后完整重跑1994项，1981通过、13跳过，无失败/错误，日志read-authority-snapshot-final-full-tests.txt。13个实际跳过测试ID与read-authority-snapshot-declared-skips.json逐一相等，均为需显式Hermes/Trilium/Caddy宿主的既有可选测试，不计为通过。
+
+实际6e9a28d→f506cba生产模块同库对照：一万实体/一万API自动晋升断言、两个独立来源、无候选索引/来源停止，结构批量双方仍默认关闭。每查询一次预热、三次计时、另一次SQL计数：全命中L3中位1082.415→970.997ms，SQL250167→90159；选择性62.576→65.265ms、SQL114→90；零命中65.141→65.070ms、SQL16→12。完整响应（含游标）摘要一致、全表inventory保持、查询零写入；额外核实两版本core模块来源和SHA，当前core摘要与已验收源码相等，基线摘要与实际git提交相等。选择性样本未提速，不能因SQL减少宣称普遍加速。
+
+报告artifacts/retrieval-capacity/managed-l3-read-authority-10000-core60.json，SHA-256 `e312c6ca5383960e9215c77c90f02642b7c9679cf2b84de06af01e2d338bd686`；支架benchmark-managed-l3-read-authority-10000.py。验证收据read-authority-snapshot-validation.json，SHA-256 `5ef6dacb695d007f02a05cef2ddfbb0442e79e18f82f41cd2d1eb7f130490caf`，绑定代码/用例、首次与最终全量日志、精确跳过清单、实际性能对照及支架摘要。临时合成库/基线目录已清理。
+
+性能仍是固定旧→新顺序、暖单读取进程、其他机器负载未隔离的合成样本，不是p95、HTTP并发、十万断言、稠密主体或来源停止空间验收。970.997ms仍高于300ms，capacity_gate_passed=false。数据库格式仍Core60，无迁移、新包、安装、推送、线上/Hermes、真实权限或凭据变更。
