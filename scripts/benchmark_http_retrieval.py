@@ -46,16 +46,22 @@ def run(rows,entities,readers,repeats,cases,diagnostics=False,candidate_index=Fa
             scope=store.create_scope(owner,'Synthetic only')
             agent=Session(store.provision_principal(owner,'Synthetic reader'))
             store.set_grants(owner,agent.principal_id,scope,['read'])
+            seed_started=time.perf_counter_ns()
             hosts=[store.create_entity(owner,scope,namespace='synthetic',external_key=str(i),type_key='host',name='Synthetic host '+str(i),operation_id='entity-'+str(i))['entity_id'] for i in range(entities)]
             source=None
-            for i in range(rows):
+            # Synthetic setup only: retain all native commands/constraints, but
+            # avoid one durable commit per fictional assertion. This is never
+            # a production writer benchmark or an API transaction change.
+            for first in range(0,rows,1000):
                 with store.transaction():
-                    if i%100==0:source=store.record_source(owner,scope,system='synthetic',external_id=str(i),content='Synthetic fictional source '+str(i),operation_id='source-'+str(i))
-                    claim=store.create_assertion(owner,scope,body={'text':'主机观察 synthetic '+('unique-needle' if i==0 else 'ordinary '+str(i)),
-                        'subject_id':hosts[i%entities],'predicate':'value','object_value':{'type':'number','value':i}},
-                        source_id=source['source_id'],source_revision=1,operation_id='fact-'+str(i))
-                    store.accept(owner,scope,claim['assertion_id'],assertion_revision=1,expected_assertion_revision=1,expected_acceptance_revision=0,
-                                 reason='Synthetic manual acceptance',operation_id='accept-'+str(i))
+                    for i in range(first,min(first+1000,rows)):
+                        if i%100==0:source=store.record_source(owner,scope,system='synthetic',external_id=str(i),content='Synthetic fictional source '+str(i),operation_id='source-'+str(i))
+                        claim=store.create_assertion(owner,scope,body={'text':'主机观察 synthetic '+('unique-needle' if i==0 else 'ordinary '+str(i)),
+                            'subject_id':hosts[i%entities],'predicate':'value','object_value':{'type':'number','value':i}},
+                            source_id=source['source_id'],source_revision=1,operation_id='fact-'+str(i))
+                        store.accept(owner,scope,claim['assertion_id'],assertion_revision=1,expected_assertion_revision=1,expected_acceptance_revision=0,
+                                     reason='Synthetic manual acceptance',operation_id='accept-'+str(i))
+            seed_wall_ms=(time.perf_counter_ns()-seed_started)/1e6
             if candidate_index:
                 from seraph_platform.lexical_canonical import CanonicalLexicalIndex
                 CanonicalLexicalIndex(store).rebuild()
@@ -145,7 +151,7 @@ def run(rows,entities,readers,repeats,cases,diagnostics=False,candidate_index=Fa
                     projection_statistics=[reader_service.retrieval._projection.statistics() for _,reader_service in service.read_pool._idle if reader_service.retrieval._projection is not None]
             server.shutdown();thread.join();server.server_close();server=None
             assert store.db.total_changes==changes and inventory(store)==before
-            return {'schema':'seraph.http-capacity/1','rows':rows,'entities':entities,'readers':readers,'repeats':repeats,
+            return {'schema':'seraph.http-capacity/1','synthetic_seed':{'wall_ms':seed_wall_ms,'assertion_batch_size':1000,'assertion_transaction_batches':(rows+999)//1000,'native_commands_used':True},'rows':rows,'entities':entities,'readers':readers,'repeats':repeats,
                     'read_execution_slots':execution_slots,'retrieval_slots_experiment':retrieval_slots,'observed_retrieval_peak':gate_state['peak'] if retrieval_slots else None,
                     'transport':'authenticated-loopback-http','corpus':'synthetic-manual-L3','candidate_index_enabled':candidate_index,'l2_result_projection_enabled':l2_result_projection,'projection_statistics':projection_statistics,'prepared_bodies_enabled':prepared_bodies,'prepared_body_index_audit':prepared_audit,'cold_latency_measured':l2_result_projection or prepared_bodies,'source_updates_between_rounds':source_updates,'synthetic_mutations':mutation_count,
                     'unauthenticated_rejected':True,'all_responses_match_canonical':all(case['failed_samples']==0 and case['warmup_failed_samples']==0 and (case['cold_read'] is None or case['cold_read']['matches_canonical']) for case in result.values()),'inventory_unchanged':inventory(store)==initial_inventory,'inventory_unchanged_during_reads':True,'database_writes_during_reads':0,

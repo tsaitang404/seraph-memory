@@ -11,6 +11,17 @@ class HttpBenchmarkTests(unittest.TestCase):
         return subprocess.run([sys.executable,'-B',str(SCRIPT),'--output',str(output),*options],cwd=ROOT,
             env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1'},capture_output=True,text=True,timeout=60)
 
+    def test_synthetic_seed_batches_cross_boundary_without_losing_native_records(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'artifacts/retrieval-capacity') as folder:
+            output=Path(folder)/'batched.json'
+            result=self.invoke(output,'--rows','1001','--entities','1','--readers','1','--repeats','1','--cases','L2_broad,L3_broad')
+            self.assertEqual(result.returncode,0,result.stderr);report=json.loads(output.read_text())
+            seed=report['synthetic_seed'];self.assertEqual(seed['assertion_transaction_batches'],2)
+            self.assertEqual(seed['assertion_batch_size'],1000);self.assertTrue(seed['native_commands_used']);self.assertGreater(seed['wall_ms'],0)
+            self.assertTrue(report['all_responses_match_canonical']);self.assertTrue(report['inventory_unchanged'])
+            self.assertTrue(all(case['result_total']==1001 for case in report['results'].values()))
+            self.assertEqual(report['database_writes_during_reads'],0)
+
     def test_prepared_http_reads_measure_first_request_and_keep_inventory_unchanged(self):
         with tempfile.TemporaryDirectory(dir=ROOT/'artifacts/retrieval-capacity') as folder:
             output=Path(folder)/'prepared.json'
