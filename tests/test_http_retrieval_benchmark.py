@@ -33,6 +33,19 @@ class HttpBenchmarkTests(unittest.TestCase):
             self.assertTrue(all(case['cold_read']['matches_canonical'] for case in report['results'].values()))
             self.assertFalse(report['capacity_gate_passed'])
 
+    def test_cold_diagnostics_separate_fact_scan_and_projection_without_warm_calls(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'artifacts/retrieval-capacity') as folder:
+            output=Path(folder)/'cold-phases.json'
+            result=self.invoke(output,'--rows','10','--entities','10','--readers','2','--repeats','2','--cases','L2_broad','--execution-slots','1','--prepared-bodies','--l2-result-projection','--candidate-index','--diagnostics')
+            self.assertEqual(result.returncode,0,result.stderr);report=json.loads(output.read_text())
+            cold=report['results']['L2_broad']['cold_read_diagnostics']
+            for key in ('retrieval','eligible_facts','candidate_lookup','projection_build'):
+                self.assertEqual(cold[key]['calls'],1)
+                self.assertGreaterEqual(cold[key]['wall_total_ms'],0);self.assertGreaterEqual(cold[key]['thread_cpu_total_ms'],0)
+            self.assertGreater(report['diagnostics']['phases']['retrieval']['calls'],cold['retrieval']['calls'])
+            self.assertTrue(report['diagnostics']['nested_phases_not_additive'])
+            self.assertTrue(report['all_responses_match_canonical']);self.assertTrue(report['inventory_unchanged'])
+
     def test_native_projection_cold_and_warm_requests_are_recorded_separately(self):
         with tempfile.TemporaryDirectory(dir=ROOT/'artifacts/retrieval-capacity') as folder:
             output=Path(folder)/'projection.json'

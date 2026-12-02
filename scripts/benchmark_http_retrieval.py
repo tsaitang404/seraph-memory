@@ -86,6 +86,8 @@ def run(rows,entities,readers,repeats,cases,diagnostics=False,candidate_index=Fa
                 probes.enter_context(patch.object(Retrieval,'search',gated_search))
             if diagnostics:
                 from seraph_platform.read_pool import ReadServicePool
+                from seraph_platform.retrieval_projection import L2ResultProjections
+                from seraph_platform.lexical_canonical import CanonicalLexicalIndex
                 def measure(method,label):
                     def measured(*args,**kwargs):
                         wall=time.perf_counter_ns();cpu=time.thread_time_ns()
@@ -95,7 +97,9 @@ def run(rows,entities,readers,repeats,cases,diagnostics=False,candidate_index=Fa
                             with phase_lock:phases.setdefault(label,[]).append((elapsed,used))
                     return measured
                 for cls,name,label in ((ToolService,'authenticate','authentication'),(ReadServicePool,'call','pooled_read'),
-                                       (Retrieval,'search','retrieval'),(PlatformStore,'verify_reader_identity','reader_identity')):
+                                       (Retrieval,'search','retrieval'),(Retrieval,'_eligible','eligible_facts'),
+                                       (CanonicalLexicalIndex,'candidates','candidate_lookup'),(L2ResultProjections,'put','projection_build'),
+                                       (PlatformStore,'verify_reader_identity','reader_identity')):
                     probes.enter_context(patch.object(cls,name,measure(getattr(cls,name),label)))
             service=ToolService(store,[credential],read_connections=readers,lexical_index_enabled=candidate_index,read_execution_slots=execution_slots,l2_result_projection=l2_result_projection,prepared_bodies=prepared_bodies)
             server=local_server(service);thread=Thread(target=server.serve_forever,kwargs={'poll_interval':.01},daemon=True);thread.start()
@@ -123,7 +127,12 @@ def run(rows,entities,readers,repeats,cases,diagnostics=False,candidate_index=Fa
             with ThreadPoolExecutor(max_workers=readers) as executor:
                 for label in cases:
                     if source_updates:expected[label]=Retrieval(store).search(agent,scope,query=CASES[label][0],layer=CASES[label][1],limit=10)
+                    phase_start={key:len(values) for key,values in phases.items()}
                     cold=request(label) if l2_result_projection or prepared_bodies else None
+                    cold_phases=None
+                    if diagnostics and cold is not None:
+                        cold_phases={key:{'calls':len(current),'wall_total_ms':sum(v[0] for v in current),'thread_cpu_total_ms':sum(v[1] for v in current)}
+                                     for key,values in phases.items() if (current:=values[phase_start.get(key,0):])}
                     assert store.db.total_changes==changes and inventory(store)==before
                     # Warm all client slots together; pool remains lazy and bounded.
                     barrier=Barrier(readers)
@@ -144,7 +153,7 @@ def run(rows,entities,readers,repeats,cases,diagnostics=False,candidate_index=Fa
                         assert store.db.total_changes==changes and inventory(store)==before
                         rounds.append({'result_total':expected[label]['total'],'response_sha256':digest(expected[label]),**summarize(outcomes)})
                     result[label]={**summarize(samples),'warmup_failed_samples':sum(not item['matches_canonical'] for item in warm_outcomes),
-                                   'result_total':expected[label]['total'],'response_sha256':digest(expected[label]),'cold_read':cold,'rounds':rounds}
+                                   'result_total':expected[label]['total'],'response_sha256':digest(expected[label]),'cold_read':cold,'cold_read_diagnostics':cold_phases,'rounds':rounds}
             projection_statistics=[]
             if service.read_pool is not None:
                 with service.read_pool._lock:
