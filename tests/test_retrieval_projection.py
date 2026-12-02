@@ -156,6 +156,35 @@ class ProjectionTests(unittest.TestCase):
                 for limit in (1,64,100):self.assertEqual(entry.page(offset,limit),rows[offset:offset+limit])
             self.assertEqual(cache.statistics()['compressed_entries'],1)
 
+    def test_compression_template_is_initialized_once_and_preserves_every_block_byte(self):
+        import json,zlib
+        from seraph_platform.reader_version import ReaderDatabaseVersion
+        from seraph_platform.retrieval_time import TemporalEligibility
+        cache=L2ResultProjections(max_bytes=16384)
+        rows=[{'id':i,'body':{'text':'中文'*1000},'evidence':[{'source_id':'shared-source','source_revision':1}]} for i in range(129)]
+        original=zlib.compressobj
+        with self.reader.transaction(read_only=True):
+            version=ReaderDatabaseVersion.capture(self.reader);window=TemporalEligibility(self.reader.clock())
+            with patch('seraph_platform.retrieval_projection.zlib.compressobj',wraps=original) as constructor:
+                entry=cache.put(('fixture','template'),version,window,rows)
+                self.assertIsNotNone(entry);self.assertEqual(constructor.call_count,1)
+        self.assertEqual(entry.codec,'zlib')
+        encoder=json.JSONEncoder(ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False)
+        for index,data in enumerate(entry.batches):
+            raw=encoder.encode(rows[index*64:(index+1)*64]).encode()
+            compressor=original(6,zdict=entry.dictionary)
+            self.assertEqual(data,compressor.compress(raw)+compressor.flush())
+        self.assertFalse(any(hasattr(value,'compress') for value in vars(entry).values()))
+        self.assertFalse(any(hasattr(value,'compress') for value in vars(cache).values()))
+        self.assertEqual(entry.page(63,66),rows[63:129])
+
+    def test_unavailable_template_copy_falls_back_to_original_compressor(self):
+        import zlib
+        class Unavailable:
+            def copy(self):raise zlib.error('Synthetic template unavailable')
+        raw=b'synthetic body'*100;dictionary=b'synthetic dictionary'
+        self.assertEqual(L2ResultProjections._compress(raw,dictionary,template=Unavailable()),L2ResultProjections._compress(raw,dictionary))
+
     def compressed_native(self):
         for i in range(4):self.f.add('memory compressed '+str(i)+' 文'*5000)
         self.fast._projection=L2ResultProjections(max_bytes=4096)

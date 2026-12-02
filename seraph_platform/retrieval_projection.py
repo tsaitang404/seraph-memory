@@ -101,14 +101,17 @@ class L2ResultProjections:
         return sys.getsizeof(data)+8+sys.getsizeof(raw_length)+8
 
     @staticmethod
-    def _compress(data, dictionary):
-        compressor=zlib.compressobj(6,zdict=dictionary)
+    def _compress(data, dictionary, *, template=None):
+        # A template belongs only to one put() call and is never fed body data.
+        # Copying its pristine dictionary state preserves independent streams.
+        try:compressor=template.copy() if template is not None else zlib.compressobj(6,zdict=dictionary)
+        except (zlib.error,ValueError):compressor=zlib.compressobj(6,zdict=dictionary)
         return compressor.compress(data)+compressor.flush()
 
     def put(self, key, version, validity, records):
         if not version.active():return None
         if self._version is not None and not version.matches_prior(self._version):self.clear()
-        encoded=[];lengths=[];cost=512;count=0;codec='json';dictionary=b'';sources=Counter()
+        encoded=[];lengths=[];cost=512;count=0;codec='json';dictionary=b'';sources=Counter();template=None
         result=hashlib.sha256();result.update(b'[');iterator=iter(records)
         if cost>self.max_bytes:
             self._oversized+=1;return None
@@ -131,15 +134,16 @@ class L2ResultProjections:
                 if cost>self.max_bytes:
                     self._compression_attempts+=1;codec='zlib'
                     dictionary=b''.join(encoder.encode(sid).encode('utf-8') for sid in sorted(sources,key=lambda sid:(sources[sid],sid)))[-32768:]
+                    template=zlib.compressobj(6,zdict=dictionary)
                     sources.clear();cost=512+sys.getsizeof(dictionary);compressed=[]
                     for block,size in zip(encoded,lengths):
-                        data=self._compress(block,dictionary);cost+=self._cost(data,size)
+                        data=self._compress(block,dictionary,template=template);cost+=self._cost(data,size)
                         if cost>self.max_bytes:
                             self._oversized+=1;return None
                         compressed.append(data)
                     encoded=compressed
             else:
-                data=self._compress(raw,dictionary);cost+=self._cost(data,raw_length)
+                data=self._compress(raw,dictionary,template=template);cost+=self._cost(data,raw_length)
                 if cost>self.max_bytes:
                     self._oversized+=1;return None
                 encoded.append(data)
