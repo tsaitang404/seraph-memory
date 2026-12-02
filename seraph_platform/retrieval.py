@@ -41,12 +41,18 @@ def results_digest(records):
     return result.hexdigest()
 
 
-@lru_cache(maxsize=8)
-def _canonical_query(layer, *, structural=False, prepared=False):
+@lru_cache(maxsize=16)
+def _canonical_query(layer, *, structural=False, prepared=False, evidence_hints=False):
     managed_sql = ('''EXISTS(SELECT 1 FROM promotion_records p WHERE p.scope_id=a.scope_id
                        AND p.assertion_id=a.id AND p.acceptance_revision=c.revision)'''
                    if layer=='L3' and not structural else '0')
     review_sql = ',v.evidence_json AS review_evidence_json' if layer=='L3' and not structural else ''
+    if evidence_hints and (layer!='L2' or structural or not prepared):
+        raise ValueError('Evidence hints require ordinary prepared L2 reads.')
+    evidence_sql=evidence_join=''
+    if evidence_hints:
+        evidence_sql=',em.edge_count AS evidence_count,em.source_id AS evidence_source_id,em.source_revision AS evidence_source_revision,es.current_revision AS evidence_current_revision'
+        evidence_join=' LEFT JOIN read_evidence_payloads em ON em.scope_id=r.scope_id AND em.assertion_id=r.assertion_id AND em.assertion_revision=r.revision LEFT JOIN sources es ON es.id=em.source_id AND es.scope_id=em.scope_id'
     prepared_sql=prepared_join=''
     if prepared:
         fields=('credential_content','body_lexical_text','subject_id','object_entity_id','valid_from','valid_until')
@@ -58,11 +64,11 @@ def _canonical_query(layer, *, structural=False, prepared=False):
     review_version_sql='' if slim else ',v.revision AS review_revision'
     managed_select_sql='' if slim else ','+managed_sql+' AS managed'
     sql = f'''SELECT a.id,a.current_revision{accepted_sql},c.revision AS acceptance_revision,c.status,
-                    r.revision,{body_sql} AS body_json,v.assertion_revision AS reviewed_revision,v.status AS review_status,v.confidence{review_version_sql}{review_sql}{managed_select_sql}{prepared_sql}
+                    r.revision,{body_sql} AS body_json,v.assertion_revision AS reviewed_revision,v.status AS review_status,v.confidence{review_version_sql}{review_sql}{managed_select_sql}{prepared_sql}{evidence_sql}
              FROM assertions a LEFT JOIN acceptances c ON c.assertion_id=a.id
              JOIN assertion_revisions r ON r.assertion_id=a.id AND r.revision='''
     sql += ('c.accepted_revision' if layer == 'L3' else 'a.current_revision')
-    sql += ' LEFT JOIN review_revisions v ON v.assertion_id=a.id AND v.assertion_revision=r.revision AND v.revision=(SELECT MAX(rv.revision) FROM review_revisions rv WHERE rv.assertion_id=a.id AND rv.assertion_revision=r.revision)'+prepared_join+' WHERE a.scope_id=?'
+    sql += ' LEFT JOIN review_revisions v ON v.assertion_id=a.id AND v.assertion_revision=r.revision AND v.revision=(SELECT MAX(rv.revision) FROM review_revisions rv WHERE rv.assertion_id=a.id AND rv.assertion_revision=r.revision)'+prepared_join+evidence_join+' WHERE a.scope_id=?'
     return sql
 
 
@@ -294,7 +300,11 @@ class Retrieval:
         if self.prepared_bodies and layer=='L2' and terms is not None and not _promotion_conflicts:
             from .read_payload_index import ReadPayloadIndex
             prepared=ReadPayloadIndex(self.store).ready_in_snapshot()
-        sql = _canonical_query(layer, structural=_promotion_conflicts,prepared=prepared)
+        prepared_evidence=False
+        if prepared:
+            from .read_evidence_index import ReadEvidenceIndex
+            prepared_evidence=ReadEvidenceIndex(self.store).ready_in_snapshot()
+        sql = _canonical_query(layer, structural=_promotion_conflicts,prepared=prepared,evidence_hints=prepared_evidence)
         params=(scope_id,)
         prefetched=None
         if (_promotion_conflicts and _assertion_id is None and isinstance(_structural_rows,_StructuralRows)
@@ -399,8 +409,15 @@ class Retrieval:
                 if not Promotion(self.store).check(session,scope_id,row['id'],assertion_revision=row['revision'],_source_checks=source_checks,_source_provenance=source_provenance,_policy_snapshot=policy_snapshot,_structural_rows=sources.structural_rows() if self.structural_batch else None,_read_record=read_record)['ready']:
                     continue
             evidence = []
-            for source in sources((row['id'],row['revision'])):
-                key = (source['source_id'], source['source_revision'], source['current_revision'])
+            if prepared_evidence and row['evidence_count']==0:
+                source_keys=()
+            elif prepared_evidence and row['evidence_count']==1:
+                # Identity is certified, not validity. The current source head
+                # was joined in this snapshot and still passes the native gate.
+                source_keys=((row['evidence_source_id'],row['evidence_source_revision'],row['evidence_current_revision']),) if row['evidence_current_revision'] is not None else ()
+            else:
+                source_keys=((source['source_id'],source['source_revision'],source['current_revision']) for source in sources((row['id'],row['revision'])))
+            for key in source_keys:
                 cache_key=(scope_id,*key)
                 if source_checks is not None and cache_key in source_checks:
                     eligible = source_checks[cache_key]
@@ -409,7 +426,7 @@ class Retrieval:
                     if source_checks is not None and len(source_checks) < 4096:
                         source_checks[cache_key] = eligible
                 if eligible:
-                    evidence.append({'source_id': source['source_id'], 'source_revision': source['source_revision']})
+                    evidence.append({'source_id': key[0], 'source_revision': key[1]})
             if not evidence:
                 continue
             if prepared_row and _defer_prepared_body:

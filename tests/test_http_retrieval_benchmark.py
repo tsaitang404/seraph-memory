@@ -46,6 +46,16 @@ class HttpBenchmarkTests(unittest.TestCase):
             self.assertTrue(report['diagnostics']['nested_phases_not_additive'])
             self.assertTrue(report['all_responses_match_canonical']);self.assertTrue(report['inventory_unchanged'])
 
+    def test_prepared_evidence_requires_body_mode_and_preserves_http_results(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'artifacts/retrieval-capacity') as folder:
+            output=Path(folder)/'evidence.json'
+            self.assertEqual(self.invoke(output,'--prepared-evidence').returncode,2);self.assertFalse(output.exists())
+            result=self.invoke(output,'--rows','10','--entities','10','--readers','2','--repeats','1','--cases','L2_broad,L3_selective','--execution-slots','1','--prepared-bodies','--prepared-evidence','--l2-result-projection')
+            self.assertEqual(result.returncode,0,result.stderr);report=json.loads(output.read_text())
+            self.assertTrue(report['prepared_evidence_enabled']);self.assertTrue(report['prepared_evidence_index_audit']['certified'])
+            self.assertTrue(report['all_responses_match_canonical']);self.assertTrue(report['inventory_unchanged'])
+            self.assertEqual(report['database_writes_during_reads'],0);self.assertFalse(report['capacity_gate_passed'])
+
     def test_native_projection_cold_and_warm_requests_are_recorded_separately(self):
         with tempfile.TemporaryDirectory(dir=ROOT/'artifacts/retrieval-capacity') as folder:
             output=Path(folder)/'projection.json'
