@@ -118,10 +118,10 @@ class ReadPayloadIndexTests(unittest.TestCase):
         path=self.historical60();inode=path.stat().st_ino
         with closing(sqlite3.connect(path)) as db:before=self.snapshot(db)
         with closing(PlatformStore(path)) as upgraded:
-            self.assertEqual(upgraded.SCHEMA_VERSION,'61');self.assertEqual(path.stat().st_ino,inode)
+            self.assertEqual(upgraded.SCHEMA_VERSION,'62');self.assertEqual(path.stat().st_ino,inode)
             after=self.snapshot(upgraded.db)
             self.assertEqual({name:after[name] for name in before if name!='platform_meta'},{name:rows for name,rows in before.items() if name!='platform_meta'})
-            self.assertEqual(set(after)-set(before),{'read_payload_meta','read_body_payloads'})
+            self.assertEqual(set(after)-set(before),{'read_payload_meta','read_body_payloads','read_evidence_meta','read_evidence_generation','read_evidence_payloads'})
             self.assertEqual(upgraded.db.execute('PRAGMA foreign_key_check').fetchall(),[])
             self.assertEqual(upgraded.read_payload_startup_status['state'],'unready')
 

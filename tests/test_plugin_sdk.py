@@ -99,5 +99,5 @@ class SDKTests(unittest.TestCase):
             current=PluginRegistry(upgraded).get(self.owner,self.scope,plugin_id='git');self.assertEqual(current['revision'],1);self.assertFalse(current['review_required']);self.assertEqual(current['grants'],['repository.read'])
             self.assertEqual(upgraded.db.execute('PRAGMA foreign_key_check').fetchall(),[])
             self.assertEqual(upgraded.db.execute('PRAGMA integrity_check').fetchone()[0],'ok')
-            self.assertEqual(upgraded.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()[0],'61')
+            self.assertEqual(upgraded.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()[0],'62')
         finally:upgraded.close()

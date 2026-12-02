@@ -119,7 +119,7 @@ class PinTests(RetrievalTests):
         finally:db.close()
         reopened=PlatformStore(path)
         try:
-            self.assertEqual(reopened.SCHEMA_VERSION,'61')
+            self.assertEqual(reopened.SCHEMA_VERSION,'62')
             self.assertEqual(reopened.db.execute('SELECT count(*) FROM assertions').fetchone()[0],1)
             self.assertEqual(reopened.db.execute('SELECT count(*) FROM context_pin_heads').fetchone()[0],0)
         finally:reopened.close()

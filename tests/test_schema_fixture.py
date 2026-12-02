@@ -12,7 +12,19 @@ EVIDENCE_TASK_OBJECTS={'evidence_task_epoch','evidence_task_targets'}
 
 READ_PAYLOAD_OBJECTS={'read_payload_meta','read_body_payloads','sqlite_autoindex_read_body_payloads_1','read_payload_canonical_dirty','read_payload_insert_dirty','read_payload_update_dirty','read_payload_delete_dirty'}
 
+READ_EVIDENCE_TABLES={'read_evidence_meta','read_evidence_generation','read_evidence_payloads'}
+READ_EVIDENCE_OBJECTS=READ_EVIDENCE_TABLES|{'sqlite_autoindex_read_evidence_payloads_1'}|{
+    'read_evidence_track_'+table+'_'+operation for table in ('assertion_revisions','assertion_evidence','evidence_contributions','evidence_contribution_withdrawals') for operation in ('insert','update','delete')
+}|{'read_evidence_'+kind+'_'+operation+'_dirty' for kind in ('payload','generation') for operation in ('insert','update','delete')}
+
+def without_read_evidence_schema(connection):
+    for name, in connection.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'read_evidence_%'").fetchall():
+        connection.execute('DROP TRIGGER '+name)
+    for name in READ_EVIDENCE_TABLES:connection.execute('DROP TABLE IF EXISTS '+name)
+    connection.execute("DELETE FROM platform_meta WHERE key='migration_62_digest'")
+
 def without_read_payload_schema(connection):
+    without_read_evidence_schema(connection)
     for name in ('read_payload_canonical_dirty','read_payload_insert_dirty','read_payload_update_dirty','read_payload_delete_dirty'):
         connection.execute('DROP TRIGGER IF EXISTS '+name)
     connection.execute('DROP TABLE IF EXISTS read_body_payloads')
