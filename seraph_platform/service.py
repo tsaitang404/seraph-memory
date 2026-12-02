@@ -48,7 +48,7 @@ class Credential:
 
 class ToolService:
     def __init__(self, store, credentials, *, model_transport=None,legacy_http_bindings=None,
-                 trilium_resolver=None,trilium_read_enabled=False,trilium_write_enabled=False,gateway_routing_enabled=False,gateway_resolver=None,gateway_client_factory=None,gateway_timeout=60,gateway_cleanup_timeout=2,credential_lookup=None,lexical_index_enabled=False,read_connections=0,read_execution_slots=0,l2_result_projection=False,prepared_bodies=False):
+                 trilium_resolver=None,trilium_read_enabled=False,trilium_write_enabled=False,gateway_routing_enabled=False,gateway_resolver=None,gateway_client_factory=None,gateway_timeout=60,gateway_cleanup_timeout=2,credential_lookup=None,lexical_index_enabled=False,read_connections=0,read_execution_slots=0,l2_result_projection=False,prepared_bodies=False,l2_source_refresh=False):
         if type(lexical_index_enabled) is not bool:raise ValueError('Explicit boolean lexical index switch required')
         if type(read_connections) is not int or not 0<=read_connections<=10:raise ValueError('Use 0..10 read connections')
         if type(read_execution_slots) is not int or not 0<=read_execution_slots<=read_connections:raise ValueError('Use 0..read_connections execution slots')
@@ -56,6 +56,9 @@ class ToolService:
             raise ValueError('L2 result projection requires an explicit native reader host opt-in.')
         if type(prepared_bodies) is not bool or (prepared_bodies and not read_connections and not getattr(store,'_reader',False)):
             raise ValueError('Prepared body reads require an explicit native reader host opt-in.')
+        if (type(l2_source_refresh) is not bool or l2_source_refresh and (lexical_index_enabled or l2_result_projection or not read_connections and not getattr(store,'_reader',False))):
+            raise ValueError('L2 source refresh requires an exclusive native reader host opt-in.')
+        self.l2_source_refresh=l2_source_refresh
         self.prepared_bodies=prepared_bodies
         self.l2_result_projection=l2_result_projection
         self.read_execution_slots=read_execution_slots
@@ -75,7 +78,7 @@ class ToolService:
         self.legacy_http=LegacyHTTP(store,self.credentials,legacy_http_bindings) if legacy_http_bindings is not None else None
         from .maintenance import ScopeMaintenance
         self.maintenance = ScopeMaintenance(store)
-        self.retrieval = Retrieval(store,candidate_index=self.lexical_index,result_projection=l2_result_projection and getattr(store,'_reader',False),prepared_bodies=prepared_bodies and getattr(store,'_reader',False))
+        self.retrieval = Retrieval(store,candidate_index=self.lexical_index,result_projection=l2_result_projection and getattr(store,'_reader',False),prepared_bodies=prepared_bodies and getattr(store,'_reader',False),source_refresh=l2_source_refresh and getattr(store,'_reader',False))
         from .evidence_withdrawals import EvidenceWithdrawals
         self.evidence_withdrawals=EvidenceWithdrawals(store)
         from .conflicts import KnowledgeConflicts

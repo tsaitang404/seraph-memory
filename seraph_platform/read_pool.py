@@ -19,7 +19,7 @@ class ReadServicePool:
     def _new(self):
         from .service import ToolService
         reader=self.service.store.open_reader()
-        try:return reader,ToolService(reader,[],lexical_index_enabled=self.service.lexical_index_enabled,l2_result_projection=self.service.l2_result_projection,prepared_bodies=self.service.prepared_bodies)
+        try:return reader,ToolService(reader,[],lexical_index_enabled=self.service.lexical_index_enabled,l2_result_projection=self.service.l2_result_projection,prepared_bodies=self.service.prepared_bodies,l2_source_refresh=self.service.l2_source_refresh)
         except BaseException:reader.close();raise
 
     @contextmanager
@@ -45,7 +45,10 @@ class ReadServicePool:
                     except sqlite3.Error:healthy=False
                     with self._lock:
                         if not self._closed and healthy:self._idle.append(entry);entry=None
-                    if entry is not None:reader.db.close()
+                    if entry is not None:
+                        slot=getattr(getattr(entry[1],'retrieval',None),'_source_refresh',None)
+                        if slot is not None:slot.discard()
+                        reader.db.close()
             finally:
                 if executing:self._execution.release()
                 self._slots.release()
@@ -62,4 +65,7 @@ class ReadServicePool:
         # Never close an active connection from another thread. Leased entries
         # close on return; server shutdown normally drains handlers first.
         with self._lock:self._closed=True;idle=self._idle;self._idle=[]
-        for reader,_ in idle:reader.close()
+        for reader,service in idle:
+            slot=getattr(getattr(service,'retrieval',None),'_source_refresh',None)
+            if slot is not None:slot.discard()
+            reader.close()

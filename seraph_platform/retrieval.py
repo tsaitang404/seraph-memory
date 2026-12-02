@@ -148,8 +148,14 @@ class _StructuralRows:
 
 
 class Retrieval:
-    def __init__(self, store, *, candidate_index=None, structural_batch=False, result_projection=False, prepared_bodies=False):
+    def __init__(self, store, *, candidate_index=None, structural_batch=False, result_projection=False, prepared_bodies=False, source_refresh=False):
         self.store = store
+        if (type(source_refresh) is not bool or source_refresh and (not getattr(store,'_reader',False) or result_projection or candidate_index is not None)):
+            raise ValueError('Source refresh requires an exclusive native reader opt-in without another projection or candidate index.')
+        self._source_refresh=None
+        if source_refresh:
+            from .read_l2_refresh_slot import SourceRefreshSlot
+            self._source_refresh=SourceRefreshSlot()
         if type(prepared_bodies) is not bool or (prepared_bodies and not getattr(store,'_reader',False)):
             raise ValueError('Prepared body reads require an explicit native read-only reader opt-in.')
         self.prepared_bodies=prepared_bodies
@@ -191,6 +197,8 @@ class Retrieval:
                     fail('CURSOR_STALE', 'Query or knowledge changed; restart pagination.')
                 offset = page['offset']
             projection=None;version=None;windows=[]
+            if self._source_refresh is not None and layer=='L2':
+                projection=self._source_refresh.get(self,session,scope_id,query=query,query_digest=query_digest,min_confidence=min_confidence)
             if self._projection is not None and layer=='L2':
                 from .reader_version import ReaderDatabaseVersion
                 version=ReaderDatabaseVersion.capture(self.store)
@@ -200,7 +208,9 @@ class Retrieval:
                 try:
                     items=projection.page(offset,limit);total=projection.record_count;result_hash=projection.result_hash
                 except ProjectionUnavailable:
-                    self._projection.decode_failed((session.principal_id,query_digest));projection=None
+                    if self._source_refresh is not None:self._source_refresh.discard()
+                    else:self._projection.decode_failed((session.principal_id,query_digest))
+                    projection=None
             if projection is None:
                 if version is None:found=self._eligible(session,scope_id,layer,min_confidence,terms,_defer_prepared_body=self.prepared_bodies)
                 else:found=self._eligible(session,scope_id,layer,min_confidence,terms,_time_windows=windows,_defer_prepared_body=self.prepared_bodies)
