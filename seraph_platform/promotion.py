@@ -50,6 +50,28 @@ class _AssertionRead:
         return None
 
 
+def _independent_groups(candidates):
+    """Coalesce source copies and ancestry by tokens without pairwise scans."""
+    parents=list(range(len(candidates)));tokens={}
+    def root(index):
+        while parents[index]!=index:
+            parents[index]=parents[parents[index]];index=parents[index]
+        return index
+    for index,candidate in enumerate(candidates):
+        keys=[('family',candidate['family']),('hash',candidate['content_hash'])]
+        keys.extend(('family',value) for value in candidate['ancestor_families'])
+        keys.extend(('root',value) for value in candidate['roots'])
+        for key in keys:
+            if key in tokens:
+                left,right=root(index),root(tokens[key])
+                if left!=right:parents[left]=right
+            else:tokens[key]=index
+    groups={}
+    for index,candidate in enumerate(candidates):
+        groups.setdefault(root(index),set()).add(candidate['source_id'])
+    return sorted(sorted(members) for members in groups.values())
+
+
 class Promotion:
     def __init__(self,store):self.store=store;self.trust=EvidenceTrust(store);self.queue=JobQueue(store)
 
@@ -152,23 +174,7 @@ class Promotion:
                 if reason:
                     excluded.append({'source_id':sid,'reason':reason});continue
                 eligible.append(candidate)
-            # Connected components coalesce copies, same-family claims and canonical ancestors.
-            groups=[]
-            for candidate in eligible:
-                tokens={('family',candidate['family']),('hash',candidate['content_hash'])}|{('family',family) for family in candidate['ancestor_families']}|{('root',root) for root in candidate['roots']}
-                merged={candidate['source_id']};remaining=[]
-                for members,keys in groups:
-                    if keys&tokens:merged|=members;tokens|=keys
-                    else:remaining.append((members,keys))
-                # A new bridge may join groups inspected before its tokens expanded.
-                changed=True
-                while changed:
-                    changed=False;next_groups=[]
-                    for members,keys in remaining:
-                        if keys&tokens:merged|=members;tokens|=keys;changed=True
-                        else:next_groups.append((members,keys))
-                    remaining=next_groups
-                groups=remaining+[(merged,tokens)]
+            groups=_independent_groups(eligible)
             if len(groups)<rules['min_independent_sources']:reasons.append('INDEPENDENT_EVIDENCE_REQUIRED')
             from .promotion_conflicts import PromotionConflicts,REASON
             structural=PromotionConflicts(self.store).check(session,scope_id,record,_source_checks=_source_checks,_policy_snapshot=_policy_snapshot,_structural_rows=_structural_rows)
@@ -178,7 +184,7 @@ class Promotion:
                     'engine':'guarded-promotion-v2','structural_conflicts':structural,'policy_values':rules,'verification_policy_revision':verification_policy['revision'],
                     'enabled':rules['enabled'],'ready':not reasons,'reasons':sorted(set(reasons)),
                     'review_revision':review['revision'] if review else 0,'effective_min_confidence':threshold,
-                    'independent_sources':len(groups),'groups':sorted(sorted(members) for members,_ in groups),
+                    'independent_sources':len(groups),'groups':groups,
                     'eligible_sources':eligible,'excluded_sources':excluded,'identities':identities}
 
     def apply(self,session,scope_id,assertion_id):
