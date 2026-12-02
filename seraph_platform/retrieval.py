@@ -107,8 +107,12 @@ class _StructuralRows:
 
 
 class Retrieval:
-    def __init__(self, store, *, candidate_index=None, structural_batch=False):
+    def __init__(self, store, *, candidate_index=None, structural_batch=False, result_projection=False):
         self.store = store
+        if type(result_projection) is not bool or (result_projection and not getattr(store,'_reader',False)):
+            raise ValueError('Result projections require an explicit native read-only reader opt-in.')
+        from .retrieval_projection import L2ResultProjections
+        self._projection = L2ResultProjections() if result_projection else None
         if type(structural_batch) is not bool:raise ValueError('Structural batch opt-in must be boolean.')
         self.structural_batch=structural_batch
         if candidate_index is not None and getattr(candidate_index,'store',None) is not store:
@@ -142,15 +146,27 @@ class Retrieval:
                 if page['query_digest'] != query_digest or page['watermark'] != watermark:
                     fail('CURSOR_STALE', 'Query or knowledge changed; restart pagination.')
                 offset = page['offset']
-            found = self._eligible(session,scope_id,layer,min_confidence,terms)
-            found.sort(key=lambda r: (-r['score'], r['assertion_id']))
-            result_hash = results_digest(found)
+            projection=None;version=None;windows=[]
+            if self._projection is not None and layer=='L2':
+                from .reader_version import ReaderDatabaseVersion
+                version=ReaderDatabaseVersion.capture(self.store)
+                projection=self._projection.get((session.principal_id,query_digest),version,self.store.clock())
+            if projection is None:
+                if version is None:found=self._eligible(session,scope_id,layer,min_confidence,terms)
+                else:found=self._eligible(session,scope_id,layer,min_confidence,terms,_time_windows=windows)
+                found.sort(key=lambda r: (-r['score'], r['assertion_id']))
+                result_hash = results_digest(found)
+                total=len(found);items=found[offset:offset+limit]
+                if version is not None and len(windows)==1:
+                    self._projection.put((session.principal_id,query_digest),version,windows[0],found,result_hash)
+            else:
+                result_hash=projection.result_hash;total=len(projection.records);items=projection.page(offset,limit)
             if page is not None and page['results_digest'] != result_hash:
                 fail('CURSOR_STALE', 'Eligible knowledge changed; restart pagination.')
             next_cursor = None
-            if offset + limit < len(found):
+            if offset + limit < total:
                 next_cursor = base64.urlsafe_b64encode(json.dumps({'offset': offset+limit, 'watermark': watermark, 'query_digest': query_digest, 'results_digest': result_hash}, sort_keys=True).encode()).decode()
-            return {'items': found[offset:offset+limit], 'total': len(found), 'next_cursor': next_cursor,
+            return {'items': items, 'total': total, 'next_cursor': next_cursor,
                     'watermark': watermark, 'method': 'lexical', 'layer': layer}
 
 
@@ -226,7 +242,7 @@ class Retrieval:
             params=(candidates_json,scope_id,scope_id)
         return {r['id']:r['name'] for r in self.store.db.execute(sql,params)}
 
-    def _eligible(self, session, scope_id, layer, min_confidence, terms=None, *, _promotion_conflicts=False, _subject_id=None, _assertion_id=None, _source_checks=None, _exclude_assertion_id=None, _structural_rows=None):
+    def _eligible(self, session, scope_id, layer, min_confidence, terms=None, *, _promotion_conflicts=False, _subject_id=None, _assertion_id=None, _source_checks=None, _exclude_assertion_id=None, _structural_rows=None, _time_windows=None):
         self.store._authorize(session,scope_id,'read')
         from .trust import EvidenceTrust
         trust=EvidenceTrust(self.store)
@@ -258,6 +274,7 @@ class Retrieval:
         # Semantic and structural scans do not match or score lexical terms.
         names=self._entity_names(scope_id,candidates_json) if terms is not None else {}
         validity = TemporalEligibility(self.store.clock())
+        if _time_windows is not None:_time_windows.append(validity)
         found = [];examined=0
         # Reuse only within this transaction snapshot, never across searches.
         # Share with child structural checks, not with another top-level call.

@@ -23,6 +23,27 @@ class ReadPoolTests(unittest.TestCase):
         h.store.accept(h.owner,h.scope,self.fact['assertion_id'],assertion_revision=1,expected_assertion_revision=1,
             expected_acceptance_revision=0,reason='Synthetic acceptance',operation_id='accept')
         CanonicalLexicalIndex(h.store).rebuild()
+    def test_native_projection_opt_in_reaches_bound_http_tool_and_rechecks_expiry(self):
+        h=self.h;h.stop();credentials=h.service.credentials
+        h.service=ToolService(h.store,credentials,read_connections=1,l2_result_projection=True)
+        h.server=local_server(h.service);h.thread=Thread(target=h.server.serve_forever,kwargs={'poll_interval':.01},daemon=True);h.thread.start()
+        first=self.read();self.assertEqual(first[0],200)
+        self.assertEqual(self.read(),first)
+        reader,service=h.service.read_pool._idle[0];stats=service.retrieval._projection.statistics()
+        self.assertEqual(stats['hits'],1);self.assertEqual(stats['misses'],1)
+        h.store.record_source(h.owner,h.scope,system='synthetic',external_id='one',content='Updated synthetic source',expected_revision=1,operation_id='http-projection-source')
+        self.assertEqual(self.read()[1]['result']['total'],0)
+        self.assertEqual(service.retrieval._projection.statistics()['version_invalidations'],1)
+        before=service.retrieval._projection.statistics();h.now+=4000
+        self.assertEqual(self.read()[0],401);self.assertEqual(service.retrieval._projection.statistics(),before)
+        self.assertEqual(reader.db.total_changes,0)
+
+    def test_projection_host_switch_is_explicit_and_requires_a_reader_runtime(self):
+        self.assertIsNone(self.h.service.retrieval._projection)
+        self.assertEqual(self.h.call('memory_search',query='unique-needle',result_projection=True)[0],400)
+        for kwargs in [{'l2_result_projection':True},{'l2_result_projection':1,'read_connections':1}]:
+            with self.assertRaises(ValueError):ToolService(self.h.store,[],**kwargs)
+
     def read(self):return self.h.call('memory_search',query='unique-needle')
     def gate(self):
         entered=Event();overlap=Event();release=Event();lock=Lock();state={'active':0,'peak':0,'stores':[]};original=Retrieval._eligible

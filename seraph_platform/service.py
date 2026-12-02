@@ -48,10 +48,13 @@ class Credential:
 
 class ToolService:
     def __init__(self, store, credentials, *, model_transport=None,legacy_http_bindings=None,
-                 trilium_resolver=None,trilium_read_enabled=False,trilium_write_enabled=False,gateway_routing_enabled=False,gateway_resolver=None,gateway_client_factory=None,gateway_timeout=60,gateway_cleanup_timeout=2,credential_lookup=None,lexical_index_enabled=False,read_connections=0,read_execution_slots=0):
+                 trilium_resolver=None,trilium_read_enabled=False,trilium_write_enabled=False,gateway_routing_enabled=False,gateway_resolver=None,gateway_client_factory=None,gateway_timeout=60,gateway_cleanup_timeout=2,credential_lookup=None,lexical_index_enabled=False,read_connections=0,read_execution_slots=0,l2_result_projection=False):
         if type(lexical_index_enabled) is not bool:raise ValueError('Explicit boolean lexical index switch required')
         if type(read_connections) is not int or not 0<=read_connections<=10:raise ValueError('Use 0..10 read connections')
         if type(read_execution_slots) is not int or not 0<=read_execution_slots<=read_connections:raise ValueError('Use 0..read_connections execution slots')
+        if type(l2_result_projection) is not bool or (l2_result_projection and not read_connections and not getattr(store,'_reader',False)):
+            raise ValueError('L2 result projection requires an explicit native reader host opt-in.')
+        self.l2_result_projection=l2_result_projection
         self.read_execution_slots=read_execution_slots
         self.store = store
         self.read_connections=read_connections
@@ -69,7 +72,7 @@ class ToolService:
         self.legacy_http=LegacyHTTP(store,self.credentials,legacy_http_bindings) if legacy_http_bindings is not None else None
         from .maintenance import ScopeMaintenance
         self.maintenance = ScopeMaintenance(store)
-        self.retrieval = Retrieval(store,candidate_index=self.lexical_index)
+        self.retrieval = Retrieval(store,candidate_index=self.lexical_index,result_projection=l2_result_projection and getattr(store,'_reader',False))
         from .evidence_withdrawals import EvidenceWithdrawals
         self.evidence_withdrawals=EvidenceWithdrawals(store)
         from .conflicts import KnowledgeConflicts
