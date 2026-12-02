@@ -172,12 +172,16 @@ class L2ResultProjections:
         except (zlib.error,ValueError):compressor=zlib.compressobj(_COMPRESSION_LEVEL,zdict=dictionary)
         return compressor.compress(data)+compressor.flush()
 
-    def put(self, key, version, validity, records):
+    def put(self, key, version, validity, records, *, _block_facts=None):
         iterator=iter(records)
-        return self._put_batches(key,version,validity,iter(lambda:list(islice(iterator,64)),[]))
+        return self._put_batches(key,version,validity,iter(lambda:list(islice(iterator,64)),[]),_block_facts=_block_facts)
 
-    def _put_batches(self, key, version, validity, batches):
+    def _put_batches(self, key, version, validity, batches, *, _block_facts=None):
         """Encode already revalidated records; block boundaries confer no authority."""
+        if _block_facts is not None:
+            from .read_result_proofs import EncodedBlockFacts
+            if type(_block_facts) is not EncodedBlockFacts:raise ValueError('Use the native encoded-facts builder.')
+            _block_facts._begin()
         if not version.active():return None
         if self._version is not None and not version.matches_prior(self._version):self.clear()
         hint=self._rebuild_hint[1] if self._rebuild_hint is not None and self._rebuild_hint[0]==key else None
@@ -202,6 +206,7 @@ class L2ResultProjections:
             raw=encode_result_batch(batch,encoder).encode('utf-8');raw_length=len(raw)
             if raw_length>_MAX_RAW_BLOCK:
                 self._oversized+=1;return None
+            if _block_facts is not None:_block_facts.observe(raw,batch)
             if count:result.update(b',')
             result.update(raw[1:-1]);count+=len(batch);lengths.append(raw_length);offsets.append(count)
             if codec=='json':
@@ -230,6 +235,7 @@ class L2ResultProjections:
                 encoded.append(data)
         result.update(b']')
         entry=_Projection(version,validity.evaluated_at,validity.next_transition,tuple(encoded),count,result.hexdigest(),cost,codec,dictionary,tuple(lengths),tuple(offsets))
+        if _block_facts is not None:_block_facts._bind(entry)
         if key in self._entries:self._bytes-=self._entries.pop(key).cost
         while self._entries and (len(self._entries)>=self.max_entries or self._bytes+cost>self.max_bytes):
             _,old=self._entries.popitem(last=False);self._bytes-=old.cost

@@ -130,7 +130,8 @@ class L2SourceRefreshTests(unittest.TestCase):
 
     def test_optional_block_facts_unavailable_uses_complete_merge_fallback(self):
         from seraph_platform.read_result_proofs import ResultBlockProofs
-        with patch.object(ResultBlockProofs,'capture',return_value=None):
+        from seraph_platform.read_result_proofs import EncodedBlockFacts
+        with patch.object(EncodedBlockFacts,'finish',return_value=None):
             old=self.capture();self.assertIsNone(old.block_proofs);self.advance()
             with self.reader.transaction(read_only=True):
                 current=old.refresh(self.f.agent);self.assertIsNotNone(current);self.assert_full(current)

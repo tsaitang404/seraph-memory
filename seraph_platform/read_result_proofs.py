@@ -111,3 +111,54 @@ class ResultBlockProofs:
             if first is None:first=key
             last=key;values.append(identifier_fingerprint(key[1]))
         return _BlockFacts(data,len(raw),hashlib.sha256(raw).digest(),first,last,values.tobytes(),len(rows))
+
+
+class EncodedBlockFacts:
+    """Single-use facts from native records and their actual canonical encoding.
+
+    The encoder computes the whole digest; this builder checks ordering and ID
+    uniqueness without decoding the same body again. Not an eligibility proof.
+    """
+    def __init__(self,*,max_bytes=4*1024*1024,max_work_bytes=16*1024*1024):
+        if (type(max_bytes) is not int or not 512<=max_bytes<=16*1024*1024
+            or type(max_work_bytes) is not int or not 512<=max_work_bytes<=64*1024*1024):raise ValueError('Use bounded encoded block facts.')
+        self.max_bytes=max_bytes;self.max_work_bytes=max_work_bytes;self._facts=[];self._seen=set();self._cost=512
+        self._work=512+sys.getsizeof(self._seen);self._seen_size=sys.getsizeof(self._seen);self._closed=False;self._started=False;self._projection=None
+
+    def _disable(self):self._facts=None;self._seen=None
+
+    def _begin(self):
+        if self._started or self._closed:raise ValueError('Encoded block facts are single-use.')
+        self._started=True
+
+    def _bind(self,projection):
+        if not self._started or self._closed or self._projection is not None:raise ValueError('Bind facts to one encoder result.')
+        self._projection=projection
+
+    def observe(self,raw,records):
+        if self._closed or not self._started or self._projection is not None:raise ValueError('Encoded block facts are single-use.')
+        if self._facts is None:return
+        try:fact=ResultBlockProofs._from_records(b'',raw,records)
+        except (ProjectionUnavailable,ValueError,TypeError):self._disable();return
+        if self._facts and self._facts[-1].last>=fact.first:self._disable();return
+        for value in memoryview(fact.fingerprints).cast('Q'):
+            if value in self._seen:self._disable();return
+            self._seen.add(value);size=sys.getsizeof(self._seen)
+            self._work+=sys.getsizeof(value)+size-self._seen_size;self._seen_size=size
+            if self._work+len(raw)>self.max_work_bytes:self._disable();return
+        self._cost+=ResultBlockProofs._cost(fact)
+        if self._cost>self.max_bytes:self._disable();return
+        self._facts.append(fact)
+
+    def finish(self,projection):
+        if self._closed:raise ValueError('Encoded block facts are single-use.')
+        self._closed=True;self._seen=None
+        if self._facts is None or type(projection) is not _Projection or projection is not self._projection:return None
+        bounds=projection._validated_offsets()
+        if len(self._facts)!=len(projection.batches):return None
+        from dataclasses import replace
+        facts=[]
+        for index,(fact,data) in enumerate(zip(self._facts,projection.batches)):
+            if type(data) is not bytes or fact.raw_size!=projection.raw_lengths[index] or fact.count!=bounds[index+1]-bounds[index]:return None
+            facts.append(replace(fact,data=data))
+        return ResultBlockProofs(projection,tuple(facts),self._cost)

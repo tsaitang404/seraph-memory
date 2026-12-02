@@ -6,7 +6,7 @@ from .retrieval_projection import L2ResultProjections,ProjectionUnavailable
 from .reader_version import ReaderDatabaseVersion
 from .read_source_impact import SourceEvidenceDependencies
 from .read_result_merge import merge_revalidated
-from .read_result_proofs import ResultBlockProofs
+from .read_result_proofs import EncodedBlockFacts
 
 
 @dataclass(frozen=True,slots=True)
@@ -39,9 +39,10 @@ class L2SourceRefresh:
         if len(windows)!=1 or not windows[0].time_unchanged(api.store.clock()):return None
         version=ReaderDatabaseVersion.capture(api.store)
         if not version.matches_prior(dependencies.observation.mutations.version):return None
-        projection=cache.put('internal',version,windows[0],records)
+        builder=EncodedBlockFacts()
+        projection=cache.put('internal',version,windows[0],records,_block_facts=builder)
         if projection is None:return None
-        proofs=ResultBlockProofs.capture(projection)
+        proofs=builder.finish(projection)
         if not windows[0].time_unchanged(api.store.clock()):return None
         return cls(api,scope_id,session.principal_id,terms,min_confidence,(api.structural_batch,api.prepared_bodies),dependencies,projection,max_bytes,proofs)
 
