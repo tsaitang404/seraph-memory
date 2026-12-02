@@ -199,6 +199,68 @@ class ProjectionTests(unittest.TestCase):
                 self.assertEqual(cache.statistics()['entries'],1)
         self.assertEqual(self.reader.db.total_changes,0)
 
+    def editable_blocks(self, budget):
+        from seraph_platform.reader_version import ReaderDatabaseVersion
+        from seraph_platform.retrieval_time import TemporalEligibility
+        rows=[{'id':i,'body':{'text':'中文'*1000}} for i in range(129)]
+        cache=L2ResultProjections(max_bytes=budget)
+        with self.reader.transaction(read_only=True):
+            entry=cache.put(('fixture','editable'),ReaderDatabaseVersion.capture(self.reader),TemporalEligibility(self.reader.clock()),rows)
+        self.assertIsNotNone(entry)
+        return cache,rows,entry
+
+    def test_block_edit_reuses_neighbors_and_preserves_digest_pages_and_original_certificate(self):
+        from seraph_platform.retrieval import results_digest
+        for budget in (16384,1024*1024):
+            cache,rows,old=self.editable_blocks(budget)
+            replacements={0:rows[1:64],1:[{'id':64,'body':{'text':'Synthetic corrected block'}}]}
+            expected=rows[1:64]+replacements[1]+rows[128:]
+            with patch.object(L2ResultProjections,'_compress',wraps=L2ResultProjections._compress) as compress:
+                edited=old._rewrite_blocks(replacements,max_bytes=budget)
+            self.assertEqual(compress.call_count,2 if old.codec=='zlib' else 0)
+            self.assertIs(edited.batches[2],old.batches[2]);self.assertIs(edited.version,old.version)
+            self.assertEqual((edited.evaluated_at,edited.next_transition),(old.evaluated_at,old.next_transition))
+            self.assertFalse(edited.version.active());self.assertEqual(edited.result_hash,results_digest(expected))
+            self.assertEqual(edited.record_count,len(expected));self.assertEqual(edited.record_offsets,(0,63,64,65))
+            for offset in range(67):self.assertEqual(edited.page(offset,100),expected[offset:offset+100])
+            self.assertIs(cache._entries[('fixture','editable')],old);self.assertEqual(old.page(0,100),rows[:100])
+            self.assertLessEqual(edited.cost,budget);self.assertEqual(self.reader.db.total_changes,0)
+
+    def test_block_edit_empty_result_invalid_input_and_budget_failure_do_not_publish(self):
+        from seraph_platform.retrieval import results_digest
+        for budget in (16384,1024*1024):
+            cache,rows,old=self.editable_blocks(budget)
+            edited=old._rewrite_blocks({0:[],1:[],2:[]},max_bytes=budget)
+            self.assertEqual(edited.record_offsets,(0,));self.assertEqual(edited.record_count,0)
+            self.assertEqual(edited.page(0,100),[]);self.assertEqual(edited.result_hash,results_digest([]))
+            for replacements in ({-1:[]},{True:[]},{3:[]},{0:[{}]*65},{0:'invalid'}):
+                with self.assertRaises(ValueError):old._rewrite_blocks(replacements,max_bytes=budget)
+            with self.assertRaises(ValueError):old._rewrite_blocks({0:[{'score':float('nan')}]},max_bytes=budget)
+            self.assertIsNone(old._rewrite_blocks({},max_bytes=1))
+            self.assertIs(cache._entries[('fixture','editable')],old);self.assertEqual(old.page(0,100),rows[:100])
+
+    def test_block_edit_rejects_corrupt_untouched_stream_or_boundaries(self):
+        from dataclasses import replace
+        from seraph_platform.retrieval_projection import ProjectionUnavailable
+        cache,rows,old=self.editable_blocks(16384)
+        for bad in (replace(old,batches=(*old.batches[:2],b'invalid')),replace(old,record_offsets=(0,)),replace(old,codec='unknown')):
+            with self.assertRaises(ProjectionUnavailable):bad._rewrite_blocks({0:rows[:10]},max_bytes=16384)
+        self.assertIs(cache._entries[('fixture','editable')],old)
+
+    def test_random_block_replacements_match_complete_canonical_encoding(self):
+        import random
+        from seraph_platform.retrieval import results_digest
+        rng=random.Random(921)
+        for budget in (16384,1024*1024):
+            _,rows,old=self.editable_blocks(budget)
+            for _ in range(20):
+                replacements={index:[{'id':index*64+n,'body':{'text':'Synthetic replacement '+str(n)}} for n in range(rng.randrange(65))] for index in range(3) if rng.choice((True,False))}
+                expected=[row for index in range(3) for row in replacements.get(index,rows[index*64:(index+1)*64])]
+                edited=old._rewrite_blocks(replacements,max_bytes=budget)
+                self.assertIsNotNone(edited);self.assertEqual(edited.result_hash,results_digest(expected))
+                for offset in (0,1,63,64,65,max(0,len(expected)-1),len(expected)):
+                    for limit in (1,10,100):self.assertEqual(edited.page(offset,limit),expected[offset:offset+limit])
+
     def test_invalid_variable_block_offsets_fail_closed(self):
         from dataclasses import replace
         from seraph_platform.retrieval_projection import ProjectionUnavailable

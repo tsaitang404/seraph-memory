@@ -5,7 +5,7 @@ first authorize inside the current managed snapshot and supply its observation.
 """
 from collections import Counter, OrderedDict
 from bisect import bisect_left, bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import json
 import hashlib
@@ -58,14 +58,58 @@ class _Projection:
         except (zlib.error,ValueError,TypeError,IndexError):
             raise ProjectionUnavailable('Projection decode failed.') from None
 
+    def _validated_offsets(self):
+        bounds=self.record_offsets
+        if (type(self.record_count) is not int or self.record_count<0
+            or type(bounds) is not tuple or len(bounds)!=len(self.batches)+1 or not bounds
+            or bounds[0]!=0 or bounds[-1]!=self.record_count or any(type(value) is not int for value in bounds)
+            or any(not 1<=end-start<=64 for start,end in zip(bounds,bounds[1:]))):
+            raise ProjectionUnavailable('Projection block offsets are unavailable.')
+        return bounds
+
+    def _rewrite_blocks(self, replacements, *, max_bytes):
+        """Pure byte editing, never a new snapshot or permission certificate.
+
+        Preserve the original version/time interval. No cache is published;
+        callers still owe complete eligibility and global ordering proofs.
+        """
+        if type(max_bytes) is not int or not 1<=max_bytes<=64*1024*1024:
+            raise ValueError('Use bounded native projection budgets.')
+        bounds=self._validated_offsets()
+        if (type(replacements) is not dict or any(type(index) is not int or not 0<=index<len(self.batches) for index in replacements)
+            or any(type(rows) not in (list,tuple) or len(rows)>64 for rows in replacements.values())):
+            raise ValueError('Use existing block indices and bounded replacement records.')
+        if self.codec not in ('json','zlib'):raise ProjectionUnavailable('Unknown projection codec.')
+        encoder=json.JSONEncoder(ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False)
+        from .read_result_encoding import encode_result_batch
+        blocks=[];lengths=[];offsets=[0];count=0
+        cost=512+(sys.getsizeof(self.dictionary) if self.codec=='zlib' else 0)
+        if cost>max_bytes:return None
+        result=hashlib.sha256();result.update(b'[');template=None
+        for index in range(len(self.batches)):
+            if index in replacements:
+                rows=replacements[index]
+                if not rows:continue
+                raw=encode_result_batch(rows,encoder).encode('utf-8');size=len(rows)
+                if len(raw)>_MAX_RAW_BLOCK:return None
+                if self.codec=='zlib':
+                    if template is None:template=zlib.compressobj(_COMPRESSION_LEVEL,zdict=self.dictionary)
+                    data=L2ResultProjections._compress(raw,self.dictionary,template=template)
+                else:data=raw
+            else:
+                raw=self.raw_block(index);data=self.batches[index];size=bounds[index+1]-bounds[index]
+            cost+=L2ResultProjections._cost(data,len(raw))
+            if cost>max_bytes:return None
+            if count:result.update(b',')
+            result.update(raw[1:-1]);count+=size
+            blocks.append(data);lengths.append(len(raw));offsets.append(count)
+        result.update(b']')
+        return replace(self,batches=tuple(blocks),raw_lengths=tuple(lengths),record_offsets=tuple(offsets),record_count=count,result_hash=result.hexdigest(),cost=cost)
+
     def page(self, offset, limit):
         decoded=[]
         try:
-            bounds=self.record_offsets
-            if (len(bounds)!=len(self.batches)+1 or not bounds or bounds[0]!=0
-                or bounds[-1]!=self.record_count or any(type(value) is not int for value in bounds)
-                or any(not 1<=end-start<=64 for start,end in zip(bounds,bounds[1:]))):
-                raise ValueError('Block record offsets')
+            bounds=self._validated_offsets()
             if offset>=self.record_count:return []
             first=bisect_right(bounds,offset)-1
             last=bisect_left(bounds,min(self.record_count,offset+limit))
