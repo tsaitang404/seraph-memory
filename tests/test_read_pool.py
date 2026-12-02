@@ -23,6 +23,44 @@ class ReadPoolTests(unittest.TestCase):
         h.store.accept(h.owner,h.scope,self.fact['assertion_id'],assertion_revision=1,expected_assertion_revision=1,
             expected_acceptance_revision=0,reason='Synthetic acceptance',operation_id='accept')
         CanonicalLexicalIndex(h.store).rebuild()
+    def test_ten_prepared_http_snapshots_survive_overlapping_source_commit_then_invalidate(self):
+        from seraph_platform.read_payload_index import ReadPayloadIndex
+        from seraph_platform.read_evidence_index import ReadEvidenceIndex
+        h=self.h;h.stop();credentials=h.service.credentials
+        ReadPayloadIndex(h.store).rebuild();identities=ReadEvidenceIndex(h.store);identities.rebuild()
+        h.service=ToolService(h.store,credentials,read_connections=10,prepared_bodies=True,l2_result_projection=True)
+        h.server=local_server(h.service);h.thread=Thread(target=h.server.serve_forever,kwargs={'poll_interval':.01},daemon=True);h.thread.start()
+        expected=self.reference.call(credentials[0],'memory_search',{'scope_id':h.scope,'query':'unique-needle'})
+        reached=Event();release=Event();lock=Lock();seen=set();original=Retrieval._eligible
+        def pinned(api,*args,**kwargs):
+            result=original(api,*args,**kwargs)
+            if getattr(api.store,'_reader',False):
+                with lock:
+                    seen.add(id(api.store))
+                    if len(seen)==10:reached.set()
+                if not release.wait(4):raise RuntimeError('Synthetic snapshot gate timed out')
+            return result
+        with patch.object(Retrieval,'_eligible',pinned),ThreadPoolExecutor(max_workers=10) as executor:
+            pending=[executor.submit(self.read) for _ in range(10)]
+            try:
+                self.assertTrue(reached.wait(3),'Ten independent HTTP snapshots did not overlap')
+                h.store.record_source(h.owner,h.scope,system='synthetic',external_id='one',content='Concurrent synthetic source revision',expected_revision=1,operation_id='ten-reader-source')
+                self.assertTrue(identities.audit()['certified'])
+            finally:release.set()
+            for future in pending:
+                status,body=future.result();self.assertEqual(status,200);self.assertEqual(body['result'],expected)
+        # The old response is valid only for its pinned WAL snapshot. New HTTP
+        # requests must not reuse the compressed result from before the commit.
+        current=self.reference.call(credentials[0],'memory_search',{'scope_id':h.scope,'query':'unique-needle'})
+        self.assertEqual(current['total'],0)
+        with ThreadPoolExecutor(max_workers=10) as executor:
+            for status,body in executor.map(lambda _:self.read(),range(10)):
+                self.assertEqual(status,200);self.assertEqual(body['result'],current)
+        idle=h.service.read_pool._idle
+        self.assertEqual(len(idle),10)
+        self.assertTrue(all(reader.db.total_changes==0 for reader,_ in idle))
+        self.assertGreaterEqual(sum(api.retrieval._projection.statistics()['version_invalidations'] for _,api in idle),1)
+
     def test_native_projection_opt_in_reaches_bound_http_tool_and_rechecks_expiry(self):
         h=self.h;h.stop();credentials=h.service.credentials
         h.service=ToolService(h.store,credentials,read_connections=1,l2_result_projection=True)
