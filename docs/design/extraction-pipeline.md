@@ -226,3 +226,21 @@ exclusive_ownership_proven=false、withdrawal_available=false明确限制本阶�
 
 
 最终全量1899项运行、1886通过、13项既有可选环境跳过（contribution-ledger-full-python-tests.txt），ResourceWarning按错误处理；相关集合重叠，不相加。contribution-ledger-local-acceptance.json绑定当前全部核心.py/.sql摘要、新测试和最终回归/实际84迁移证据，并明确当前为未封包源码增量。无界面变更，未重跑前端或真实模型；84源码/安装包/验收收据摘要复核保持封存值。没有安装、推送、线上服务、权限或Hermes配置变更，本阶段不完成安全解除关联或整个原型目标。
+
+
+## Core58：新提取执行的生产者绑定（未封包）
+
+新增evidence_producer_bindings只追加表，为新执行的自动入库和人工link_existing决定绑定准确的Core57命令贡献。每个贡献最多一个生产者上下文；上下文由scope/job/ordinal/kind/decision_revision唯一标识。自动提取的decision_revision内部为0，公开显示null；关联决定使用原始决定的准确修订。表外键引用既有贡献/任务，数据库触发器拒绝不同scope、非knowledge.extract任务或非assertion.create贡献；更新/删除绑定均拒绝。
+
+自动路径在写入extraction_claims后，人工路径在保存原决定后核对贡献的主体、操作回执、准确目标/修订和来源/修订。操作ID与内部固定格式完全一致只是必要条件之一，不以字符串相似推断来源。调用核心命令前必须确认该主体的内部操作ID没有旧回执，已存在则明确EVIDENCE_PRODUCER_REUSED，不认领旧贡献、不另建替代任务或改名继续。核心写入、贡献、提取claim/决定、绑定、任务效果及操作回执在原事务内完成，末步失败全部回滚；原模型报告和已完成决定保持。
+
+迁移只建空绑定表，不扫描旧操作猜测生产者。Core57已知命令贡献可继续attribution_known=true但producer=null，两个字段表达不同边界。旧成功回执重放仍返回原结果，不补绑；旧完成任务不重新调用模型。旧待处理任务将来实际执行新效果时可以产生新绑定，不能将“没有历史补绑”误作禁止正常处理旧队列。
+
+只读evidence_contributions_get给每个条目增加producer字段，包含kind、job_id、ordinal、decision_revision或null；继续隐藏原始操作ID。误关联纠错预览增加contribution_binding及contribution_binding_proven，并将它们纳入预览摘要；准确绑定不等于独占所有权，evidence_ownership_proven仍为false。没有证据撤回接口、证据删除、自动再采信或新增模型调用；同一来源重复提取不会因多条贡献而增加独立来源数量。
+
+新增11项覆盖自动绑定/重跑空闲、不同模型任务共享一条边但贡献独立、人工决定与纠错预览准确绑定/幂等、独立共享支持保留、绑定末步失败使自动claim或人工决定/证据/账本/回执整体回滚、两种路径拒绝既有内部操作、绑定不可变/错误上下文拒绝、非空57迁移不补绑及58迁移部分DDL回滚。相关最终51项通过（evidence-producer-final-tests.txt），含多项旧纠错/贡献/迁移回归；与此前53项集合重叠，不累加。首轮新增夹具误将record_source返回的引用当作含正文对象，改为读取已保存准确目标正文后才获得有效结果，原失败日志保留，生产API没有改为返回额外正文。
+
+另从提交63ef0e1b56aff9736f9b2f36a1cb5e7c683ad295的实际Core57模块生成非空自动提取与已完成关联决定数据，再由当前Core58源码迁移：160张原非元数据表及inode保留，旧贡献全部不补绑，原决定回执重放/任务空闲均不调用模型，旧57新开连接拒绝58且拒绝后数据不变。producer-core57-validation.json/txt绑定旧源提交、当前所有核心文件摘要和支架摘要；新旧模块来源核实。该验证使用本地合成模型，当前58未构建新安装包，也不是线上升级验收。
+
+
+最终全量1909项运行、1896通过、13项既有可选环境跳过（evidence-producer-full-python-tests.txt），ResourceWarning按错误处理。全量结束后额外增加并单独通过1项“驳回→重开→第3修订关联”回归（evidence-producer-revision3-tests.txt），验证events表修订精确绑定和纠错预览，不计入此前1909；生产模块未再修改。evidence-producer-local-acceptance.json绑定当前所有核心文件、新测试、相关回归和实际57迁移证据摘要。84源码/安装包/验收收据再次核对未变；未打包、推送、安装或改动线上/Hermes，未调用真实模型。本阶段不提供贡献撤回、有效共享证据投影或完整解除关联，也不完成整体原型和容量目标。

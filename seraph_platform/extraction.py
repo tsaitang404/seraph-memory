@@ -203,11 +203,16 @@ class Extraction:
                 if plan['blockers']:fail('REVIEW_REQUIRED','Resolve the explicit preview blockers first.')
                 source=plan['source'];target=plan['target'];linked=None
                 if action=='link_existing':
-                    linked=self.store.create_assertion(session,scope_id,body=target['body'],source_id=source['source_id'],source_revision=source['source_revision'],operation_id=f"extraction-review:{job_id}:{ordinal}:{plan['decision_revision']+1}")
+                    from .evidence_producers import EvidenceProducers
+                    producers=EvidenceProducers(self.store);leaf=f"extraction-review:{job_id}:{ordinal}:{plan['decision_revision']+1}"
+                    producers.require_new_operation(session,leaf)
+                    linked=self.store.create_assertion(session,scope_id,body=target['body'],source_id=source['source_id'],source_revision=source['source_revision'],operation_id=leaf)
                     if linked!={'assertion_id':target['assertion_id'],'revision':target['revision']}:fail('REVISION_CONFLICT','Existing target identity changed.')
                 result={'job_id':job_id,'ordinal':ordinal,'action':action,'resolution_applied':True,'linked_assertion':linked,
                     'created_entities':0,'created_assertions':0,'assessment_applied':False,'promoted':False}
                 self._append_review(session,scope_id,plan,action,result,reason,operation_id)
+                if linked is not None:
+                    producers.bind(session,scope_id,job_id,ordinal,kind='extraction.review_link',decision_revision=plan['decision_revision']+1,operation_id=leaf)
                 return result
             return self.store._command(session,scope_id,'accept',operation_id,'extraction.review_resolve',payload,effect)
 
@@ -260,10 +265,13 @@ class Extraction:
                 if {'source_id':decision['source_id'],'source_revision':decision['source_revision']} not in target['evidence']:blockers.append('EVIDENCE_LINK_UNAVAILABLE')
                 if acceptance and acceptance['status']=='retracted':blockers.append('TARGET_WITHDRAWN')
                 if acceptance and acceptance['status']=='accepted' and acceptance['accepted_revision']!=decision['target_revision']:blockers.append('ACCEPTED_VERSION_DIFFERS')
+            from .evidence_producers import EvidenceProducers
+            binding=None if decision is None or decision['action']!='link_existing' else EvidenceProducers(self.store).link(scope_id,job_id,ordinal,decision['revision'])
             snapshot={'schema':'seraph.extraction-link-correction/1','job_id':job_id,'ordinal':ordinal,
                 'decision_revision':0 if decision is None else decision['revision'],
                 'source':original['source'],'source_lineage_digest':original['lineage_digest'],
-                'target':target,'review':assessment,'acceptance':acceptance,'blockers':blockers}
+                'target':target,'review':assessment,'acceptance':acceptance,'blockers':blockers,
+                'contribution_binding':binding,'contribution_binding_proven':binding is not None}
             return {**snapshot,'preview_digest':digest(snapshot),'read_only':True,'linked_evidence_removed':False,
                 'proposal_reopened':False,'knowledge_paused':False,'evidence_ownership_proven':False,'model_called':False,'host_files_changed':False}
 
@@ -411,13 +419,17 @@ class Extraction:
                     if candidates:
                         review.append({'ordinal':ordinal,'reason':'NEAR_DUPLICATE','candidate_ids':candidates[:10],'candidate_count':len(candidates),'proposal':proposal});continue
                     try:
-                        result=self.store.create_assertion(session,scope_id,body=body,source_id=payload['source_id'],source_revision=payload['source_revision'],operation_id=f"extract:{job['id']}:{ordinal}")
+                        from .evidence_producers import EvidenceProducers
+                        producers=EvidenceProducers(self.store);leaf=f"extract:{job['id']}:{ordinal}"
+                        producers.require_new_operation(session,leaf)
+                        result=self.store.create_assertion(session,scope_id,body=body,source_id=payload['source_id'],source_revision=payload['source_revision'],operation_id=leaf)
                     except PlatformError as exc:
                         if exc.code!='IDENTITY_AMBIGUOUS': raise
                         review.append({'ordinal':ordinal,'reason':exc.code,'proposal':proposal});continue
                     evidence=proposal['evidence']
                     self.store.db.execute('INSERT INTO extraction_claims VALUES (?,?,?,?,?,?,?,?,?,?)',
                         (job['id'],ordinal,scope_id,result['assertion_id'],result['revision'],payload['source_id'],payload['source_revision'],evidence['start'],evidence['end'],digest(evidence['quote'])))
+                    producers.bind(session,scope_id,job['id'],ordinal,kind='extraction.auto',decision_revision=0,operation_id=leaf)
                     ingested.append({'ordinal':ordinal,**result})
                 return {'recipe':RECIPE,'skill':None if skill is None else {k:skill[k] for k in ('skill_id','revision','release_version','content_digest')},'ingested':ingested,'review':review,'promoted':0,'created_entities':0}
             with self.store.transaction():

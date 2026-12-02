@@ -25,7 +25,7 @@ class LexicalMigrationTests(unittest.TestCase):
     def test_migration_preserves_nonempty_data_and_requires_explicit_certification(self):
         before=self.snapshot();inode=self.path.stat().st_ino
         with closing(PlatformStore(self.path)) as store:
-            self.assertEqual(store.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()[0],'57')
+            self.assertEqual(store.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()[0],'58')
             self.assertEqual(self.path.stat().st_ino,inode)
             self.assertEqual(tuple(store.db.execute('SELECT state,normalization FROM lexical_index_meta').fetchone()),('building',''))
             self.assertEqual(tuple(store.db.execute('SELECT generation,queue_scope_id FROM lexical_canonical_generation').fetchone()),(0,None))

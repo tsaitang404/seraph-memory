@@ -29,9 +29,11 @@ class EvidenceContributions:
                 (scope_id,scope_id,assertion_id,assertion_revision)).fetchone()
             if not exists:fail('NOT_FOUND','Assertion revision is unavailable.')
             args=(scope_id,assertion_id,assertion_revision)
-            rows=self.store.db.execute('''SELECT sequence,id,source_id,source_revision,origin_kind,edge_added,created_at
-                FROM evidence_contributions WHERE scope_id=? AND assertion_id=? AND assertion_revision=?
-                AND sequence>? ORDER BY sequence LIMIT ?''',(*args,after_sequence,limit+1)).fetchall()
+            rows=self.store.db.execute('''SELECT c.sequence,c.id,c.source_id,c.source_revision,c.origin_kind,c.edge_added,c.created_at,
+                b.job_id AS producer_job_id,b.ordinal AS producer_ordinal,b.kind AS producer_kind,b.decision_revision AS producer_revision
+                FROM evidence_contributions c LEFT JOIN evidence_producer_bindings b ON b.contribution_id=c.id AND b.scope_id=c.scope_id
+                WHERE c.scope_id=? AND c.assertion_id=? AND c.assertion_revision=?
+                AND c.sequence>? ORDER BY c.sequence LIMIT ?''',(*args,after_sequence,limit+1)).fetchall()
             unknown=bool(self.store.db.execute('''SELECT 1 FROM evidence_contributions
                 WHERE scope_id=? AND assertion_id=? AND assertion_revision=? AND origin_kind='legacy_unknown' LIMIT 1''',args).fetchone())
             missing=bool(self.store.db.execute('''SELECT 1 FROM assertion_evidence e
@@ -44,7 +46,9 @@ class EvidenceContributions:
                 'items':[{'sequence':r['sequence'],'contribution_id':r['id'],'source_id':r['source_id'],
                     'source_revision':r['source_revision'],'origin_kind':r['origin_kind'],
                     'attribution_known':r['origin_kind']!='legacy_unknown',
-                    'edge_added':None if r['edge_added'] is None else bool(r['edge_added']),'created_at':r['created_at']} for r in page],
+                    'edge_added':None if r['edge_added'] is None else bool(r['edge_added']),'created_at':r['created_at'],
+                    'producer':None if r['producer_kind'] is None else {'kind':r['producer_kind'],'job_id':r['producer_job_id'],
+                        'ordinal':r['producer_ordinal'],'decision_revision':r['producer_revision'] or None}} for r in page],
                 'has_more':len(rows)>limit,'next_after_sequence':page[-1]['sequence'] if len(rows)>limit else None,
                 'has_unknown_attribution':unknown,'has_unrecorded_evidence':missing,
                 'read_only':True,'withdrawal_available':False,'exclusive_ownership_proven':False}
