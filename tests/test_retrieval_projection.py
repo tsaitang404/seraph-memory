@@ -170,6 +170,45 @@ class ProjectionTests(unittest.TestCase):
         self.assertEqual(self.read(),self.read(self.reference))
         self.assertEqual(self.fast._projection.statistics()['version_invalidations'],1)
 
+    def test_compressed_time_transitions_and_rewind_match_canonical(self):
+        now=[1800000000.0];self.f.store.clock=lambda:now[0]
+        self.compressed_native()
+        iso=lambda t:datetime.fromtimestamp(t,timezone.utc).isoformat()
+        self.f.add('memory scheduled',valid_from=iso(now[0]+.25),valid_until=iso(now[0]+.5))
+        before=self.reader.db.total_changes
+        with patch.object(self.fast,'_eligible',wraps=self.fast._eligible) as scan:
+            for delta,total in [(0,6),(.125,6),(.25,7),(.5,6),(-.25,6)]:
+                now[0]=1800000000+delta
+                result=self.read();self.assertEqual(result,self.read(self.reference));self.assertEqual(result['total'],total)
+                self.assertEqual(self.fast._projection.statistics()['compressed_entries'],1)
+            self.assertEqual(scan.call_count,4)
+        self.assertEqual(self.reader.db.total_changes,before)
+
+    def test_revoked_grants_cannot_access_warm_compressed_projection(self):
+        expected=self.compressed_native();self.assertEqual(self.read(),expected)
+        outbox=self.f.store.db.execute('SELECT count(*) FROM outbox').fetchone()[0]
+        self.f.store.set_grants(self.f.admin,self.f.agent.principal_id,self.f.scope,[])
+        with patch.object(self.fast._projection,'get',wraps=self.fast._projection.get) as lookup:
+            with self.assertRaises(PlatformError):self.read()
+            lookup.assert_not_called()
+        self.f.store.set_grants(self.f.admin,self.f.agent.principal_id,self.f.scope,['read'])
+        self.assertEqual(self.f.store.db.execute('SELECT count(*) FROM outbox').fetchone()[0],outbox)
+        self.assertEqual(self.read(),expected);self.assertEqual(self.fast._projection.statistics()['version_invalidations'],1)
+
+    def test_concurrent_source_commit_preserves_old_snapshot_then_invalidates_compressed_result(self):
+        from concurrent.futures import ThreadPoolExecutor
+        expected=self.compressed_native()
+        with self.reader.transaction(read_only=True):
+            self.assertEqual(self.read(),expected)
+            def revise():
+                return self.f.store.record_source(self.f.admin,self.f.scope,system='test',external_id='1',content='Concurrent synthetic change',expected_revision=1,operation_id='concurrent-compressed-source')
+            with ThreadPoolExecutor(max_workers=1) as pool:pool.submit(revise).result(timeout=10)
+            self.assertEqual(self.read(),expected);self.assertEqual(self.read(),self.read(self.reference))
+            self.assertEqual(self.fast._projection.statistics()['version_invalidations'],0)
+        current=self.read();self.assertEqual(current,self.read(self.reference));self.assertEqual(current['total'],5)
+        self.assertEqual(self.fast._projection.statistics()['version_invalidations'],1)
+        self.assertEqual(self.reader.db.total_changes,0)
+
     def test_corrupt_compressed_blocks_fall_back_to_full_canonical_scan(self):
         from dataclasses import replace
         for fault in ('truncated','trailing','dictionary','length','bound','codec'):
