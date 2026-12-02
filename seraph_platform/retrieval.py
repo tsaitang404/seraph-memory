@@ -144,7 +144,7 @@ class Retrieval:
             params=(candidates_json,scope_id,scope_id)
         return {r['id']:r['name'] for r in self.store.db.execute(sql,params)}
 
-    def _eligible(self, session, scope_id, layer, min_confidence, terms=None, *, _promotion_conflicts=False, _subject_id=None, _assertion_id=None, _source_checks=None):
+    def _eligible(self, session, scope_id, layer, min_confidence, terms=None, *, _promotion_conflicts=False, _subject_id=None, _assertion_id=None, _source_checks=None, _exclude_assertion_id=None):
         self.store._authorize(session,scope_id,'read')
         from .trust import EvidenceTrust
         trust=EvidenceTrust(self.store)
@@ -191,6 +191,10 @@ class Retrieval:
         for row, sources in self._candidate_evidence(sql, params, scope_id):
             examined+=1
             if _promotion_conflicts and examined>500:fail('PROMOTION_CONFLICT_SCAN_LIMIT','Structural counterpart scan exceeds its budget; do not infer absence')
+            # Count self toward the unchanged scan budget, but it cannot be a
+            # counterpart. Avoid decoding/validating evidence only to discard it.
+            if _promotion_conflicts and row['id']==_exclude_assertion_id:
+                continue
             # A dispute is unresolved, not proof of falsity. Only the private
             # gate examines these current challengers; ordinary recall does not.
             pending_challenger=_promotion_conflicts and layer=='L2' and row['status']=='disputed'

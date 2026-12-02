@@ -30,6 +30,41 @@ class PromotionConflictTests(unittest.TestCase):
     def two_accepted(self,f):
         f.ready();other=self.counterpart(f,other=True);self.assess(f,other)
         self.assertEqual(f.search('Service',layer='L3')['total'],2);return other
+    def test_self_is_counted_but_not_evidence_checked_as_a_counterpart(self):
+        from seraph_platform.promotion_conflicts import PromotionConflicts
+        f=self.f;f.ready()
+        record=f.store.get_assertion(f.agent,f.scope,f.id)
+        with patch.object(Retrieval,'_source_eligible',side_effect=AssertionError('Self evidence inspected')):
+            report=PromotionConflicts(f.store).check(f.agent,f.scope,record)
+        self.assertTrue(report['complete'])
+        self.assertEqual(report['checked_counterparts'],0)
+        self.counterpart(f,polarity='negative')
+        report=PromotionConflicts(f.store).check(f.agent,f.scope,record)
+        self.assertTrue(report['complete'])
+        self.assertEqual(report['checked_counterparts'],1)
+        self.assertEqual(report['conflicting_counterpart_count'],1)
+
+    def test_self_exclusion_does_not_expand_structural_scan_budget(self):
+        from seraph_platform.promotion_conflicts import PromotionConflicts
+        f=self.f
+        for number in range(499):
+            f.store.create_assertion(f.admin,f.scope,
+                body={'text':'Synthetic budget '+str(number),'subject_id':f.entities[0],
+                      'predicate':'budget_value','object_value':{'type':'number','value':number}},
+                source_id=f.a['source_id'],source_revision=1,operation_id='self-budget-'+str(number))
+        record=f.store.get_assertion(f.agent,f.scope,f.id)
+        checker=PromotionConflicts(f.store)
+        report=checker.check(f.agent,f.scope,record)
+        self.assertTrue(report['complete'])
+        self.assertEqual(report['checked_counterparts'],499)
+        f.store.create_assertion(f.admin,f.scope,
+            body={'text':'Synthetic overflow','subject_id':f.entities[0],
+                  'predicate':'budget_value','object_value':{'type':'number','value':499}},
+            source_id=f.a['source_id'],source_revision=1,operation_id='self-budget-overflow')
+        report=checker.check(f.agent,f.scope,record)
+        self.assertFalse(report['complete'])
+        self.assertEqual(report['blocker'],'PROMOTION_CONFLICT_SCAN_LIMIT')
+
     def test_structural_conflict_queues_once_and_rule_change_supersedes(self):
         from seraph_platform.verification import Verification
         f=self.f;f.ready();self.counterpart(f,other=True);self.single(f)

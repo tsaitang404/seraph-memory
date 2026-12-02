@@ -329,9 +329,12 @@ class RetrievalTests(unittest.TestCase):
         fact,_=self.add('memory structural no snapshot',subject_id=subject,predicate='online',object_value={'type':'boolean','value':True})
         self.store.accept(self.admin,self.scope,fact['assertion_id'],assertion_revision=1,
             expected_assertion_revision=1,expected_acceptance_revision=0,reason='Synthetic',operation_id='accept-no-snapshot')
+        other,_=self.add('memory other structural no snapshot',subject_id=subject,predicate='powered',object_value={'type':'boolean','value':True})
+        self.store.accept(self.admin,self.scope,other['assertion_id'],assertion_revision=1,
+            expected_assertion_revision=1,expected_acceptance_revision=0,reason='Synthetic',operation_id='accept-other-no-snapshot')
         original=Retrieval._source_eligible
         self.assertFalse(self.store.db.in_transaction)
         with patch.object(Retrieval,'_source_eligible',autospec=True,side_effect=original) as checked:
-            self.assertEqual(len(self.retrieval._eligible(self.agent,self.scope,'L3',None)),1)
-            self.assertEqual(checked.call_count,3)  # Outer row plus both structural layers.
+            self.assertEqual(len(self.retrieval._eligible(self.agent,self.scope,'L3',None)),2)
+            self.assertEqual(checked.call_count,6)  # Two outer rows, plus two counterpart layers each.
         self.assertFalse(self.store.db.in_transaction)

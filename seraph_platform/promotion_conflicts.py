@@ -23,7 +23,7 @@ class PromotionConflicts:
         rows={}
         try:
             for layer in ('L2','L3'):
-                found=Retrieval(self.store,candidate_index=self.candidate_index)._eligible(session,scope,layer,None,_promotion_conflicts=True,_subject_id=body['subject_id'],_source_checks=_source_checks)
+                found=Retrieval(self.store,candidate_index=self.candidate_index)._eligible(session,scope,layer,None,_promotion_conflicts=True,_subject_id=body['subject_id'],_source_checks=_source_checks,_exclude_assertion_id=record['assertion_id'])
                 for row in found:
                     if row['assertion_id']==record['assertion_id']:continue
                     key=(row['assertion_id'],row['revision']);rows[key]=row
