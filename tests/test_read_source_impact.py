@@ -110,6 +110,6 @@ class SourceImpactTests(unittest.TestCase):
             self.assertEqual(changed,{self.assertion});self.assertTrue(changed<=set(impact.assertion_ids))
             # This is a test-only comparison, not an incremental production path.
             rebuilt={key:value for key,value in before.items() if key not in impact.assertion_ids}
-            for key in impact.assertion_ids:
-                for row in api._eligible(f.agent,f.scope,'L2',None,['synthetic'],_assertion_id=key):rebuilt[key]=row
+            for row in api._eligible(f.agent,f.scope,'L2',None,['synthetic'],_assertion_ids=impact.assertion_ids):
+                rebuilt[row['assertion_id']]=row
             self.assertEqual(rebuilt,after)

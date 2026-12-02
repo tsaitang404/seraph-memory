@@ -292,8 +292,21 @@ class Retrieval:
             params=(candidates_json,scope_id,scope_id)
         return {r['id']:r['name'] for r in self.store.db.execute(sql,params)}
 
-    def _eligible(self, session, scope_id, layer, min_confidence, terms=None, *, _promotion_conflicts=False, _subject_id=None, _assertion_id=None, _source_checks=None, _exclude_assertion_id=None, _structural_rows=None, _time_windows=None, _defer_prepared_body=False):
+    def _eligible(self, session, scope_id, layer, min_confidence, terms=None, *, _promotion_conflicts=False, _subject_id=None, _assertion_id=None, _source_checks=None, _exclude_assertion_id=None, _structural_rows=None, _time_windows=None, _defer_prepared_body=False, _assertion_ids=None):
         self.store._authorize(session,scope_id,'read')
+        selected_json=None
+        if _assertion_ids is not None:
+            # Internal L2 revalidation selector, never a source of candidates or
+            # a completeness claim for the whole query. Keep every native gate.
+            if (layer!='L2' or _promotion_conflicts or _assertion_id is not None
+                or not getattr(self.store,'_reader',False) or not self.store.db.in_transaction
+                or type(_assertion_ids) is not tuple or len(_assertion_ids)>65536
+                or any(type(key) is not str or not key or len(key.encode())>800 for key in _assertion_ids)
+                or len(set(_assertion_ids))!=len(_assertion_ids)):
+                raise ValueError('Use bounded unique assertion IDs in an active native L2 reader.')
+            selected_json=json.dumps(_assertion_ids,ensure_ascii=False,separators=(',',':'),allow_nan=False)
+            if len(selected_json.encode())>1024*1024:
+                raise ValueError('Assertion selection exceeds its byte budget.')
         from .trust import EvidenceTrust
         trust=EvidenceTrust(self.store)
         prepared=False
@@ -325,6 +338,8 @@ class Retrieval:
             sql+=' AND (a.id,r.revision) IN (SELECT json_extract(value,\'$[0]\'),json_extract(value,\'$[1]\') FROM json_each(?))'
             candidates_json=json.dumps(sorted(candidates),ensure_ascii=False,separators=(',',':'),allow_nan=False)
             params+=(candidates_json,)
+        if selected_json is not None:
+            sql+=' AND a.id IN (SELECT value FROM json_each(?))';params+=(selected_json,)
         if _assertion_id is not None:
             sql+=' AND a.id=?';params+=( _assertion_id,)
         if _promotion_conflicts:
