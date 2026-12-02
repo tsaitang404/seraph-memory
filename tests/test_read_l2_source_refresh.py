@@ -147,3 +147,43 @@ class L2SourceRefreshTests(unittest.TestCase):
             with self.reader.transaction(read_only=True):
                 latest=current.refresh(self.f.agent);self.assertIsNotNone(latest);self.assert_full(latest)
                 self.assertTrue(latest.block_proofs.matches(latest.projection))
+
+    def test_certified_bodies_are_deferred_inside_capture_and_materialized_on_pages(self):
+        from seraph_platform.read_payload_index import ReadPayloadIndex
+        from seraph_platform.read_evidence_index import ReadEvidenceIndex
+        from seraph_platform.read_result_encoding import PreparedResultBody
+        ReadPayloadIndex(self.f.store).rebuild();ReadEvidenceIndex(self.f.store).rebuild()
+        self.api=Retrieval(self.reader,prepared_bodies=True);native=self.api._eligible;observed=[]
+        def inspect(*args,**kwargs):
+            records=native(*args,**kwargs);observed.append((kwargs.get('_defer_prepared_body'),[type(row['body']) for row in records]));return records
+        with patch.object(self.api,'_eligible',side_effect=inspect):
+            old=self.capture();self.advance()
+            with self.reader.transaction(read_only=True):current=old.refresh(self.f.agent)
+        self.assertTrue(all(flag for flag,_ in observed));self.assertEqual(observed[0][1],[PreparedResultBody,PreparedResultBody])
+        with self.reader.transaction(read_only=True):
+            self.assert_full(current);self.assertTrue(all(type(row['body']) is dict for row in current.projection.page(0,100)))
+
+    def test_deferred_newly_eligible_body_restores_exact_native_response(self):
+        import json
+        from seraph_platform.core import digest
+        from seraph_platform.cache_lineage import SYSTEM
+        from seraph_platform.read_payload_index import ReadPayloadIndex
+        from seraph_platform.read_evidence_index import ReadEvidenceIndex
+        from seraph_platform.read_result_encoding import PreparedResultBody
+        f=self.f;_,third=f.add('memory gamma')
+        child=f.store.db.execute("SELECT id FROM sources WHERE system='test' AND external_id='1'").fetchone()[0]
+        parent=f.store.db.execute("SELECT id FROM sources WHERE system='test' AND external_id='2'").fetchone()[0]
+        def restore(target,revision):
+            f.store.record_source(f.admin,f.scope,system=SYSTEM,external_id=digest([child,1]),
+                content=json.dumps({'parent_source_id':target,'parent_source_revision':1,'kind':'original'}),
+                expected_revision=revision,operation_id='deferred-restore-'+str(revision))
+        restore(parent,0);self.advance(2)
+        ReadPayloadIndex(f.store).rebuild();ReadEvidenceIndex(f.store).rebuild()
+        self.api=Retrieval(self.reader,prepared_bodies=True);old=self.capture();restore(third['source_id'],1)
+        native=self.api._eligible;types=[]
+        def inspect(*args,**kwargs):
+            rows=native(*args,**kwargs);types.extend(type(row['body']) for row in rows);return rows
+        with self.reader.transaction(read_only=True):
+            with patch.object(self.api,'_eligible',side_effect=inspect):current=old.refresh(f.agent)
+            self.assertEqual(types,[PreparedResultBody]);self.assert_full(current)
+            self.assertIn(self.first['assertion_id'],{row['assertion_id'] for row in current.projection.page(0,100)})

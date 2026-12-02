@@ -34,7 +34,7 @@ class L2SourceRefresh:
         dependencies=SourceEvidenceDependencies.capture(api.store,session,scope_id)
         if dependencies is None:return None
         terms=tuple(dict.fromkeys(normalized(query).split()));windows=[]
-        records=api._eligible(session,scope_id,'L2',min_confidence,list(terms),_time_windows=windows)
+        records=api._eligible(session,scope_id,'L2',min_confidence,list(terms),_time_windows=windows,_defer_prepared_body=api.prepared_bodies)
         records.sort(key=lambda row:(-row['score'],row['assertion_id']))
         if len(windows)!=1 or not windows[0].time_unchanged(api.store.clock()):return None
         version=ReaderDatabaseVersion.capture(api.store)
@@ -62,7 +62,7 @@ class L2SourceRefresh:
         if impact is None:return None
         windows=[]
         records=self.api._eligible(session,self.scope_id,'L2',self.min_confidence,list(self.terms),
-                                   _assertion_ids=impact.assertion_ids,_time_windows=windows)
+                                   _assertion_ids=impact.assertion_ids,_time_windows=windows,_defer_prepared_body=self.api.prepared_bodies)
         if len(windows)!=1:return None
         window=windows[0]
         if not self.projection.time_unchanged(window.evaluated_at.timestamp()):return None
