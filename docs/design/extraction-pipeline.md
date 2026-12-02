@@ -253,3 +253,31 @@ exclusive_ownership_proven=false、withdrawal_available=false明确限制本阶�
 群组最多完整核对500条，额外读取第501条检测超限；超限时scan_complete=false、other_contributions和has_unknown_attribution为null，不能将截断结果当作完整证明。cohort_digest及群组状态一起进入原纠错预览摘要；完整群组内新增独立共享贡献使旧预览失效，原纠错接口返回REVISION_CONFLICT且不写回执。超限预览仍可用于原有“暂停知识”操作，不用于删边或撤回授权。
 
 新增3项回归覆盖共享贡献影响/摘要变化/旧预览拒绝及零写入、快照和scope边界、501条贡献超限不报告完整计数。证据账本与生产者专项24项通过，提取相关47项通过；补充旧预览拒绝断言后生产者14项再次通过，ResourceWarning按错误处理。此次没有全量测试或打包验收。Core仍58，不迁移数据库，不实现执行撤回或有效证据投影；未部署、推送或修改Hermes，未调用真实模型。
+
+
+## 单个贡献撤回与有效证据投影（Core59）
+
+新增evidence_contribution_withdrawals只追加记录，外键要求准确的已有生产者绑定及本次操作回执；绑定、scope、workspace与执行身份必须一致。撤回记录禁止修改或删除，事务中后续反馈、查实任务、采信争议、事件或回执任一失败全部回滚。只允许当前断言修订的extraction.auto或extraction.review_link贡献；旧归属不明或没有准确生产者的原生命令贡献不能借此撤回。历史修订、新目标修订、撤回中的目标、已撤回贡献和生产者未完成等情况明确阻断；人工关联还核对当前决定的准确修订、动作、目标及来源。
+
+active_assertion_evidence视图区分保留证据与有效支持：没有账本的历史/异常边保守有效；有账本时，只要仍有一份未撤回贡献，该边继续有效。最后一个可撤回贡献撤回后，该边退出有效投影，原assertion_evidence、来源、贡献、模型报告、关联决定和旧回执全部保留。legacy_unknown和未绑定原生贡献不被自动归给某个任务，仍能保住共享边。贡献数不等于独立来源数，不改变原有来源去重与置信度规则。
+
+核心get_assertion.evidence、批量检索、来源停止使用时的剩余支持检查、迁移隔离和旧事实撤回的有效支持检查统一使用视图。晋升、向量输入/召回、知识图谱、上下文及同步通过原有核心读取/检索门禁获得有效证据。原始证据归属缺口审计、遗忘影响盘点、导入计数和历史审计仍读取物理记录，不能用有效投影掩盖保留内容。get_assertion正文仍可作为授权审计内容读取；撤回不是删除或遗忘，也不清理外部笔记、Agent已加载上下文或备份。
+
+新增Agent工具evidence_withdrawal_preview与evidence_withdrawal_apply，均要求read/write/accept，并在重放时重新检查权限和凭据上限。预览为只读快照，绑定准确贡献、生产者任务/决定、共享群组及撤回状态、当前断言/来源修订、有效证据、审核和采信修订。超过500贡献的群组明确EVIDENCE_SCAN_LIMIT并阻止执行；不会拿截断结果授权。执行需要原preview_digest、原因、稳定operation_id和confirm_withdraw=true；输入变化返回REVISION_CONFLICT，不能覆盖新状态。内部反馈/暂停操作若已经存在旧回执，拒绝认领而不换名重试。
+
+执行只撤回指定贡献，给该知识记录uncertain反馈/needs_review、安排原有knowledge.verify；若当前仍被采信，转为disputed。即使其他共享支持仍有效，也需显式查实后重新评估；不会自动采信、晋升、重新打开原提案或调用模型。发出assertion聚合的evidence.contribution_withdrawn事件，沿用查询游标/知识事件失效机制。相同原请求重放不产生新记录；返回的是历史回执，使用前必须刷新当前状态。
+
+新独立create_assertion命令可以在原物理边上新增贡献，恢复该边有效性并发出evidence.attached事件；edge_added仍记录物理插入结果false。旧创建命令回执重放、旧完成任务空闲、或原撤回回执重放都不会恢复支持。恢复支持不撤销needs_review，也不声称自动重建此前失败的向量任务；自动恢复任务调度仍需后续独立设计。
+
+启动核对有效视图的确切定义，缺失或同名替换拒绝打开。59迁移只新增空撤回表、不可变/上下文触发器和视图，不推断历史撤回，不改变旧证据或生产者绑定。当前包说明schema更新为59，仍未构建新包；封存84仍为Core56，不能直接打开升级后的库。历史测试夹具分层移除59对象/摘要；Core53离线词法候选测试仅在测试连接中使用TEMP只读适配视图，不把它写入历史永久schema或候选DDL，也不为生产查询提供缺表回退。
+
+新增18项专项覆盖共享边/最后一个贡献、人工关联/其他来源、权限/确认/凭据上限及真实HTTP、旧预览拒绝、内部回执拒绝认领、历史/新修订阻断、回滚、不可变记录、缺视图拒绝、501贡献限制、未知/无账本保守支持、旧操作不恢复/新操作恢复、词法/语义/向量输入/审核/晋升/上下文门禁、已撤回物理来源不能救回已停止使用的来源，以及受保护导出恢复后的撤回状态和回执。evidence-withdrawal-boundary-final-tests.txt全部通过，ResourceWarning按错误处理；仅使用本地合成模型。
+
+实际旧源码验证以5983652提交的Core58模块生成自动提取和人工关联合成数据，再由当前Core59升级：161张原非元数据表和inode保留，生产者绑定及旧回执保留，空撤回表不凭空新增；迁移后分别执行撤回/重放验证，自动证据退出有效投影、关联知识保留另一来源。旧58新开连接拒绝59，拒绝后数据不变，当前59重复打开无变更；旧/新模块来源逐一核实。证据artifacts/packaging/withdrawal-core58-validation.json/txt及私有支架validate-withdrawal-core58.py绑定当前所有核心文件和支架摘要。不是包升级、真实提供方、容量或线上切换验收。
+
+
+最终全量1931项运行、1918通过、13项既有可选环境跳过，ResourceWarning按错误处理（evidence-withdrawal-final-full-python-tests.txt）。首轮1926项出现6个失败，均为同一个继承测试仍匹配旧assertion_evidence查询字符串；改为匹配active_assertion_evidence后，继续保留原有4次批量读取和索引计划断言，并完整重跑通过。初轮日志evidence-withdrawal-full-python-tests.txt保留，不计作通过；最终全量纳入随后补齐的18项撤回专项，集合不累加。
+
+另用本地合成数据走合法重审核流程：撤回人工关联来源，再只用剩余来源审核verified并重新采信。默认扫描与显式词法候选的L2/L3、语义召回均返回同一知识且证据只含剩余有效来源；两条物理证据仍保留。这直接验证有效证据读取，而非仅因needs_review或disputed提前过滤而得到空结果。证据evidence-withdrawal-shared-reassessment-tests.txt及私有支架validate-shared-withdrawal.py；不计入1931项Python发现数量。
+
+包外收据artifacts/packaging/evidence-withdrawal-local-acceptance.json绑定当前全部核心模块/迁移、最终全量、18项专项、实际旧源58升级和共享证据重审核支架摘要。84的源码、安装包、收据SHA-256与封存值再次一致。当前只完成本地核心/工具增量，未构建新包、推送、安装、接入真实提供方或改动线上/Hermes；尚无界面撤回入口、历史贡献自动归属、自动恢复失败向量任务或容量通过证明，整体原型目标继续保持未完成。

@@ -146,7 +146,7 @@ class LegacyFactTools:
         # Consider all revisions, including accepted historical revisions and
         # claims derived through archives. Never retract an independently
         # supported assertion just because one alias was removed.
-        for evidence in self.store.db.execute("""SELECT e.*,s.current_revision FROM assertion_evidence e JOIN sources s ON s.id=e.source_id AND s.scope_id=e.scope_id WHERE e.scope_id=?""",(scope_id,)).fetchall():
+        for evidence in self.store.db.execute("""SELECT e.*,s.current_revision FROM active_assertion_evidence e JOIN sources s ON s.id=e.source_id AND s.scope_id=e.scope_id WHERE e.scope_id=?""",(scope_id,)).fetchall():
             lineage=trust.lineage(scope_id,evidence['source_id'],evidence['source_revision'])
             state=groups.setdefault((evidence['assertion_id'],evidence['assertion_revision']),[False,False])
             state[0]=state[0] or bool(origins & lineage['visited'])

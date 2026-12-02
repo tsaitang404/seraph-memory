@@ -170,7 +170,7 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual({item['assertion_id'] for item in items},set(expected))
         for item in items:
             self.assertEqual(item['evidence'],[{'source_id':expected[item['assertion_id']],'source_revision':1}])
-        edge_queries=[sql for sql in statements if 'FROM assertion_evidence v JOIN sources s' in sql or 'CROSS JOIN assertion_evidence v' in sql]
+        edge_queries=[sql for sql in statements if 'FROM active_assertion_evidence v JOIN sources s' in sql or 'CROSS JOIN active_assertion_evidence v' in sql]
         self.assertEqual(len(edge_queries),4)  # Two batches per matched query, zero for absent.
         plan=[row['detail'] for row in self.store.db.execute('EXPLAIN QUERY PLAN '+edge_queries[0])]
         self.assertTrue(any('assertion_id=? AND assertion_revision=?' in detail for detail in plan),plan)

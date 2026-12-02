@@ -19,7 +19,8 @@ def assertion_blocked(store,scope,assertion,revision=None):
     if not any(blocked(store,scope,*ref) for ref in refs):return False
     from .trust import EvidenceTrust
     trust=EvidenceTrust(store)
-    for source,version in refs:
+    active_refs=store.db.execute('SELECT source_id,source_revision FROM active_assertion_evidence WHERE scope_id=? AND assertion_id=? AND assertion_revision=?',(scope,assertion,revision))
+    for source,version in active_refs:
         if blocked(store,scope,source,version):continue
         current=store.db.execute('SELECT current_revision FROM sources WHERE scope_id=? AND id=?',(scope,source)).fetchone()
         if not current or current[0]!=version:continue

@@ -6,7 +6,15 @@ EVIDENCE_CONTRIBUTION_OBJECTS={'evidence_contributions','sqlite_autoindex_eviden
 
 EVIDENCE_PRODUCER_OBJECTS={'evidence_producer_bindings','sqlite_autoindex_evidence_producer_bindings_1','sqlite_autoindex_evidence_producer_bindings_2','evidence_producers_valid_context','evidence_producers_no_update','evidence_producers_no_delete'}
 
+EVIDENCE_WITHDRAWAL_OBJECTS={'evidence_contribution_withdrawals','sqlite_autoindex_evidence_contribution_withdrawals_1','sqlite_autoindex_evidence_contribution_withdrawals_2','evidence_withdrawals_valid_context','evidence_withdrawals_no_update','evidence_withdrawals_no_delete','active_assertion_evidence'}
+
+def without_evidence_withdrawals_schema(connection):
+    connection.execute('DROP VIEW IF EXISTS active_assertion_evidence')
+    connection.execute('DROP TABLE IF EXISTS evidence_contribution_withdrawals')
+    connection.execute("DELETE FROM platform_meta WHERE key='migration_59_digest'")
+
 def without_evidence_producers_schema(connection):
+    without_evidence_withdrawals_schema(connection)
     connection.execute('DROP TABLE IF EXISTS evidence_producer_bindings')
     connection.execute("DELETE FROM platform_meta WHERE key='migration_58_digest'")
 

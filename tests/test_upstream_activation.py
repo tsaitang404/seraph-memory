@@ -162,7 +162,7 @@ class ActivationTests(unittest.TestCase):
         db.execute('DROP TABLE gateway_authorization_bindings');without_forgetting_schema(db);db.execute("DELETE FROM platform_meta WHERE key='migration_43_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_42_digest'");db.execute("UPDATE platform_meta SET value='41' WHERE key='schema_version'");db.commit();db.close();inode=path.stat().st_ino
         reopened=PlatformStore(path)
         try:
-            self.assertEqual(path.stat().st_ino,inode);self.assertEqual(reopened.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()[0],'58')
+            self.assertEqual(path.stat().st_ino,inode);self.assertEqual(reopened.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()[0],'59')
             self.assertEqual(Gateway(reopened).get(self.owner,self.scope,upstream_id='existing'),self.gateway.get(self.owner,self.scope,upstream_id='existing'))
             self.assertEqual(reopened.db.execute('SELECT count(*) FROM gateway_authorization_bindings').fetchone()[0],0)
             self.assertEqual(reopened.db.execute('PRAGMA foreign_key_check').fetchall(),[])

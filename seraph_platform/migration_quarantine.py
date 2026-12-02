@@ -71,7 +71,7 @@ class MigrationQuarantine:
         from .review import KnowledgeReview
         if not origins:return 0
         trust=EvidenceTrust(self.store);groups={}
-        for evidence in self.store.db.execute('''SELECT e.*,s.current_revision FROM assertion_evidence e
+        for evidence in self.store.db.execute('''SELECT e.*,s.current_revision FROM active_assertion_evidence e
             JOIN sources s ON s.id=e.source_id AND s.scope_id=e.scope_id WHERE e.scope_id=?''',(scope,)).fetchall():
             lineage=trust.lineage(scope,evidence['source_id'],evidence['source_revision'])
             state=groups.setdefault((evidence['assertion_id'],evidence['assertion_revision']),[False,False])

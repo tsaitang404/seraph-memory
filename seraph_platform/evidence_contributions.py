@@ -24,14 +24,16 @@ class EvidenceContributions:
         row=self.store.db.execute('''SELECT assertion_id,assertion_revision,source_id,source_revision
             FROM evidence_contributions WHERE scope_id=? AND id=?''',(scope_id,contribution_id)).fetchone()
         if row is None:fail('NOT_FOUND','Contribution is unavailable in this scope.')
-        rows=self.store.db.execute('''SELECT id,sequence,origin_kind FROM evidence_contributions
-            WHERE scope_id=? AND assertion_id=? AND assertion_revision=? AND source_id=? AND source_revision=?
-            ORDER BY sequence LIMIT 501''',(scope_id,*tuple(row))).fetchall()
+        rows=self.store.db.execute('''SELECT c.id,c.sequence,c.origin_kind,w.contribution_id AS withdrawn FROM evidence_contributions c
+            LEFT JOIN evidence_contribution_withdrawals w ON w.contribution_id=c.id
+            WHERE c.scope_id=? AND c.assertion_id=? AND c.assertion_revision=? AND c.source_id=? AND c.source_revision=?
+            ORDER BY c.sequence LIMIT 501''',(scope_id,*tuple(row))).fetchall()
         complete=len(rows)<=500
-        cohort=[{'contribution_id':r['id'],'sequence':r['sequence'],'attribution_known':r['origin_kind']!='legacy_unknown'} for r in rows[:500]]
+        cohort=[{'contribution_id':r['id'],'sequence':r['sequence'],'attribution_known':r['origin_kind']!='legacy_unknown','withdrawn':r['withdrawn'] is not None} for r in rows[:500]]
         snapshot={'scope_id':scope_id,**dict(row),'contribution_id':contribution_id,
             'contributors':cohort,'scan_complete':complete,
             'other_contributions':sum(r['id']!=contribution_id for r in rows) if complete else None,
+            'other_active_contributions':sum(r['id']!=contribution_id and r['withdrawn'] is None for r in rows) if complete else None,
             'has_unknown_attribution':any(r['origin_kind']=='legacy_unknown' for r in rows) if complete else None,
             'exclusive_ownership_proven':False,'physical_edges_deleted':0,'withdrawal_available':False}
         return {**snapshot,'cohort_digest':digest(snapshot)}
@@ -48,8 +50,9 @@ class EvidenceContributions:
             if not exists:fail('NOT_FOUND','Assertion revision is unavailable.')
             args=(scope_id,assertion_id,assertion_revision)
             rows=self.store.db.execute('''SELECT c.sequence,c.id,c.source_id,c.source_revision,c.origin_kind,c.edge_added,c.created_at,
-                b.job_id AS producer_job_id,b.ordinal AS producer_ordinal,b.kind AS producer_kind,b.decision_revision AS producer_revision
+                b.job_id AS producer_job_id,b.ordinal AS producer_ordinal,b.kind AS producer_kind,b.decision_revision AS producer_revision,w.contribution_id AS withdrawn
                 FROM evidence_contributions c LEFT JOIN evidence_producer_bindings b ON b.contribution_id=c.id AND b.scope_id=c.scope_id
+                LEFT JOIN evidence_contribution_withdrawals w ON w.contribution_id=c.id
                 WHERE c.scope_id=? AND c.assertion_id=? AND c.assertion_revision=?
                 AND c.sequence>? ORDER BY c.sequence LIMIT ?''',(*args,after_sequence,limit+1)).fetchall()
             unknown=bool(self.store.db.execute('''SELECT 1 FROM evidence_contributions
@@ -63,10 +66,10 @@ class EvidenceContributions:
             return {'schema':'seraph.evidence-contributions/1','scope_id':scope_id,'assertion_id':assertion_id,'assertion_revision':assertion_revision,
                 'items':[{'sequence':r['sequence'],'contribution_id':r['id'],'source_id':r['source_id'],
                     'source_revision':r['source_revision'],'origin_kind':r['origin_kind'],
-                    'attribution_known':r['origin_kind']!='legacy_unknown',
+                    'attribution_known':r['origin_kind']!='legacy_unknown','withdrawn':r['withdrawn'] is not None,
                     'edge_added':None if r['edge_added'] is None else bool(r['edge_added']),'created_at':r['created_at'],
                     'producer':None if r['producer_kind'] is None else {'kind':r['producer_kind'],'job_id':r['producer_job_id'],
                         'ordinal':r['producer_ordinal'],'decision_revision':r['producer_revision'] or None}} for r in page],
                 'has_more':len(rows)>limit,'next_after_sequence':page[-1]['sequence'] if len(rows)>limit else None,
                 'has_unknown_attribution':unknown,'has_unrecorded_evidence':missing,
-                'read_only':True,'withdrawal_available':False,'exclusive_ownership_proven':False}
+                'read_only':True,'withdrawal_available':False,'withdrawal_preview_tool':'evidence_withdrawal_preview','exclusive_ownership_proven':False}

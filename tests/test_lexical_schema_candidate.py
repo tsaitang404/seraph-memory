@@ -29,6 +29,9 @@ class LexicalSchemaCandidateTests(unittest.TestCase):
         with self.store.transaction():
             without_lexical_schema(self.store.db)
             self.store.db.execute("UPDATE platform_meta SET value='53' WHERE key='schema_version'")
+        # Test-only read adapter for current retrieval on the offline Core53 fixture.
+        # TEMP view is not persisted, part of candidate DDL or a historical schema claim.
+        self.store.db.execute('CREATE TEMP VIEW active_assertion_evidence AS SELECT * FROM assertion_evidence')
     def snapshot(self):
         names=[r[0] for r in self.store.db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'lexical_%'")]
         return {name:sorted(repr(tuple(r)) for r in self.store.db.execute('SELECT * FROM "'+name+'"')) for name in names}

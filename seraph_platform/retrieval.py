@@ -111,7 +111,7 @@ class Retrieval:
                         # otherwise invites scanning every edge once per batch.
                         query = f'''WITH requested(assertion_id,assertion_revision) AS (VALUES {values})
                             SELECT v.assertion_id,v.assertion_revision,v.source_id,v.source_revision,s.current_revision
-                            FROM requested r CROSS JOIN assertion_evidence v
+                            FROM requested r CROSS JOIN active_assertion_evidence v
                             JOIN sources s ON s.id=v.source_id AND s.scope_id=v.scope_id
                             WHERE v.assertion_id=r.assertion_id AND v.assertion_revision=r.assertion_revision
                               AND v.scope_id=?'''

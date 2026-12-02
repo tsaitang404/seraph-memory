@@ -68,6 +68,8 @@ class ToolService:
         from .maintenance import ScopeMaintenance
         self.maintenance = ScopeMaintenance(store)
         self.retrieval = Retrieval(store,candidate_index=self.lexical_index)
+        from .evidence_withdrawals import EvidenceWithdrawals
+        self.evidence_withdrawals=EvidenceWithdrawals(store)
         from .conflicts import KnowledgeConflicts
         self.conflicts = KnowledgeConflicts(store)
         from .predicate_policy import PredicatePolicy
@@ -344,6 +346,8 @@ class ToolService:
             'pipeline_dispatch': (self.pipeline.dispatch, 'Durably archive explicit memory.l1/1 source versions and queue extraction/embedding from outbox events. Requires read, write and work; no provider calls.'),
             'pipeline_run_once': (self.pipeline.step, 'Run one bounded dispatch/extraction/embedding cycle. Default model transport is disabled; never treats pending proposals as accepted knowledge.'),
             'extraction_enqueue': (self.extraction.enqueue, 'Queue source-version and model-version bound L1 to L2 extraction. Entity IDs must already exist in this scope; no name-based creation or promotion.'),
+            'evidence_withdrawal_preview':(self.evidence_withdrawals.preview,'Requires read/write/accept. Read exact producer contribution, shared active support, current knowledge/review/acceptance and source versions. Bounded cohort; incomplete or historical unbound producers block withdrawal. No mutation or model call.'),
+            'evidence_withdrawal_apply':(self.evidence_withdrawals.apply,'Requires read/write/accept, fresh preview_digest, stable operation_id, reason and confirm_withdraw=true. Atomically withdraw one known producer contribution, pause review and dispute current acceptance. Preserve all physical evidence, other contributions and original reports. No model call or automatic reacceptance.'),
             'evidence_contributions_get':(self.evidence_contributions.get,'Read exact-revision append-only evidence command attribution in ascending sequence pages. Historical edges remain legacy_unknown; new explicit producer context identifies exact extraction job/ordinal/decision revision, while unbound producers remain null. Shared contributors and insertion outcomes are distinct. No raw operation IDs, exclusive ownership proof, evidence withdrawal, model call or knowledge change.'),
             'extraction_link_correction_preview':(self.extraction.review_link_correction_preview,'Read exact current linked-proposal target, evidence, review and acceptance before pausing it for correction. Binds all versions, source lineage, an optional recorded exact contribution producer and a bounded same-edge contribution cohort. A scan_complete=false cohort has unknown counts and cannot prove withdrawal safety. Recorded producer binding does not prove exclusive ownership. No evidence ownership proof, deletion, reopening, model call or knowledge mutation.'),
             'extraction_link_correction':(self.extraction.review_link_correction,'Requires read/write/accept, fresh link-correction preview, stable operation ID, reason and explicit confirm_pause. Atomically record wrong-link feedback, needs_review and verification work; dispute still-current acceptance. Preserve original proposal decision, all evidence and identities. Not unlinking, deletion, model verification or automatic reacceptance.'),
@@ -501,8 +505,8 @@ class ToolService:
             groups={
                 'context':['resident_policy_get','resident_policy_configure','resident_summary_refresh','resident_summary_enqueue','resident_summary_get','memory_context_build','context_pins_inspect','context_pins_get','context_pins_set','profile_context','profile_selection_get'],
                 'L1':['memory_cache_list','memory_cache_get','memory_cache_write','cache_workbench_process','cache_manual_summary','cache_processing_get'],
-                'L2':['evidence_contributions_get','memory_hybrid_search','memory_semantic_search','extraction_link_correction_preview','extraction_link_correction','memory_search','knowledge_detail','knowledge_feedback','knowledge_assess','extraction_list','extraction_review_preview','extraction_review_resolve'],
-                'L3':['evidence_contributions_get','memory_hybrid_search','memory_semantic_search','knowledge_graph','knowledge_edit','knowledge_promote','graph_entity_edit'],
+                'L2':['evidence_withdrawal_preview','evidence_withdrawal_apply','evidence_contributions_get','memory_hybrid_search','memory_semantic_search','extraction_link_correction_preview','extraction_link_correction','memory_search','knowledge_detail','knowledge_feedback','knowledge_assess','extraction_list','extraction_review_preview','extraction_review_resolve'],
+                'L3':['evidence_withdrawal_preview','evidence_withdrawal_apply','evidence_contributions_get','memory_hybrid_search','memory_semantic_search','knowledge_graph','knowledge_edit','knowledge_promote','graph_entity_edit'],
                 'maintenance':['lexical_policy_get','lexical_policy_configure','lexical_maintenance_inspect','lexical_maintenance_enqueue','lexical_maintenance_run_one','lexical_maintenance_restart_failed','lexical_maintenance_recover_completed'],
                 'verification':['verification_list','verification_claim','verification_context','verification_report']}
             contracts={item['name']:item for item in self.descriptors()}
@@ -605,7 +609,7 @@ class ToolService:
                     properties[key] = configuration_schema()
                 elif key=='values' and name in ('git_repository_configure','gateway_upstream_configure','gateway_upstream_preview'):
                     properties[key]={'type':'object','description':'Exact non-secret upstream name, endpoint, transport, auth, credential_ref and verification_tool.' if name in ('gateway_upstream_configure','gateway_upstream_preview') else 'Exact non-secret repository_label, endpoint, branch, auth, username and credential_ref settings.'}
-                elif name=='extraction_link_correction' and key=='confirm_pause':
+                elif (name=='extraction_link_correction' and key=='confirm_pause') or (name=='evidence_withdrawal_apply' and key=='confirm_withdraw'):
                     properties[key]={'type':'boolean'}
                 elif key == 'values':
                     properties[key] = {'type':'object','properties':{'auto_verify':{'type':'boolean'},'verify_below':{'type':'number','minimum':0,'maximum':1}},'required':['auto_verify','verify_below'],'additionalProperties':False}

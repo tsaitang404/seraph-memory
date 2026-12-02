@@ -84,7 +84,7 @@ class Session:
 
 
 class PlatformStore:
-    SCHEMA_VERSION = '58'
+    SCHEMA_VERSION = '59'
 
     def __init__(self, path, *, clock=time.time):
         # Explicit path only. No Hermes defaults, discovery or automatic old-schema migration.
@@ -196,13 +196,13 @@ class PlatformStore:
             elif 'platform_meta' not in tables:
                 fail('DATABASE_INCOMPATIBLE', 'Existing database is not a Seraph platform database; nothing was migrated.')
             version = self.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()
-            if not version or version[0] not in ('1','2','3','4','5','6','7','8','9','10','11','12','13','14','15','16','17','18','19','20','21','22','23','24','25','26','27','28','29','30','31','32','33','34','35','36','37','38','39','40','41','42','43','44','45','46','47','48','49','50','51','52','53','54','55','56','57',self.SCHEMA_VERSION):
+            if not version or version[0] not in ('1','2','3','4','5','6','7','8','9','10','11','12','13','14','15','16','17','18','19','20','21','22','23','24','25','26','27','28','29','30','31','32','33','34','35','36','37','38','39','40','41','42','43','44','45','46','47','48','49','50','51','52','53','54','55','56','57','58',self.SCHEMA_VERSION):
                 fail('SCHEMA_VERSION', 'Unsupported platform schema version.')
             checksum = self.db.execute("SELECT value FROM platform_meta WHERE key='schema_digest'").fetchone()
             if not checksum or checksum[0] != schema_digest:
                 fail('SCHEMA_VERSION', 'Schema definition changed without a versioned migration.')
             current = int(version[0])
-            for number in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58):
+            for number in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59):
                 extra_sql = Path(__file__).with_name(f'migration_v{number}.sql').read_text()
                 extra_digest = hashlib.sha256(extra_sql.encode()).hexdigest()
                 if current < number:
@@ -225,7 +225,7 @@ class PlatformStore:
                     fail('SCHEMA_VERSION', 'Unexpected migration definition.')
             required={'gateway_authorization_bindings','gateway_session_cleanups','gateway_call_executors','gateway_call_reconciliations','gateway_approval_reconciliations','gateway_route_revisions','gateway_route_heads','gateway_call_approvals','gateway_calls','gateway_call_attempts','gateway_approval_uses','gateway_call_results','gateway_upstream_revisions','gateway_upstream_heads','gateway_requests','gateway_observations','gateway_verifications','plugin_state_heads','plugin_state_revisions','git_publications','git_publication_tasks','git_publication_preparations','git_publication_approvals','git_publication_attempts','git_publication_attempt_results','git_publication_check_results','git_publication_confirmations','skill_git_publication_links','skill_git_link_observations','git_repository_requests','git_repository_observations','skill_git_links','profile_delivery_requests','profile_binding_revisions','profile_binding_heads','profile_presets','profile_preset_revisions','profile_files','profile_file_revisions','profile_selections','profile_selection_revisions','plugin_runtime_state','plugin_heads','plugin_revisions','plugin_documents','plugin_document_baselines','plugin_sync_attempts','plugin_sync_results','workspaces','principals','scopes','scope_grants','sources','source_revisions','entities','entity_keys','entity_revisions','entity_type_revisions','migration_review_holds','migration_review_resolutions','legacy_http_revisions','legacy_http_heads','assertions','assertion_keys','assertion_revisions','assertion_evidence','acceptances','acceptance_history','operations','outbox','outbox_deliveries','jobs'}
             present={r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            required.update({'evidence_contributions','evidence_producer_bindings'})
+            required.update({'evidence_contributions','evidence_producer_bindings','evidence_contribution_withdrawals'})
             required.update({'lexical_policy_revisions','lexical_policy_heads','lexical_schedule_state'})
             required.update({'lexical_documents','lexical_fts','lexical_fts_data','lexical_fts_idx','lexical_fts_docsize','lexical_fts_config','lexical_index_meta','lexical_canonical_generation'})
             required.update({'resident_policy_heads','resident_policy_revisions','extraction_review_resolutions','extraction_review_events','context_pin_heads','context_pin_revisions','resident_summary_requests','resident_summary_evidence','resident_summaries','resident_summary_heads'})
@@ -256,6 +256,10 @@ class PlatformStore:
             expected_subject_index="CREATE INDEX assertion_subject_revisions ON assertion_revisions(scope_id,json_extract(body_json,'$.subject_id'),assertion_id,revision)"
             if not subject_index or subject_index[0]!=expected_subject_index:
                 fail('SCHEMA_VERSION','Canonical subject lookup index is missing or incompatible.')
+            view=self.db.execute("SELECT sql FROM sqlite_master WHERE type='view' AND name='active_assertion_evidence'").fetchone()
+            expected_view=Path(__file__).with_name('migration_v59.sql').read_text().split('CREATE VIEW ',1)[1].strip().rstrip(';')
+            if not view or view[0]!='CREATE VIEW '+expected_view:
+                fail('SCHEMA_VERSION','Active evidence projection is missing or incompatible.')
             self.db.commit()
         except BaseException:
             self.db.rollback()
@@ -625,10 +629,11 @@ class PlatformStore:
                 self.db.execute('INSERT INTO assertion_keys VALUES (?,?,?)', (scope_id, identity_key, key))
                 self.db.execute('INSERT INTO assertion_revisions VALUES (?,?,?,?,?,?,?,?,?)', (key, scope_id, rev, encode(b), source_id, source_revision, 'source ingestion', operation_id, self.clock()))
                 self._event(scope_id, 'assertion', key, rev, 'assertion.created', operation_id)
+            active=self.db.execute('SELECT 1 FROM active_assertion_evidence WHERE scope_id=? AND assertion_id=? AND assertion_revision=? AND source_id=? AND source_revision=?',(scope_id,key,rev,source_id,source_revision)).fetchone()
             added = self.db.execute('INSERT OR IGNORE INTO assertion_evidence VALUES (?,?,?,?,?)', (key, rev, scope_id, source_id, source_revision)).rowcount
             from .evidence_contributions import EvidenceContributions
             EvidenceContributions(self)._record(session,scope_id,key,rev,source_id,source_revision,operation_id=operation_id,kind='assertion.create',edge_added=bool(added))
-            if added:
+            if added or not active:
                 self._event(scope_id, 'assertion', key, rev, 'evidence.attached', operation_id)
             return {'assertion_id': key, 'revision': rev}
         return self._command(session, scope_id, 'write', operation_id, 'assertion.create', payload, action)
@@ -646,7 +651,7 @@ class PlatformStore:
             result = dict(record)
             result['body'] = json.loads(result.pop('body_json'))
             result['current_revision'] = row['current_revision']
-            result['evidence'] = [dict(r) for r in self.db.execute('SELECT source_id,source_revision FROM assertion_evidence WHERE assertion_id=? AND assertion_revision=? ORDER BY source_id,source_revision', (assertion_id, rev))]
+            result['evidence'] = [dict(r) for r in self.db.execute('SELECT source_id,source_revision FROM active_assertion_evidence WHERE assertion_id=? AND assertion_revision=? ORDER BY source_id,source_revision', (assertion_id, rev))]
             from .source_blocks import assertion_blocked
             if assertion_blocked(self,scope_id,assertion_id,rev):
                 result['body']={'kind':result['body']['kind'],'text':'[来源已停止使用]'}
