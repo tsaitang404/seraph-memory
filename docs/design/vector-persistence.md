@@ -798,3 +798,13 @@ privacy.credential_like保留原凭据正则；对Unicode输入先将İ/ı映为
 当前d58d2ed生产模块，1000断言/1000实体/10并发/每案例3轮，共90次计时请求。L2单条中位1144.166ms、样本p95 1189.240ms；L2全命中中位2119.300ms、p95 2239.042ms；L3单条中位1208.487ms、p95 1270.664ms。所有响应与原生结果完全相同、拒绝未认证请求、全表inventory保持、查询阶段零写入。报告http-core60-1000-ten-readers.json，SHA-256 f4e2a0b4b894680ca207b6258d753b9ce758015e1f2434cf2d1f83166b5b7b52。
 
 这是本地暖合成数据、同一机器客户端/服务、每案例仅30样本，其他负载未隔离；不是生产p95或10万条容量证明。连1000条的10并发HTTP读取均明显超过300ms，因此下一步优先定位并发请求链路与Python/SQLite读取开销，不能用单进程局部优化代替端到端门槛。L3全命中未在本次请求案例中执行，MCP/自动晋升大库/真实模型仍需分别验收。未安装、推送、改线上/Hermes或调用真实模型。
+
+## HTTP 并发诊断：检索阶段与候选索引对照
+
+benchmark_http_retrieval新增显式--diagnostics，以只在该进程存活的包装测authentication、reader_identity、pooled_read与retrieval的墙钟/线程CPU中位；包含预热和打开读取连接，阶段嵌套不能相加。默认不启用探针。新增--candidate-index显式在合成库构建原有CanonicalLexicalIndex并让测试ToolService使用；不开生产默认开关，不在读请求中维护索引。新增实际HTTP子进程验证索引+诊断仍匹配原生结果、计时调用数正确且全库inventory保持，含读池回归16项通过（http-diagnostics-final-tests.txt）。
+
+最终分别顺序执行三个独立生成的同构1000事实/1000实体语料，每案例3轮：单读取者无索引，L2单条/全命中/L3单条样本p95为27.901/77.974/24.575ms；十读取者无索引为1264.222/2422.354/1326.465ms；十读取者有索引为106.508/2620.896/128.095ms。每份报告均将所有HTTP完整响应/游标与该库原生读取比对，验证未认证拒绝和读前后全表inventory相等，零读取阶段写入。三份不是共用同一库，不能将独立同构样本包装为严格同库因果实验；固定顺序、诊断开销及其他机器负载也限制结论。初次single-diagnostic与index-diagnostic曾同时运行，不用于上述顺序比较，保留原证据。
+
+十读取者无索引各阶段（跨案例及预热）墙钟中位：authentication4.010ms，reader_identity17.676ms，retrieval1254.968ms，pooled_read1278.347ms；retrieval线程CPU中位344.357ms。单读取者retrieval墙钟22.339ms、线程CPU22.040ms。足以将下一步定位集中在检索内部并发开销；尚不足以断言具体由GIL、SQLite锁或调度中的哪一项导致。当前索引明显改善本样本选择性查询，但全命中仍慢，不能以开索引宣布整体容量通过。
+
+报告SHA-256：http-core60-1000-single-sequential.json=c716019be41f05bc0db45e58aab9816c74210e4c14060223a65c193495267033；http-core60-1000-index-sequential.json=7ea788e4140c7150e3aaa0ed769dcb96181bbd381983355daa7705c10c7a22b2；http-core60-1000-scan-sequential.json=a0c34d2253f3e23bcf7fb1c6597dca5c3d3a27747eccb309eceda0fbaa46b658。均绑定当前支架SHA与生产模块摘要；临时库及环回监听已随进程退出清理。本轮仅本地诊断工具、测试与文档，没有生产模块/包、线上/Hermes、权限或模型调用变更；capacity_gate_passed继续false。

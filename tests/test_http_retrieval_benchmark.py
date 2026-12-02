@@ -32,3 +32,15 @@ class HttpBenchmarkTests(unittest.TestCase):
                     self.assertFalse(output.exists())
             output.write_text('sealed')
             self.assertEqual(self.invoke(output).returncode,2);self.assertEqual(output.read_text(),'sealed')
+
+    def test_explicit_index_and_phase_probes_keep_read_contract(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'artifacts/retrieval-capacity') as folder:
+            output=Path(folder)/'indexed.json'
+            result=self.invoke(output,'--rows','10','--entities','10','--readers','2','--repeats','1',
+                '--cases','L2_selective','--candidate-index','--diagnostics')
+            self.assertEqual(result.returncode,0,result.stderr)
+            report=json.loads(output.read_text())
+            self.assertTrue(report['candidate_index_enabled']);self.assertTrue(report['diagnostics']['enabled'])
+            self.assertEqual(report['diagnostics']['phases']['retrieval']['calls'],4)
+            self.assertTrue(report['diagnostics']['nested_phases_not_additive'])
+            self.assertTrue(report['inventory_unchanged']);self.assertEqual(report['results']['L2_selective']['result_total'],1)

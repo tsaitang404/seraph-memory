@@ -2,8 +2,10 @@
 """Synthetic authenticated loopback HTTP capacity probe; never opens a supplied DB."""
 import argparse,hashlib,http.client,json,math,secrets,statistics,sys,tempfile,time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+from unittest.mock import patch
 from pathlib import Path
-from threading import Barrier,Thread
+from threading import Barrier,Thread,Lock
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from seraph_platform import PlatformStore,Session
@@ -22,10 +24,11 @@ def inventory(store):
     return {name:digest(sorted([list(row) for row in store.db.execute('SELECT * FROM "'+name.replace('"','""')+'"')],key=repr))
             for name, in store.db.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")}
 
-def run(rows,entities,readers,repeats,cases):
+def run(rows,entities,readers,repeats,cases,diagnostics=False,candidate_index=False):
     scratch=ROOT/'artifacts/packaging/tmp';scratch.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=scratch) as directory:
         store=PlatformStore(Path(directory)/'synthetic.db');server=None;thread=None
+        probes=ExitStack();phases={};phase_lock=Lock()
         try:
             owner=Session(store.bootstrap('Synthetic benchmark','Owner')['principal_id'])
             scope=store.create_scope(owner,'Synthetic only')
@@ -41,11 +44,27 @@ def run(rows,entities,readers,repeats,cases):
                         source_id=source['source_id'],source_revision=1,operation_id='fact-'+str(i))
                     store.accept(owner,scope,claim['assertion_id'],assertion_revision=1,expected_assertion_revision=1,expected_acceptance_revision=0,
                                  reason='Synthetic manual acceptance',operation_id='accept-'+str(i))
+            if candidate_index:
+                from seraph_platform.lexical_canonical import CanonicalLexicalIndex
+                CanonicalLexicalIndex(store).rebuild()
             before=inventory(store);changes=store.db.total_changes
             expected={label:Retrieval(store).search(agent,scope,query=CASES[label][0],layer=CASES[label][1],limit=10) for label in cases}
             token=secrets.token_urlsafe(32)
             credential=Credential(hashlib.sha256(token.encode()).hexdigest(),agent.principal_id,frozenset({scope}),time.time()+900,frozenset({'read'}))
-            service=ToolService(store,[credential],read_connections=readers)
+            if diagnostics:
+                from seraph_platform.read_pool import ReadServicePool
+                def measure(method,label):
+                    def measured(*args,**kwargs):
+                        wall=time.perf_counter_ns();cpu=time.thread_time_ns()
+                        try:return method(*args,**kwargs)
+                        finally:
+                            elapsed=(time.perf_counter_ns()-wall)/1e6;used=(time.thread_time_ns()-cpu)/1e6
+                            with phase_lock:phases.setdefault(label,[]).append((elapsed,used))
+                    return measured
+                for cls,name,label in ((ToolService,'authenticate','authentication'),(ReadServicePool,'call','pooled_read'),
+                                       (Retrieval,'search','retrieval'),(PlatformStore,'verify_reader_identity','reader_identity')):
+                    probes.enter_context(patch.object(cls,name,measure(getattr(cls,name),label)))
+            service=ToolService(store,[credential],read_connections=readers,lexical_index_enabled=candidate_index)
             server=local_server(service);thread=Thread(target=server.serve_forever,kwargs={'poll_interval':.01},daemon=True);thread.start()
             def request(label,barrier=None,authorized=True):
                 connection=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=180)
@@ -81,15 +100,19 @@ def run(rows,entities,readers,repeats,cases):
             server.shutdown();thread.join();server.server_close();server=None
             assert store.db.total_changes==changes and inventory(store)==before
             return {'schema':'seraph.http-capacity/1','rows':rows,'entities':entities,'readers':readers,'repeats':repeats,
-                    'transport':'authenticated-loopback-http','corpus':'synthetic-manual-L3','candidate_index_enabled':False,
+                    'transport':'authenticated-loopback-http','corpus':'synthetic-manual-L3','candidate_index_enabled':candidate_index,
                     'unauthenticated_rejected':True,'all_responses_match_canonical':True,'inventory_unchanged':True,'database_writes_during_reads':0,
                     'real_model_called':False,'production_changed':False,'results':result,'capacity_gate_passed':False,
+                    'diagnostics':{'enabled':diagnostics,'includes_warmups':True,'nested_phases_not_additive':True,
+                        'phases':{label:{'calls':len(values),'wall_median_ms':statistics.median(v[0] for v in values),
+                                          'thread_cpu_median_ms':statistics.median(v[1] for v in values)} for label,values in phases.items()}},
                     'limitations':['warm local synthetic samples','no actual Agent or model','manual acceptance corpus','sample p95 is not production p95']}
         finally:
             if server is not None:
                 server.shutdown()
                 if thread is not None:thread.join()
                 server.server_close()
+            probes.close()
             store.close()
 
 def main():
@@ -97,12 +120,14 @@ def main():
     parser.add_argument('--rows',type=int,default=1000);parser.add_argument('--entities',type=int,default=1000)
     parser.add_argument('--readers',type=int,default=2);parser.add_argument('--repeats',type=int,default=5)
     parser.add_argument('--cases',default='L2_selective,L2_broad,L3_selective');parser.add_argument('--output',type=Path,required=True)
+    parser.add_argument('--diagnostics',action='store_true',help='Measure nested service phases; diagnostic overhead is included.')
+    parser.add_argument('--candidate-index',action='store_true',help='Explicitly rebuild and use the existing local canonical candidate index.')
     args=parser.parse_args();cases=args.cases.split(',');output=args.output.resolve()
     if not 10<=args.rows<=100000 or not 1<=args.entities<=min(args.rows,10000):parser.error('Use 10..100000 rows and 1..min(rows,10000) entities.')
     if not 1<=args.readers<=10 or not 1<=args.repeats<=30:parser.error('Use 1..10 readers and 1..30 repeats.')
     if not cases or len(cases)!=len(set(cases)) or set(cases)-CASES.keys():parser.error('Use unique known cases.')
     if not output.is_relative_to(ROOT/'artifacts/retrieval-capacity') or output.exists() or not output.parent.is_dir():parser.error('Use a new report in artifacts/retrieval-capacity.')
-    report=run(args.rows,args.entities,args.readers,args.repeats,cases)
+    report=run(args.rows,args.entities,args.readers,args.repeats,cases,args.diagnostics,args.candidate_index)
     report['script_sha256']=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     report['source_sha256']={str(path.relative_to(ROOT)):hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted((ROOT/'seraph_platform').glob('*.py'))}
     with output.open('x') as stream:json.dump(report,stream,ensure_ascii=False,indent=2)
