@@ -59,7 +59,7 @@ class Promotion:
             'family':att['origin_family'],'origin_ref':att['origin_ref'],'content_hash':source['content_hash'],
             'roots':sorted(lineage['roots']),'ancestor_families':sorted(lineage['families'])}
 
-    def check(self,session,scope_id,assertion_id,*,assertion_revision=None,_source_checks=None,_source_provenance=None,_policy_snapshot=None):
+    def check(self,session,scope_id,assertion_id,*,assertion_revision=None,_source_checks=None,_source_provenance=None,_policy_snapshot=None,_structural_rows=None):
         with self.store.transaction():
             record=self.store.get_assertion(session,scope_id,assertion_id,assertion_revision)
             target=record['revision'];key=('promotion',scope_id)
@@ -126,7 +126,7 @@ class Promotion:
                 groups=remaining+[(merged,tokens)]
             if len(groups)<rules['min_independent_sources']:reasons.append('INDEPENDENT_EVIDENCE_REQUIRED')
             from .promotion_conflicts import PromotionConflicts,REASON
-            structural=PromotionConflicts(self.store).check(session,scope_id,record,_source_checks=_source_checks,_policy_snapshot=_policy_snapshot)
+            structural=PromotionConflicts(self.store).check(session,scope_id,record,_source_checks=_source_checks,_policy_snapshot=_policy_snapshot,_structural_rows=_structural_rows)
             if not structural['complete']:reasons.append('CONFLICT_CHECK_INCOMPLETE')
             elif structural['conflicting_counterpart_count']:reasons.append(REASON)
             return {'assertion_id':assertion_id,'assertion_revision':target,'current_revision':record['current_revision'],'policy_revision':policy['revision'],

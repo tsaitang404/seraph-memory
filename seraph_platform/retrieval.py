@@ -5,6 +5,7 @@ L3 acceptance revision separately from the current L2 candidate revision.
 """
 import base64
 import hashlib
+from itertools import islice
 from datetime import datetime, timezone
 import json
 import unicodedata
@@ -31,6 +32,58 @@ def results_digest(records):
         result.update(encoder.encode(record).encode('utf-8'))
     result.update(b']')
     return result.hexdigest()
+
+
+def _canonical_query(layer, *, structural=False):
+    managed_sql = ('''EXISTS(SELECT 1 FROM promotion_records p WHERE p.scope_id=a.scope_id
+                       AND p.assertion_id=a.id AND p.acceptance_revision=c.revision)'''
+                   if layer=='L3' and not structural else '0')
+    sql = f'''SELECT a.id,a.current_revision,c.accepted_revision,c.revision AS acceptance_revision,c.status,
+                    r.revision,r.body_json,v.assertion_revision AS reviewed_revision,v.status AS review_status,v.confidence,v.revision AS review_revision,{managed_sql} AS managed
+             FROM assertions a LEFT JOIN acceptances c ON c.assertion_id=a.id
+             JOIN assertion_revisions r ON r.assertion_id=a.id AND r.revision='''
+    sql += ('c.accepted_revision' if layer == 'L3' else 'a.current_revision')
+    sql += ' LEFT JOIN review_revisions v ON v.assertion_id=a.id AND v.assertion_revision=r.revision AND v.revision=(SELECT MAX(rv.revision) FROM review_revisions rv WHERE rv.assertion_id=a.id AND rv.assertion_revision=r.revision) WHERE a.scope_id=?'
+    return sql
+
+
+class _StructuralRows:
+    """Bounded native row batches, owned by one parent read iterator/snapshot."""
+    SUBJECTS = 8
+    BODY_BYTES = 2 * 1024 * 1024
+
+    def __init__(self,store,scope,rows):
+        self.store=store;self.scope=scope;self.subjects=[];self.group=None;self.cached=None;self.failed=set()
+        for row in rows:
+            try:subject=json.loads(row['body_json']).get('subject_id')
+            except (ValueError,AttributeError):continue
+            if isinstance(subject,str) and subject not in self.subjects:self.subjects.append(subject)
+
+    def rows(self,layer,subject):
+        if not self.store.db.in_transaction or subject not in self.subjects:return None
+        group=self.subjects.index(subject)//self.SUBJECTS
+        if group in self.failed:return None
+        if group!=self.group:
+            self.group=group;self.cached=None
+            subjects=self.subjects[group*self.SUBJECTS:(group+1)*self.SUBJECTS]
+            parts=[];arguments=[]
+            for current in subjects:
+                for level in ('L2','L3'):
+                    base=_canonical_query(level,structural=True)
+                    # Each independent native scan keeps its original LIMIT.
+                    parts.append("SELECT * FROM (SELECT ? AS batch_subject,? AS batch_layer,"+base[len('SELECT '):]+" AND r.scope_id=? AND json_extract(r.body_json,'$.subject_id')=? LIMIT 501)")
+                    arguments.extend((current,level,self.scope,self.scope,current))
+            cached={(level,key):[] for key in subjects for level in ('L2','L3')};size=0
+            cursor=self.store.db.execute(' UNION ALL '.join(parts),arguments)
+            try:
+                for row in cursor:
+                    size+=len(row['body_json'].encode('utf-8'))
+                    if size>self.BODY_BYTES:
+                        self.failed.add(group);break
+                    cached[(row['batch_layer'],row['batch_subject'])].append(row)
+                else:self.cached=cached
+            finally:cursor.close()
+        return None if self.cached is None else self.cached[(layer,subject)]
 
 
 class Retrieval:
@@ -90,17 +143,23 @@ class Retrieval:
             WHERE n.scope_id=? AND n.source_id=? AND e.action IN ('historical','retract') LIMIT 1''', (scope_id, source_id)).fetchone()
         return not bool(suppressed)
 
-    def _candidate_evidence(self, sql, params, scope_id):
+    def _candidate_evidence(self, sql, params, scope_id, *, _rows=None):
         """Lazily prefetch edges for at most 128 candidate revisions per batch.
 
         No matched row means no edge query. Cache is local to one batch/snapshot;
         callers without a transaction retain single-row reads.
         """
-        cursor = self.store.db.execute(sql, params)
+        cursor = self.store.db.execute(sql, params) if _rows is None else None
+        iterator = iter(_rows) if _rows is not None else None
         size = 128 if self.store.db.in_transaction else 1
         try:
-            while batch := cursor.fetchmany(size):
-                edges = None
+            while batch := (cursor.fetchmany(size) if cursor is not None else list(islice(iterator,size))):
+                edges = None;structural = None
+                def structural_rows():
+                    nonlocal structural
+                    if not self.store.db.in_transaction:return None
+                    if structural is None:structural=_StructuralRows(self.store,scope_id,batch)
+                    return structural
                 def sources(key):
                     nonlocal edges
                     if edges is None:
@@ -118,10 +177,11 @@ class Retrieval:
                         for edge in self.store.db.execute(query, (*arguments,scope_id)):
                             edges.setdefault((edge['assertion_id'],edge['assertion_revision']),[]).append(edge)
                     return edges.get(key, ())
+                sources.structural_rows=structural_rows
                 for row in batch:
                     yield row, sources
         finally:
-            cursor.close()
+            if cursor is not None:cursor.close()
 
     def _entity_names(self,scope_id,candidates_json=None):
         if candidates_json is None:
@@ -144,22 +204,18 @@ class Retrieval:
             params=(candidates_json,scope_id,scope_id)
         return {r['id']:r['name'] for r in self.store.db.execute(sql,params)}
 
-    def _eligible(self, session, scope_id, layer, min_confidence, terms=None, *, _promotion_conflicts=False, _subject_id=None, _assertion_id=None, _source_checks=None, _exclude_assertion_id=None):
+    def _eligible(self, session, scope_id, layer, min_confidence, terms=None, *, _promotion_conflicts=False, _subject_id=None, _assertion_id=None, _source_checks=None, _exclude_assertion_id=None, _structural_rows=None):
         self.store._authorize(session,scope_id,'read')
         from .trust import EvidenceTrust
         trust=EvidenceTrust(self.store)
-        managed_sql = ('''EXISTS(SELECT 1 FROM promotion_records p WHERE p.scope_id=a.scope_id
-                           AND p.assertion_id=a.id AND p.acceptance_revision=c.revision)'''
-                       if layer=='L3' and not _promotion_conflicts else '0')
-        sql = f'''SELECT a.id,a.current_revision,c.accepted_revision,c.revision AS acceptance_revision,c.status,
-                        r.revision,r.body_json,v.assertion_revision AS reviewed_revision,v.status AS review_status,v.confidence,v.revision AS review_revision,{managed_sql} AS managed
-                 FROM assertions a LEFT JOIN acceptances c ON c.assertion_id=a.id
-                 JOIN assertion_revisions r ON r.assertion_id=a.id AND r.revision='''
-        sql += ('c.accepted_revision' if layer == 'L3' else 'a.current_revision')
-        sql += ' LEFT JOIN review_revisions v ON v.assertion_id=a.id AND v.assertion_revision=r.revision AND v.revision=(SELECT MAX(rv.revision) FROM review_revisions rv WHERE rv.assertion_id=a.id AND rv.assertion_revision=r.revision) WHERE a.scope_id=?'
+        sql = _canonical_query(layer, structural=_promotion_conflicts)
         params=(scope_id,)
+        prefetched=None
+        if (_promotion_conflicts and _assertion_id is None and isinstance(_structural_rows,_StructuralRows)
+            and _structural_rows.store is self.store and _structural_rows.scope==scope_id):
+            prefetched=_structural_rows.rows(layer,_subject_id)
         candidates=None
-        if self.candidate_index is not None and _promotion_conflicts and _subject_id is not None:
+        if prefetched is None and self.candidate_index is not None and _promotion_conflicts and _subject_id is not None:
             candidates=self.candidate_index.subject_candidates(scope_id,_subject_id)
         elif self.candidate_index is not None and terms is not None and not _promotion_conflicts:
             query=' '.join(terms)
@@ -189,7 +245,7 @@ class Retrieval:
         # the service/store or in a policy/acceptance cache.
         source_provenance = {} if self.store.db.in_transaction else None
         policy_snapshot = {} if self.store.db.in_transaction else None
-        for row, sources in self._candidate_evidence(sql, params, scope_id):
+        for row, sources in self._candidate_evidence(sql, params, scope_id, _rows=prefetched):
             examined+=1
             if _promotion_conflicts and examined>500:fail('PROMOTION_CONFLICT_SCAN_LIMIT','Structural counterpart scan exceeds its budget; do not infer absence')
             # Count self toward the unchanged scan budget, but it cannot be a
@@ -223,7 +279,7 @@ class Retrieval:
             # still undergo the same check in this transaction snapshot.
             if layer=='L3' and managed and not _promotion_conflicts:
                 from .promotion import Promotion
-                if not Promotion(self.store).check(session,scope_id,row['id'],assertion_revision=row['revision'],_source_checks=source_checks,_source_provenance=source_provenance,_policy_snapshot=policy_snapshot)['ready']:
+                if not Promotion(self.store).check(session,scope_id,row['id'],assertion_revision=row['revision'],_source_checks=source_checks,_source_provenance=source_provenance,_policy_snapshot=policy_snapshot,_structural_rows=sources.structural_rows())['ready']:
                     continue
             evidence = []
             for source in sources((row['id'],row['revision'])):
@@ -248,7 +304,7 @@ class Retrieval:
                           'score': sum(searchable.count(term) for term in (terms or []))})
             if layer=='L3' and not managed and not _promotion_conflicts:
                 from .promotion_conflicts import PromotionConflicts
-                structural=PromotionConflicts(self.store,candidate_index=self.candidate_index).check(session,scope_id,found[-1],_source_checks=source_checks,_policy_snapshot=policy_snapshot)
+                structural=PromotionConflicts(self.store,candidate_index=self.candidate_index).check(session,scope_id,found[-1],_source_checks=source_checks,_policy_snapshot=policy_snapshot,_structural_rows=sources.structural_rows())
                 if not structural['complete'] or structural['conflicting_counterpart_count']:
                     found[-1].update(requires_conflict_review=True,structural_conflicts=structural)
         return found

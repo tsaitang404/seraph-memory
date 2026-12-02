@@ -12,7 +12,7 @@ class PromotionConflicts:
         if candidate_index is not None and getattr(candidate_index,'store',None) is not store:
             raise ValueError('Candidate index must use the same store and transaction.')
         self.candidate_index=candidate_index
-    def check(self,session,scope,record,*,_source_checks=None,_policy_snapshot=None):
+    def check(self,session,scope,record,*,_source_checks=None,_policy_snapshot=None,_structural_rows=None):
         key=('predicate',scope)
         if _policy_snapshot is not None and key in _policy_snapshot:policy=_policy_snapshot[key]
         else:
@@ -28,7 +28,7 @@ class PromotionConflicts:
         rows={}
         try:
             for layer in ('L2','L3'):
-                found=Retrieval(self.store,candidate_index=self.candidate_index)._eligible(session,scope,layer,None,_promotion_conflicts=True,_subject_id=body['subject_id'],_source_checks=_source_checks,_exclude_assertion_id=record['assertion_id'])
+                found=Retrieval(self.store,candidate_index=self.candidate_index)._eligible(session,scope,layer,None,_promotion_conflicts=True,_subject_id=body['subject_id'],_source_checks=_source_checks,_exclude_assertion_id=record['assertion_id'],_structural_rows=_structural_rows)
                 for row in found:
                     if row['assertion_id']==record['assertion_id']:continue
                     key=(row['assertion_id'],row['revision']);rows[key]=row
