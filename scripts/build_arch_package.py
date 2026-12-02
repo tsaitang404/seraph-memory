@@ -63,6 +63,7 @@ def main():
     files.append(ROOT/'tests/test_trilium_delivery.py')
     files.append(ROOT/'tests/test_trilium_push_queue.py')
     files.append(ROOT/'tests/trilium_native_queue_fixture.py')
+    files.append(ROOT/'tests/read_mutation_oracle.py')
     files+=sorted((ROOT/'tests').glob('test_*.py'))
     # Explicit synthetic corpus required by test_verification_corpus in makepkg check.
     # Do not recursively archive arbitrary fixture directories or real snapshots.
