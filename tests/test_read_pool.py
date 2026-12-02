@@ -53,6 +53,27 @@ class ReadPoolTests(unittest.TestCase):
         self.assertEqual(projection.statistics()['misses'],2);self.assertEqual(projection.statistics()['version_invalidations'],1)
         self.assertEqual(reader.db.total_changes,0)
 
+    def test_prepared_body_host_option_reaches_http_reader_and_preserves_source_checks(self):
+        from seraph_platform.read_payload_index import ReadPayloadIndex
+        h=self.h;h.stop();credentials=h.service.credentials
+        ReadPayloadIndex(h.store).rebuild()
+        h.service=ToolService(h.store,credentials,read_connections=1,prepared_bodies=True)
+        h.server=local_server(h.service);h.thread=Thread(target=h.server.serve_forever,kwargs={'poll_interval':.01},daemon=True);h.thread.start()
+        import seraph_platform.retrieval as module
+        with patch.object(module,'_prepared_term_filter',wraps=module._prepared_term_filter) as filter_query:
+            self.assertEqual(self.read()[1]['result']['total'],1);filter_query.assert_called_once()
+        reader,service=h.service.read_pool._idle[0]
+        self.assertTrue(service.retrieval.prepared_bodies);self.assertFalse(h.service.retrieval.prepared_bodies)
+        h.store.record_source(h.owner,h.scope,system='synthetic',external_id='one',content='Updated synthetic source',expected_revision=1,operation_id='http-prepared-source')
+        self.assertEqual(self.read()[1]['result']['total'],0)
+        h.now+=4000;self.assertEqual(self.read()[0],401);self.assertEqual(reader.db.total_changes,0)
+
+    def test_prepared_host_option_is_not_an_agent_argument_or_writer_mode(self):
+        self.assertFalse(self.h.service.retrieval.prepared_bodies)
+        self.assertEqual(self.h.call('memory_search',query='unique-needle',prepared_bodies=True)[0],400)
+        for kwargs in ({'prepared_bodies':True},{'prepared_bodies':1,'read_connections':1}):
+            with self.assertRaises(ValueError):ToolService(self.h.store,[],**kwargs)
+
     def test_projection_host_switch_is_explicit_and_requires_a_reader_runtime(self):
         self.assertIsNone(self.h.service.retrieval._projection)
         self.assertEqual(self.h.call('memory_search',query='unique-needle',result_projection=True)[0],400)

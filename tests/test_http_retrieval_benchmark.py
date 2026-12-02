@@ -11,6 +11,17 @@ class HttpBenchmarkTests(unittest.TestCase):
         return subprocess.run([sys.executable,'-B',str(SCRIPT),'--output',str(output),*options],cwd=ROOT,
             env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1'},capture_output=True,text=True,timeout=60)
 
+    def test_prepared_http_reads_measure_first_request_and_keep_inventory_unchanged(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'artifacts/retrieval-capacity') as folder:
+            output=Path(folder)/'prepared.json'
+            result=self.invoke(output,'--rows','10','--entities','10','--readers','2','--repeats','1','--cases','L2_broad,L3_selective','--execution-slots','1','--prepared-bodies')
+            self.assertEqual(result.returncode,0,result.stderr);report=json.loads(output.read_text())
+            self.assertTrue(report['prepared_bodies_enabled']);self.assertTrue(report['prepared_body_index_audit']['certified'])
+            self.assertTrue(report['cold_latency_measured']);self.assertTrue(report['all_responses_match_canonical'])
+            self.assertTrue(report['inventory_unchanged']);self.assertEqual(report['database_writes_during_reads'],0)
+            self.assertTrue(all(case['cold_read']['matches_canonical'] for case in report['results'].values()))
+            self.assertFalse(report['capacity_gate_passed'])
+
     def test_native_projection_cold_and_warm_requests_are_recorded_separately(self):
         with tempfile.TemporaryDirectory(dir=ROOT/'artifacts/retrieval-capacity') as folder:
             output=Path(folder)/'projection.json'
@@ -108,16 +119,19 @@ class HttpBenchmarkFailureTests(unittest.TestCase):
     def test_cold_failure_cannot_be_hidden_by_successful_warm_requests(self):
         from unittest.mock import patch
         from seraph_platform import PlatformError
-        original=self.benchmark.ToolService.call;calls=[0]
-        def first_fails(service,*args,**kwargs):
-            calls[0]+=1
-            if calls[0]==1:raise PlatformError('SERVER_BUSY','Synthetic cold failure')
-            return original(service,*args,**kwargs)
-        with patch.object(self.benchmark.ToolService,'call',new=first_fails):
-            report=self.benchmark.run(10,10,1,1,['L2_broad'],l2_result_projection=True)
-        self.assertFalse(report['all_responses_match_canonical'])
-        result=report['results']['L2_broad'];self.assertEqual(result['cold_read']['status'],503)
-        self.assertEqual(result['failed_samples'],0);self.assertEqual(result['warmup_failed_samples'],0)
+        original=self.benchmark.ToolService.call
+        for options in ({'l2_result_projection':True},{'prepared_bodies':True}):
+            with self.subTest(options=options):
+                calls=[0]
+                def first_fails(service,*args,**kwargs):
+                    calls[0]+=1
+                    if calls[0]==1:raise PlatformError('SERVER_BUSY','Synthetic cold failure')
+                    return original(service,*args,**kwargs)
+                with patch.object(self.benchmark.ToolService,'call',new=first_fails):
+                    report=self.benchmark.run(10,10,1,1,['L2_broad'],**options)
+                self.assertFalse(report['all_responses_match_canonical'])
+                result=report['results']['L2_broad'];self.assertEqual(result['cold_read']['status'],503)
+                self.assertEqual(result['failed_samples'],0);self.assertEqual(result['warmup_failed_samples'],0)
 
     def test_fast_failures_cannot_hide_slow_success_latency_or_failure_count(self):
         outcomes=[{'elapsed_ms':1,'status':503,'matches_canonical':False,'error_code':'SERVER_BUSY'} for _ in range(19)]

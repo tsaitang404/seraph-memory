@@ -36,7 +36,7 @@ def summarize(outcomes):
             'status_counts':dict(Counter(str(item['status']) for item in outcomes)),
             'error_counts':dict(Counter(item['error_code'] for item in outcomes if not item['matches_canonical']))}
 
-def run(rows,entities,readers,repeats,cases,diagnostics=False,candidate_index=False,retrieval_slots=0,execution_slots=0,l2_result_projection=False,source_updates=False):
+def run(rows,entities,readers,repeats,cases,diagnostics=False,candidate_index=False,retrieval_slots=0,execution_slots=0,l2_result_projection=False,source_updates=False,prepared_bodies=False):
     scratch=ROOT/'artifacts/packaging/tmp';scratch.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=scratch) as directory:
         store=PlatformStore(Path(directory)/'synthetic.db');server=None;thread=None
@@ -59,6 +59,10 @@ def run(rows,entities,readers,repeats,cases,diagnostics=False,candidate_index=Fa
             if candidate_index:
                 from seraph_platform.lexical_canonical import CanonicalLexicalIndex
                 CanonicalLexicalIndex(store).rebuild()
+            prepared_audit=None
+            if prepared_bodies:
+                from seraph_platform.read_payload_index import ReadPayloadIndex
+                prepared_audit=ReadPayloadIndex(store).rebuild()
             before=inventory(store);initial_inventory=before;changes=store.db.total_changes;mutation_count=0
             expected={label:Retrieval(store).search(agent,scope,query=CASES[label][0],layer=CASES[label][1],limit=10) for label in cases}
             token=secrets.token_urlsafe(32)
@@ -87,7 +91,7 @@ def run(rows,entities,readers,repeats,cases,diagnostics=False,candidate_index=Fa
                 for cls,name,label in ((ToolService,'authenticate','authentication'),(ReadServicePool,'call','pooled_read'),
                                        (Retrieval,'search','retrieval'),(PlatformStore,'verify_reader_identity','reader_identity')):
                     probes.enter_context(patch.object(cls,name,measure(getattr(cls,name),label)))
-            service=ToolService(store,[credential],read_connections=readers,lexical_index_enabled=candidate_index,read_execution_slots=execution_slots,l2_result_projection=l2_result_projection)
+            service=ToolService(store,[credential],read_connections=readers,lexical_index_enabled=candidate_index,read_execution_slots=execution_slots,l2_result_projection=l2_result_projection,prepared_bodies=prepared_bodies)
             server=local_server(service);thread=Thread(target=server.serve_forever,kwargs={'poll_interval':.01},daemon=True);thread.start()
             def request(label,barrier=None,authorized=True):
                 connection=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=180)
@@ -113,7 +117,7 @@ def run(rows,entities,readers,repeats,cases,diagnostics=False,candidate_index=Fa
             with ThreadPoolExecutor(max_workers=readers) as executor:
                 for label in cases:
                     if source_updates:expected[label]=Retrieval(store).search(agent,scope,query=CASES[label][0],layer=CASES[label][1],limit=10)
-                    cold=request(label) if l2_result_projection else None
+                    cold=request(label) if l2_result_projection or prepared_bodies else None
                     assert store.db.total_changes==changes and inventory(store)==before
                     # Warm all client slots together; pool remains lazy and bounded.
                     barrier=Barrier(readers)
@@ -143,13 +147,13 @@ def run(rows,entities,readers,repeats,cases,diagnostics=False,candidate_index=Fa
             assert store.db.total_changes==changes and inventory(store)==before
             return {'schema':'seraph.http-capacity/1','rows':rows,'entities':entities,'readers':readers,'repeats':repeats,
                     'read_execution_slots':execution_slots,'retrieval_slots_experiment':retrieval_slots,'observed_retrieval_peak':gate_state['peak'] if retrieval_slots else None,
-                    'transport':'authenticated-loopback-http','corpus':'synthetic-manual-L3','candidate_index_enabled':candidate_index,'l2_result_projection_enabled':l2_result_projection,'projection_statistics':projection_statistics,'cold_latency_measured':l2_result_projection,'source_updates_between_rounds':source_updates,'synthetic_mutations':mutation_count,
+                    'transport':'authenticated-loopback-http','corpus':'synthetic-manual-L3','candidate_index_enabled':candidate_index,'l2_result_projection_enabled':l2_result_projection,'projection_statistics':projection_statistics,'prepared_bodies_enabled':prepared_bodies,'prepared_body_index_audit':prepared_audit,'cold_latency_measured':l2_result_projection or prepared_bodies,'source_updates_between_rounds':source_updates,'synthetic_mutations':mutation_count,
                     'unauthenticated_rejected':True,'all_responses_match_canonical':all(case['failed_samples']==0 and case['warmup_failed_samples']==0 and (case['cold_read'] is None or case['cold_read']['matches_canonical']) for case in result.values()),'inventory_unchanged':inventory(store)==initial_inventory,'inventory_unchanged_during_reads':True,'database_writes_during_reads':0,
                     'real_model_called':False,'production_changed':False,'results':result,'capacity_gate_passed':False,
                     'diagnostics':{'enabled':diagnostics,'includes_warmups':True,'nested_phases_not_additive':True,
                         'phases':{label:{'calls':len(values),'wall_median_ms':statistics.median(v[0] for v in values),
                                           'thread_cpu_median_ms':statistics.median(v[1] for v in values)} for label,values in phases.items()}},
-                    'limitations':['cold and warm local synthetic samples' if l2_result_projection else 'warm local synthetic samples','no actual Agent or model','manual acceptance corpus','sample p95 is not production p95']}
+                    'limitations':['cold and warm local synthetic samples' if l2_result_projection or prepared_bodies else 'warm local synthetic samples','no actual Agent or model','manual acceptance corpus','sample p95 is not production p95']}
         finally:
             if server is not None:
                 server.shutdown()
@@ -167,6 +171,7 @@ def main():
     parser.add_argument('--candidate-index',action='store_true',help='Explicitly rebuild and use the existing local canonical candidate index.')
     parser.add_argument('--retrieval-slots',type=int,default=0,help='Benchmark-only computation gate, 0 disables; HTTP concurrency remains unchanged.')
     parser.add_argument('--execution-slots',type=int,default=0,help='Use the native bounded execution pool before opening snapshots; 0 preserves existing behavior.')
+    parser.add_argument('--prepared-bodies',action='store_true',help='Explicitly rebuild synthetic body preparation and opt in native reader hosts; measure first HTTP request separately.')
     parser.add_argument('--l2-result-projection',action='store_true',help='Explicit native-reader L2 projection opt-in; also measure the first request before warmups.')
     parser.add_argument('--source-updates-between-rounds',action='store_true',help='Revise only the synthetic source before each measured round and recheck canonical results; these are not concurrent writes.')
     args=parser.parse_args();cases=args.cases.split(',');output=args.output.resolve()
@@ -176,7 +181,7 @@ def main():
     if not 0<=args.retrieval_slots<=args.readers:parser.error('Use 0..readers retrieval slots.')
     if not cases or len(cases)!=len(set(cases)) or set(cases)-CASES.keys():parser.error('Use unique known cases.')
     if not output.is_relative_to(ROOT/'artifacts/retrieval-capacity') or output.exists() or not output.parent.is_dir():parser.error('Use a new report in artifacts/retrieval-capacity.')
-    report=run(args.rows,args.entities,args.readers,args.repeats,cases,args.diagnostics,args.candidate_index,args.retrieval_slots,args.execution_slots,args.l2_result_projection,args.source_updates_between_rounds)
+    report=run(args.rows,args.entities,args.readers,args.repeats,cases,args.diagnostics,args.candidate_index,args.retrieval_slots,args.execution_slots,args.l2_result_projection,args.source_updates_between_rounds,args.prepared_bodies)
     report['script_sha256']=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     report['source_sha256']={str(path.relative_to(ROOT)):hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted((ROOT/'seraph_platform').glob('*.py'))}
     with output.open('x') as stream:json.dump(report,stream,ensure_ascii=False,indent=2)

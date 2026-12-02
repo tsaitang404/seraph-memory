@@ -19,7 +19,7 @@ class ReadServicePool:
     def _new(self):
         from .service import ToolService
         reader=self.service.store.open_reader()
-        try:return reader,ToolService(reader,[],lexical_index_enabled=self.service.lexical_index_enabled,l2_result_projection=self.service.l2_result_projection)
+        try:return reader,ToolService(reader,[],lexical_index_enabled=self.service.lexical_index_enabled,l2_result_projection=self.service.l2_result_projection,prepared_bodies=self.service.prepared_bodies)
         except BaseException:reader.close();raise
 
     @contextmanager
