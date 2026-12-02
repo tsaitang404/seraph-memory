@@ -39,7 +39,7 @@ def merge_revalidated(prior,selected,records,*,max_bytes,max_work_bytes=16*1024*
     encoder=json.JSONEncoder(ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False)
     def original():
         nonlocal work
-        seen=set();last=None;count=0;digest=hashlib.sha256();digest.update(b'[')
+        seen=set();work+=sys.getsizeof(seen);last=None;count=0;digest=hashlib.sha256();digest.update(b'[')
         for index in range(len(prior.batches)):
             raw=prior.raw_block(index)
             if count:digest.update(b',')
@@ -50,7 +50,8 @@ def merge_revalidated(prior,selected,records,*,max_bytes,max_work_bytes=16*1024*
             for row in rows:
                 key=order(row);identifier=key[1]
                 if (last is not None and key<=last) or identifier in seen:raise ProjectionUnavailable('Invalid global result order.')
-                seen.add(identifier);work+=sys.getsizeof(identifier)+128
+                previous_size=sys.getsizeof(seen);seen.add(identifier)
+                work+=sys.getsizeof(identifier)+sys.getsizeof(seen)-previous_size
                 if work+len(raw)>max_work_bytes:raise _BudgetExceeded()
                 last=key;count+=1
                 if identifier not in selected_set:yield row

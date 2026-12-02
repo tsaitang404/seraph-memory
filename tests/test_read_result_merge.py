@@ -71,3 +71,10 @@ class ResultMergeTests(unittest.TestCase):
             old=self.projection(rows,'zlib' if case%2 else 'json')
             merged=merge_revalidated(old,selected,replacements,max_bytes=1024*1024)
             self.assertEqual(merged.page(0,200),expected);self.assertEqual(merged.result_hash,results_digest(expected))
+
+    def test_actual_seen_set_capacity_avoids_fixed_per_id_overreservation(self):
+        rows=[{'assertion_id':str(i).zfill(4),'score':1} for i in range(2000)]
+        old=self.projection(rows)
+        merged=merge_revalidated(old,(),[],max_bytes=1024*1024,max_work_bytes=280000)
+        self.assertIsNotNone(merged);self.assertEqual(merged.result_hash,old.result_hash)
+        self.assertIsNone(merge_revalidated(old,(),[],max_bytes=1024*1024,max_work_bytes=200000))
