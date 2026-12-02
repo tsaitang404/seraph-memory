@@ -72,10 +72,26 @@ class EvidenceTrust:
         Keep canonical authorization and entity/type integrity checks; callers
         that only need state do not scan the display-only external key list.
         """
-        entity=self.store.get_entity(session,scope_id,entity_id)
-        head=self._head('entity',scope_id,entity_id)
-        return {'entity_id':entity_id,'current_entity_revision':entity['current_revision'],'attestation_revision':head['revision'] if head else 0,
-                'status':head['status'] if head and head['entity_revision']==entity['current_revision'] else 'unverified'}
+        with self.store._lock:
+            self.store._authorize(session,scope_id,'read')
+            row=self.store.db.execute("""SELECT e.current_revision,e.type_key AS head_type,
+                r.revision AS entity_revision,t.revision AS type_revision,t.type_key AS history_type,
+                a.revision AS attestation_revision,a.entity_revision AS attested_revision,a.status
+                FROM entities e
+                LEFT JOIN entity_revisions r ON r.entity_id=e.id AND r.revision=e.current_revision
+                LEFT JOIN entity_type_revisions t ON t.entity_id=e.id AND t.scope_id=e.scope_id
+                  AND t.revision=(SELECT MAX(v.revision) FROM entity_type_revisions v
+                    WHERE v.entity_id=e.id AND v.scope_id=e.scope_id AND v.revision<=e.current_revision)
+                LEFT JOIN identity_attestation_heads h ON h.entity_id=e.id AND h.scope_id=e.scope_id
+                LEFT JOIN identity_attestations a ON a.entity_id=h.entity_id AND a.revision=h.revision
+                WHERE e.id=? AND e.scope_id=?""",(entity_id,scope_id)).fetchone()
+            if not row:fail('NOT_FOUND','Entity is unavailable.')
+            if row['entity_revision'] is None:fail('NOT_FOUND','Entity revision is unavailable.')
+            if row['type_revision'] is None:fail('MAPPING_INTEGRITY','Entity type history is unavailable.')
+            if row['history_type']!=row['head_type']:fail('MAPPING_INTEGRITY','Entity type head differs from its immutable history.')
+            return {'entity_id':entity_id,'current_entity_revision':row['current_revision'],
+                    'attestation_revision':row['attestation_revision'] or 0,
+                    'status':row['status'] if row['attestation_revision'] is not None and row['attested_revision']==row['current_revision'] else 'unverified'}
 
     def identity_get(self,session,scope_id,entity_id):
         with self.store.transaction():
