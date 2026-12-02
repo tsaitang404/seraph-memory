@@ -38,6 +38,24 @@ class WebsiteTests(unittest.TestCase):
         status,asset,headers=self.request('/evidence-ui.mjs');self.assertEqual(status,200)
         self.assertIn(b'renderEvidenceContributions',asset);self.assertIn('javascript',headers['Content-Type'])
 
+    def test_authenticated_feedback_and_assessment_pin_versions_and_receipts(self):
+        source=self.store.record_source(self.owner,self.scope,system='fixture',external_id='review-ui',content='Fictional review evidence.',operation_id='review-ui-source')
+        claim=self.store.create_assertion(self.owner,self.scope,body={'text':'Fictional review claim'},source_id=source['source_id'],source_revision=1,operation_id='review-ui-claim')['assertion_id']
+        token,csrf=self.login()
+        def call(name,args):
+            status,raw,_=self.request('/api/call',{'name':name,'arguments':{'scope_id':self.scope,**args}},token=token,csrf=csrf)
+            return status,json.loads(raw)
+        status,body=call('knowledge_feedback',dict(assertion_id=claim,assertion_revision=1,kind='uncertain',reason='Check evidence',operation_id='review-ui-feedback'))
+        self.assertEqual(status,200);feedback=body['result'];self.assertTrue(feedback['feedback_id']);self.assertTrue(feedback['verification_job_id'])
+        review=feedback['review'];self.assertEqual(review['assertion_id'],claim);self.assertEqual(review['assertion_revision'],1);self.assertEqual(review['status'],'needs_review');self.assertIsNone(review['confidence'])
+        args=dict(assertion_id=claim,assertion_revision=1,expected_review_revision=review['review_revision'],status='verified',confidence=.9,evidence=[{'source_id':source['source_id'],'source_revision':1}],reason='Checked current evidence',operation_id='review-ui-assess')
+        status,body=call('knowledge_assess',args)
+        self.assertEqual(status,200);saved=body['result'];self.assertEqual(saved['assertion_id'],claim);self.assertEqual(saved['assertion_revision'],1);self.assertGreater(saved['review_revision'],review['review_revision'])
+        status,body=call('knowledge_assess',{**args,'operation_id':'review-ui-stale'})
+        self.assertEqual(status,400);self.assertEqual(body['error'],'REVISION_CONFLICT')
+        status,body=call('knowledge_detail',{'assertion_id':claim})
+        self.assertEqual(status,200);self.assertEqual({key:body['result']['review'][key] for key in saved},saved)
+
     def test_historical_knowledge_http_separates_selected_review_from_current_cas(self):
         from seraph_platform.review import KnowledgeReview
         source=self.store.record_source(self.owner,self.scope,system='fixture',external_id='history-web',content='Fictional historical evidence.',operation_id='history-source')

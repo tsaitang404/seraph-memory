@@ -57,8 +57,54 @@ export function createKnowledgeUI({view,call,element,button,message,navigate,sco
  }
 
  async function withdrawKnowledge(id){const serial=generation;const session=await prepareWithdrawal(call,id);if(serial!==generation)return;const p=session.plan;if(p.already_retracted){message('该知识已撤回，来源与历史仍保留。');return;}let reason,confirm;const fields=form('撤回这条知识','确认撤回',async()=>{if(!confirm.checked)throw Error('请确认已核对影响范围');if(!reason.value.trim())throw Error('请填写撤回原因');reason.disabled=true;const result=await session.submit(reason.value);if(serial!==generation||!dialog().contains(fields))return;dialog().close();const refresh=renderL2(),refreshGeneration=generation;await refresh;if(refreshGeneration!==generation||active)return;message(result.current_state_is_retracted?'知识已撤回，停止 L2/L3 正常检索，来源与历史保留。':'已取得原操作回执，但当前状态已改变，请重新核对详情。',!result.current_state_is_retracted);});fields.append(element('p',`L2 当前第 ${p.assertion_revision} 版 · L3 接受版 ${p.accepted_revision??'无'}。撤回覆盖这条知识身份的全部版本。`));const jobs=Object.values(p.impact.active_jobs).reduce((a,b)=>a+b,0);fields.append(element('p',`当前可见影响：${p.impact.known_evidence_refs} 份来源引用，${p.impact.related_entities} 个关联实体，${p.impact.stored_vectors} 条存储向量，${jobs} 个直接后台任务。`));fields.append(element('p','停止正常检索并使相关任务失效；已发出的模型请求无法取消。来源、历史、实体、Agent 文件、外部笔记和备份不会因此删除。','muted'));reason=field(fields,'撤回原因（请勿填写凭据）',element('textarea'));reason.required=true;confirm=field(fields,'我已核对影响范围，确认撤回该知识',input('','checkbox'));confirm.required=true;fields.append(element('p','提交结果不明确时，可用同一原因再次提交；修改原因需要关闭并重新预览。','muted'));}
- async function feedback(id){const data=await call('knowledge_detail',{assertion_id:id});const op=crypto.randomUUID();let kind,reason;const fields=form('反馈处理结果','提交反馈',async()=>{await call('knowledge_feedback',{assertion_id:id,assertion_revision:data.record.current_revision,kind:kind.value,reason:reason.value,operation_id:op});await renderL2();message('反馈已保存。负面反馈会进入复核，有帮助的反馈不会提高置信度。');});fields.append(element('p',data.record.body.text));kind=field(fields,'反馈类型',select({uncertain:'需要查实',wrong:'内容有误',helpful:'有帮助'},'uncertain'));reason=field(fields,'反馈依据',element('textarea'));reason.required=true;}
- async function assess(id){const data=await call('knowledge_detail',{assertion_id:id});let confidence,status,reason;const choices=[];const op=crypto.randomUUID();const fields=form('评估处理置信度','保存评估',async()=>{const evidence=choices.filter(e=>e.input.checked).map(e=>({source_id:e.ref.source_id,source_revision:e.ref.source_revision}));if(!evidence.length)throw new Error('请选择已检查的来源证据');await call('knowledge_assess',{assertion_id:id,assertion_revision:data.record.current_revision,expected_review_revision:data.review.review_revision,status:status.value,confidence:Number(confidence.value),evidence,reason:reason.value,operation_id:op});await renderL2();message('评估已保存；没有直接修改或晋升 L3 知识。');});fields.append(element('p',data.record.body.text));fields.append(element('p','这是人工依据证据作出的处理评估。未知置信度保持空值，不以模型分数代替审核。','muted'));status=field(fields,'处理状态',select({needs_review:'待复核',verified:'已核实',rejected:'已否决'},data.review.status==='unassessed'?'needs_review':data.review.status));confidence=field(fields,'置信度（0–1）',input(data.review.confidence??'','number'));Object.assign(confidence,{min:'0',max:'1',step:'0.01',required:true});for(const ref of data.evidence){const check=input('','checkbox');check.checked=false;check.disabled=ref.current_revision!==ref.source_revision;field(fields,`${ref.system} · 第 ${ref.source_revision} 版${check.disabled?'（来源已更新）':''}`,check);fields.append(element('pre',ref.preview));choices.push({input:check,ref});}reason=field(fields,'评估依据',element('textarea'));reason.required=true;}
+ async function feedback(id){return reviewEditor(id,false);}
+ async function assess(id){return reviewEditor(id,true);}
+ async function reviewEditor(id,assessment){
+  const serial=generation,request=++detailRead;
+  let fields=form(assessment?'评估处理置信度':'反馈处理结果');fields.append(element('p','正在读取知识与版本。'));
+  const currentDialog=()=>serial===generation&&request===detailRead&&dialog().open&&dialog().contains(fields);
+  let data;try{data=await call('knowledge_detail',{assertion_id:id});}
+  catch{if(currentDialog())fields.replaceChildren(element('p','知识读取失败，请重新打开。'));return;}
+  if(!currentDialog())return;
+  const record=data?.record,review=data?.review;
+  const validReview=r=>r?.assertion_id===id&&r.assertion_revision===record?.revision&&Number.isInteger(r.review_revision)&&r.review_revision>=0&&Object.hasOwn(reviewNames,r.status)&&(r.confidence===null||(typeof r.confidence==='number'&&Number.isFinite(r.confidence)&&r.confidence>=0&&r.confidence<=1));
+  if(record?.assertion_id!==id||!Number.isInteger(record.revision)||record.revision<1||record.revision!==record.current_revision||!validReview(review)||typeof data.protected_content!=='boolean'||typeof record.body?.text!=='string'||!Array.isArray(data.evidence)){
+   fields.replaceChildren(element('p','返回的知识身份、版本或审核状态不匹配，请重新打开核对。'));return;
+  }
+  if(assessment&&(data.protected_content||record.content_suppressed)){
+   fields.replaceChildren(element('p','知识内容已隐藏，请先核对来源，不能直接评估。'));return;
+  }
+  let kind,reason,confidence,status;const choices=[],op=crypto.randomUUID();
+  fields=form(assessment?'评估处理置信度':'反馈处理结果',assessment?'保存评估':'提交反馈',async()=>{
+   if(!currentDialog())return;
+   if(!reason.value.trim())throw Error('请填写依据');
+   let args={assertion_id:id,assertion_revision:record.revision,reason:reason.value,operation_id:op};
+   if(assessment){
+    const evidence=choices.filter(e=>e.input.checked&&!e.input.disabled).map(e=>({source_id:e.ref.source_id,source_revision:e.ref.source_revision}));
+    if(!evidence.length)throw Error('请选择已检查的当前来源证据');
+    const score=Number(confidence.value);if(confidence.value.trim()===''||!Number.isFinite(score)||score<0||score>1)throw Error('请填写 0–1 的置信度');
+    args={...args,expected_review_revision:review.review_revision,status:status.value,confidence:score,evidence};
+   }else args.kind=kind.value;
+   const saved=await call(assessment?'knowledge_assess':'knowledge_feedback',args);
+   if(!currentDialog())return;
+   const receipt=assessment?saved:saved?.review;
+   if(!validReview(receipt)||receipt.review_revision<review.review_revision||(assessment&&receipt.review_revision<=review.review_revision)||(!assessment&&(typeof saved.feedback_id!=='string'||!saved.feedback_id)))throw Error('CLIENT_RESPONSE_INVALID');
+   await refreshEditedWindow(fields,request,renderL2,assessment?'评估已保存；自动晋升仍受策略与证据校验约束，请在列表核对 L3 接受版。':'反馈已保存。负面反馈会进入复核，有帮助的反馈不会提高置信度。');
+  });
+  fields.append(element('p',data.protected_content||record.content_suppressed?'知识内容已隐藏。':record.body.text));
+  if(assessment){
+   fields.append(element('p','依据已检查的当前证据评估；符合自动晋升策略时可能更新 L3。','muted'));
+   status=field(fields,'处理状态',select({needs_review:'待复核',verified:'已核实',rejected:'已否决'},review.status==='unassessed'?'needs_review':review.status));
+   confidence=field(fields,'置信度（0–1）',input(review.confidence??'','number'));Object.assign(confidence,{min:'0',max:'1',step:'0.01',required:true});
+   for(const ref of data.evidence){
+    const check=input('','checkbox');check.checked=false;
+    check.disabled=typeof ref.source_id!=='string'||!ref.source_id||!Number.isInteger(ref.source_revision)||ref.source_revision<1||ref.current_revision!==ref.source_revision;
+    field(fields,`${ref.system} · 第 ${ref.source_revision} 版${check.disabled?'（来源不可用于当前评估）':''}`,check);
+    fields.append(element('pre',ref.preview));choices.push({input:check,ref});
+   }
+  }else kind=field(fields,'反馈类型',select({uncertain:'需要查实',wrong:'内容有误',helpful:'有帮助'},'uncertain'));
+  reason=field(fields,assessment?'评估依据':'反馈依据',element('textarea'));reason.required=true;
+ }
  async function promote(id){const data=await call('knowledge_detail',{assertion_id:id});const report=await call('promotion_check',{assertion_id:id,assertion_revision:data.record.current_revision});const fields=form('L2 → L3 晋升检查');fields.append(element('p',data.record.body.text));const names={REVIEW_REQUIRED:'尚未完成审核',CONFIDENCE_BELOW_THRESHOLD:'置信度未达到阈值',ENTITY_IDENTITY_UNVERIFIED:'实体身份尚未核实',INDEPENDENT_EVIDENCE_REQUIRED:'独立来源不足',NOT_YET_VALID:'尚未到生效时间',STRUCTURE_REQUIRED:'尚未整理为结构化知识',SOURCE_UNVERIFIED:'来源未核实',EXPIRED:'知识已过有效期'};if(!report.ready){fields.append(element('p','当前不能晋升。保留原有审核规则和阈值，不自动补证或提高置信度。'));for(const reason of report.reasons)fields.append(element('p',names[reason]||reason));return;}fields.append(element('p',`满足当前策略，独立来源 ${report.independent_sources} 个。晋升复用同一知识身份。`));const op=crypto.randomUUID();fields.append(button('确认晋升到 L3',async()=>{const result=await call('knowledge_promote',{assertion_id:id,expected_assertion_revision:data.record.current_revision,expected_acceptance_revision:data.acceptance?.revision||0,operation_id:op});dialog().close();await renderL2();message(result.action==='accepted'||result.action==='promoted'?'已晋升到 L3。':'晋升结果：'+result.action);}));}
  async function editKnowledge(id,layer='L2',selectedRevision){
   const serial=generation,request=++detailRead;

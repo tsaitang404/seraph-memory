@@ -118,3 +118,11 @@ editKnowledge现在先打开只读加载窗口，详情和实体目录每次awai
 新增15项关系编辑回归与1项实体刷新回归，全部383项Node通过（relation-editor-final-verified-js.txt）。覆盖旧详情/目录/保存/刷新时序、关闭及切页、错身份/修订/审核/接受状态、缺端点、隔离/历史只读、回执错层/错修订、在途提交合并、L2未接受候选、typed property保留，以及确认保存和刷新失败的区分。实际认证HTTP加原生知识视图21项通过（relation-editor-native-contract.txt）：L2修订产生第2版但原L3第1版保留；未对齐的L3操作返回REVISION_CONFLICT且不新增依据来源；接受当前版后L3修订得到同一ID第3版并保留历史，实体和断言数量不膨胀。客户端所依赖的保护标记、审核与接受版本字段来自同一原生契约。
 
 此轮仅本地源码/DOM事件回归和合成HTTP验收，没有在线浏览器或生产写入验证；没有后端业务/权限/凭据/Schema变化、打包/部署/推送、线上/Hermes或模型调用。其他L2处理入口仍需独立验收，整体实现与检索容量目标继续未完成。
+
+### L2 feedback and assessment window safety
+
+Feedback and assessment now open a read-only loading window immediately. Detail and save results are bound to the initiating page generation, detail request and actual dialog form. Closing, leaving or opening another record prevents an older response from replacing or refreshing the new window. Latest assertion identity and revision plus the native review identity/revision are checked before editing; returned save receipts are checked before reporting success.
+
+Assessment sends the displayed assertion revision, global review CAS revision and only explicitly checked current evidence references. Blank/nonfinite/out-of-range scores and empty reasons cannot submit. Source updates remain protected by native transactional revision checks. Feedback remains available for protected content without displaying its raw body; this does not grant assessment or promotion privileges. Assessment acknowledgements permit policy-derived status and additional review revisions and no longer falsely promise that L3 cannot change: automatic promotion still follows existing native policy and evidence gates.
+
+Validation: `node --test prototype/*.test.mjs` passed 392 tests, including nine new real-handler race/identity/evidence/receipt cases. `test_knowledge_review`, `test_promotion` and the authenticated HTTP feedback/assessment contract test passed 30 tests. Logs: `artifacts/retrieval-capacity/review-editor-js.txt` and `review-editor-native-verified.txt`. An initial HTTP assertion incorrectly compared the detail-only audit metadata with the smaller assessment receipt; it was corrected to compare the receipt fields and rerun. No production service, model, credentials or permissions were changed. Capacity acceptance remains outstanding.
