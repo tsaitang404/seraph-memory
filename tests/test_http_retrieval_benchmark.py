@@ -235,8 +235,12 @@ class HttpSourceRefreshBenchmarkTests(unittest.TestCase):
                 self.assertEqual(self.invoke(output,'--l2-source-refresh',conflict).returncode,2);self.assertFalse(output.exists())
             result=self.invoke(output,'--rows','300','--entities','30','--readers','2','--repeats','2','--cases','L2_broad',
                                '--execution-slots','1','--prepared-bodies','--prepared-evidence','--l2-source-refresh',
-                               '--source-updates-between-rounds','--rotate-source-updates')
+                               '--source-updates-between-rounds','--rotate-source-updates','--diagnostics')
             self.assertEqual(result.returncode,0,result.stderr);report=json.loads(output.read_text())
+            for item in report['results']['L2_broad']['rounds']:
+                for phase in ('source_refresh','source_merge','state_accounting'):
+                    self.assertEqual(item['diagnostics'][phase]['calls'],1)
+                    self.assertGreater(item['diagnostics'][phase]['thread_cpu_total_ms'],0)
             self.assertTrue(report['l2_source_refresh_enabled']);self.assertTrue(report['all_responses_match_canonical'])
             self.assertEqual([item['result_total'] for item in report['results']['L2_broad']['rounds']],[200,100])
             self.assertTrue(report['inventory_unchanged_during_reads']);self.assertEqual(report['database_writes_during_reads'],0)

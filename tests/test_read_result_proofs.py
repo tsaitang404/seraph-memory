@@ -87,3 +87,30 @@ class ResultProofTests(unittest.TestCase):
             self.assertTrue(result.block_proofs.matches(result.projection))
             self.assertIsNotNone(ResultBlockProofs.capture(result.projection))
             projection=result.projection;facts=result.block_proofs
+
+    def test_independent_anchor_rejects_projection_dictionary_mutation(self):
+        for field,value in (('result_hash','0'*64),('batches',(b'invalid',)),('raw_lengths',(17,))):
+            old=self.f.projection(self.rows,'zlib');facts=ResultBlockProofs.capture(old)
+            old.__dict__[field]=value
+            self.assertFalse(facts.matches(old))
+            with self.assertRaises(ProjectionUnavailable):merge_revalidated(old,(),[],max_bytes=1024*1024,block_proofs=facts)
+
+    def test_mutable_payloads_cannot_obtain_immutable_anchor(self):
+        for old in (replace(self.old,batches=(bytearray(self.old.batches[0]),*self.old.batches[1:])),
+                    replace(self.old,dictionary=bytearray())):
+            self.assertIsNone(ResultBlockProofs.capture(old))
+
+    def test_exact_immutable_binding_reuses_old_digest_but_hashes_new_complete_result(self):
+        import hashlib
+        facts=ResultBlockProofs.capture(self.old);native=hashlib.sha256;created=[]
+        class ObservedHash:
+            def __init__(self,value):self.inner=native(value);self.bytes=len(value)
+            def update(self,value):self.bytes+=len(value);self.inner.update(value)
+            def __getattr__(self,key):return getattr(self.inner,key)
+        def observed(value=b''):
+            result=ObservedHash(value);created.append(result);return result
+        with patch('seraph_platform.read_result_merge.hashlib.sha256',side_effect=observed):
+            merged=merge_revalidated(self.old,(),[],max_bytes=1024*1024,block_proofs=facts,_with_facts=True)
+        self.assertEqual(merged.projection.result_hash,self.old.result_hash)
+        self.assertGreater(created[0].bytes,1000);self.assertEqual(created[1].bytes,2)
+        self.assertEqual(len(created),2)

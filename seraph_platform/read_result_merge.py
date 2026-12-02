@@ -86,11 +86,13 @@ def merge_revalidated(prior,selected,records,*,max_bytes,max_work_bytes=16*1024*
         incoming=iter(replacements);next_row=next(incoming,None)
         for index in range(len(prior.batches)):
             raw=prior.raw_block(index)
-            if original_count:original_digest.update(b',')
-            original_digest.update(raw[1:-1])
+            if proofs is None:
+                if original_count:original_digest.update(b',')
+                original_digest.update(raw[1:-1])
             fact=proofs.blocks[index] if proofs is not None else None
-            if fact is not None and hashlib.sha256(raw).digest()!=fact.raw_digest:
-                raise ProjectionUnavailable('Result block facts digest mismatch.')
+            # A matching independent anchor binds the exact immutable bytes,
+            # lengths, codec and complete digest verified at capture. Rehashing
+            # the identical original is redundant; new output is always hashed.
             if fact is not None and not any(value in changed_fingerprints for value in memoryview(fact.fingerprints).cast('Q')):
                 if last is not None and fact.first<=last:raise ProjectionUnavailable('Invalid global result order.')
                 first=fact.first;last=fact.last;original_count+=fact.count;changed=False;rows=None
@@ -125,7 +127,7 @@ def merge_revalidated(prior,selected,records,*,max_bytes,max_work_bytes=16*1024*
                 if row['assertion_id'] not in selected_set:emit(row)
             flush()
         original_digest.update(b']')
-        if original_count!=prior.record_count or original_digest.hexdigest()!=prior.result_hash:raise ProjectionUnavailable('Result digest mismatch.')
+        if original_count!=prior.record_count or proofs is None and original_digest.hexdigest()!=prior.result_hash:raise ProjectionUnavailable('Result digest mismatch.')
         while next_row is not None:
             emit(next_row);next_row=next(incoming,None)
         flush()

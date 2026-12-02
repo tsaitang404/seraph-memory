@@ -25,21 +25,38 @@ class ResultBlockProofs:
     projection: object = field(repr=False)
     blocks: tuple = field(repr=False)
     accounted_bytes: int
+    anchor: tuple = field(default=(),repr=False)
+
+    def __post_init__(self):
+        # Snapshot references independently of the projection object. Even a
+        # host bypassing frozen dataclass assignment cannot move this anchor by
+        # editing projection.__dict__; bytes/tuple contents remain immutable.
+        if not self.anchor:
+            projection=self.projection
+            object.__setattr__(self,'anchor',(projection.batches,projection.raw_lengths,projection.record_offsets,
+                                             projection.codec,projection.dictionary,projection.result_hash,projection.record_count))
 
     def matches(self,projection):
-        old=self.projection
-        return (type(projection) is _Projection and len(self.blocks)==len(projection.batches) and projection.batches is old.batches
-                and projection.raw_lengths is old.raw_lengths and projection.record_offsets is old.record_offsets
-                and projection.codec==old.codec and projection.dictionary==old.dictionary
-                and projection.result_hash==old.result_hash and projection.record_count==old.record_count)
+        if type(projection) is not _Projection or len(self.anchor)!=7:return False
+        batches,lengths,offsets,codec,dictionary,result_hash,count=self.anchor
+        return (type(batches) is tuple and type(lengths) is tuple and type(offsets) is tuple and type(dictionary) is bytes
+                and len(self.blocks)==len(projection.batches) and projection.batches is batches
+                and projection.raw_lengths is lengths and projection.record_offsets is offsets
+                and projection.codec==codec and projection.dictionary==dictionary
+                and projection.result_hash==result_hash and projection.record_count==count
+                and all(type(data) is bytes and fact.data is data and fact.raw_size==size and fact.count==end-start
+                        for fact,data,size,start,end in zip(self.blocks,batches,lengths,offsets,offsets[1:])))
+
 
     @classmethod
     def capture(cls,projection,*,previous=None,max_bytes=4*1024*1024,max_work_bytes=16*1024*1024):
         if (type(projection) is not _Projection or type(max_bytes) is not int or not 512<=max_bytes<=16*1024*1024
             or type(max_work_bytes) is not int or not 512<=max_work_bytes<=64*1024*1024
             or previous is not None and type(previous) is not cls):raise ValueError('Use bounded native result block facts.')
+        if (type(projection.batches) is not tuple or type(projection.raw_lengths) is not tuple
+            or type(projection.dictionary) is not bytes or any(type(data) is not bytes for data in projection.batches)):return None
         bounds=projection._validated_offsets();blocks=[];cost=512;seen=set();work=512+sys.getsizeof(seen);seen_size=sys.getsizeof(seen)
-        reusable={id(fact.data):fact for fact in previous.blocks} if previous is not None and previous.projection.codec==projection.codec and previous.projection.dictionary==projection.dictionary else {}
+        reusable={id(fact.data):fact for fact in previous.blocks} if previous is not None and previous.anchor[3]==projection.codec and previous.anchor[4]==projection.dictionary else {}
         digest=hashlib.sha256();digest.update(b'[');count=0;last=None
         for index,data in enumerate(projection.batches):
             raw=projection.raw_block(index);raw_digest=hashlib.sha256(raw).digest();fact=reusable.get(id(data))

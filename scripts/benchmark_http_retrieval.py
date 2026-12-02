@@ -108,6 +108,13 @@ def run(rows,entities,readers,repeats,cases,diagnostics=False,candidate_index=Fa
                                        (CanonicalLexicalIndex,'candidates','candidate_lookup'),(L2ResultProjections,'put','projection_build'),
                                        (PlatformStore,'verify_reader_identity','reader_identity')):
                     probes.enter_context(patch.object(cls,name,measure(getattr(cls,name),label)))
+                if l2_source_refresh:
+                    from seraph_platform.read_l2_refresh_slot import SourceRefreshSlot
+                    from seraph_platform.read_l2_source_refresh import L2SourceRefresh
+                    from seraph_platform import read_l2_refresh_slot as slot_module,read_l2_source_refresh as refresh_module
+                    for target,name,label in ((SourceRefreshSlot,'get','source_state'),(L2SourceRefresh,'refresh','source_refresh'),
+                                              (slot_module,'retained_bytes','state_accounting'),(refresh_module,'merge_revalidated','source_merge')):
+                        probes.enter_context(patch.object(target,name,measure(getattr(target,name),label)))
             service=ToolService(store,[credential],read_connections=readers,lexical_index_enabled=candidate_index,read_execution_slots=execution_slots,l2_result_projection=l2_result_projection,prepared_bodies=prepared_bodies,l2_source_refresh=l2_source_refresh)
             server=local_server(service);thread=Thread(target=server.serve_forever,kwargs={'poll_interval':.01},daemon=True);thread.start()
             def request(label,barrier=None,authorized=True):
@@ -155,11 +162,14 @@ def run(rows,entities,readers,repeats,cases,diagnostics=False,candidate_index=Fa
                             store.record_source(owner,scope,system='synthetic',external_id=external_id,content='Synthetic source update '+str(mutation_count),expected_revision=head[0],operation_id='benchmark-update-'+str(mutation_count))
                             expected[label]=Retrieval(store).search(agent,scope,query=CASES[label][0],layer=CASES[label][1],limit=10)
                             before=inventory(store);changes=store.db.total_changes
+                        round_phase_start={key:len(values) for key,values in phases.items()}
                         barrier=Barrier(readers)
                         futures=[executor.submit(request,label,barrier) for _ in range(readers)]
                         outcomes=[future.result() for future in futures];samples.extend(outcomes)
                         assert store.db.total_changes==changes and inventory(store)==before
-                        rounds.append({'result_total':expected[label]['total'],'response_sha256':digest(expected[label]),**summarize(outcomes)})
+                        round_phases={key:{'calls':len(current),'wall_total_ms':sum(v[0] for v in current),'wall_median_ms':statistics.median(v[0] for v in current),'thread_cpu_total_ms':sum(v[1] for v in current)}
+                                      for key,values in phases.items() if (current:=values[round_phase_start.get(key,0):])} if diagnostics else None
+                        rounds.append({'diagnostics':round_phases,'result_total':expected[label]['total'],'response_sha256':digest(expected[label]),**summarize(outcomes)})
                     result[label]={**summarize(samples),'warmup_failed_samples':sum(not item['matches_canonical'] for item in warm_outcomes),
                                    'result_total':expected[label]['total'],'response_sha256':digest(expected[label]),'cold_read':cold,'cold_read_diagnostics':cold_phases,'rounds':rounds}
             projection_statistics=[];source_refresh_statistics=[]
