@@ -40,7 +40,7 @@ class Promotion:
                 return self._policy(scope_id)
             return self.store._command(session,scope_id,'write',operation_id,'promotion.configure',payload,action)
 
-    def check(self,session,scope_id,assertion_id,*,assertion_revision=None):
+    def check(self,session,scope_id,assertion_id,*,assertion_revision=None,_source_checks=None):
         with self.store.transaction():
             record=self.store.get_assertion(session,scope_id,assertion_id,assertion_revision)
             target=record['revision'];policy=self._policy(scope_id);rules=policy['values'];reasons=[]
@@ -98,7 +98,7 @@ class Promotion:
                 groups=remaining+[(merged,tokens)]
             if len(groups)<rules['min_independent_sources']:reasons.append('INDEPENDENT_EVIDENCE_REQUIRED')
             from .promotion_conflicts import PromotionConflicts,REASON
-            structural=PromotionConflicts(self.store).check(session,scope_id,record)
+            structural=PromotionConflicts(self.store).check(session,scope_id,record,_source_checks=_source_checks)
             if not structural['complete']:reasons.append('CONFLICT_CHECK_INCOMPLETE')
             elif structural['conflicting_counterpart_count']:reasons.append(REASON)
             return {'assertion_id':assertion_id,'assertion_revision':target,'current_revision':record['current_revision'],'policy_revision':policy['revision'],

@@ -53,6 +53,33 @@ class PromotionTests(RetrievalTests):
         self.assess()
         self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM promotion_records').fetchone()[0],1)
 
+    def test_managed_recall_shares_structural_source_checks_within_snapshot_only(self):
+        from unittest.mock import patch
+        from seraph_platform.retrieval import Retrieval
+        self.ready()
+        for number in range(3):
+            body={**self.body,'text':'Service shared managed '+str(number),'predicate':'observed_'+str(number)}
+            for i,source in enumerate((self.a,self.b)):
+                claim=self.store.create_assertion(self.admin,self.scope,body=body,
+                    source_id=source['source_id'],source_revision=1,operation_id=f'shared-managed-{number}-{i}')
+            KnowledgeReview(self.store).assess(self.admin,self.scope,claim['assertion_id'],
+                assertion_revision=1,expected_review_revision=0,status='verified',confidence=.99,
+                evidence=[{'source_id':v['source_id'],'source_revision':1} for v in (self.a,self.b)],
+                reason='Synthetic shared evidence',operation_id='shared-managed-review-'+str(number))
+        original=Retrieval._source_eligible;before=self.store.db.total_changes
+        with patch.object(Retrieval,'_source_eligible',autospec=True,side_effect=original) as checked:
+            result=self.search('Service',layer='L3')
+            self.assertEqual(result['total'],4)
+            self.assertEqual(checked.call_count,2)
+        self.assertEqual(self.store.db.total_changes,before)
+        with patch.object(Retrieval,'_source_eligible',autospec=True,side_effect=original) as checked:
+            self.assertEqual(self.search('Service',layer='L3'),result)
+            self.assertEqual(checked.call_count,2)
+        self.attest(self.a,'engineering',expected=1,status='retracted')
+        self.assertEqual(self.search('Service',layer='L3')['total'],0)
+        self.attest(self.a,'engineering',expected=2)
+        self.assertEqual(self.search('Service',layer='L3'),result)
+
     def test_high_score_alone_never_promotes_without_provenance(self):
         self.assess()
         report=self.promotion.check(self.agent,self.scope,self.id)

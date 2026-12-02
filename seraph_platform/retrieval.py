@@ -215,7 +215,7 @@ class Retrieval:
             # still undergo the same check in this transaction snapshot.
             if layer=='L3' and managed and not _promotion_conflicts:
                 from .promotion import Promotion
-                if not Promotion(self.store).check(session,scope_id,row['id'],assertion_revision=row['revision'])['ready']:
+                if not Promotion(self.store).check(session,scope_id,row['id'],assertion_revision=row['revision'],_source_checks=source_checks)['ready']:
                     continue
             evidence = []
             for source in sources((row['id'],row['revision'])):
