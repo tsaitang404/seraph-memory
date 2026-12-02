@@ -113,3 +113,29 @@ class SourceImpactTests(unittest.TestCase):
             for row in api._eligible(f.agent,f.scope,'L2',None,['synthetic'],_assertion_ids=impact.assertion_ids):
                 rebuilt[row['assertion_id']]=row
             self.assertEqual(rebuilt,after)
+
+    def test_real_revalidation_merge_restores_previously_ineligible_record(self):
+        from seraph_platform.retrieval import Retrieval,results_digest
+        from seraph_platform.reader_version import ReaderDatabaseVersion
+        from seraph_platform.retrieval_time import TemporalEligibility
+        from seraph_platform.retrieval_projection import L2ResultProjections
+        from seraph_platform.read_result_merge import merge_revalidated
+        f=self.store;self.f.restore_metadata(self.child,self.root);self.f.advance('root')
+        api=Retrieval(f.reader);cache=L2ResultProjections()
+        with f.reader.transaction(read_only=True):
+            old=self.capture();before=api._eligible(f.agent,f.scope,'L2',None,['synthetic'])
+            before.sort(key=lambda row:(-row['score'],row['assertion_id']))
+            projection=cache.put('test',ReaderDatabaseVersion.capture(f.reader),TemporalEligibility(f.reader.clock()),before)
+        self.assertNotIn(self.assertion,{row['assertion_id'] for row in before})
+        self.f.restore_metadata(self.child,self.f.other,1)
+        with f.reader.transaction(read_only=True):
+            current=self.capture();impact=current.affected_since(old,f.agent)
+            replacements=api._eligible(f.agent,f.scope,'L2',None,['synthetic'],_assertion_ids=impact.assertion_ids)
+            merged=merge_revalidated(projection,impact.assertion_ids,replacements,max_bytes=1024*1024)
+            full=api._eligible(f.agent,f.scope,'L2',None,['synthetic']);full.sort(key=lambda row:(-row['score'],row['assertion_id']))
+            self.assertIn(self.assertion,{row['assertion_id'] for row in full})
+            self.assertEqual(merged.page(0,100),full);self.assertEqual(merged.result_hash,results_digest(full))
+            # Old certificates deliberately stay old; this cannot be a new hit.
+            self.assertFalse(ReaderDatabaseVersion.capture(f.reader).matches_prior(merged.version))
+            self.assertIs(merged.version,projection.version)
+        self.assertEqual(f.reader.db.total_changes,0)
