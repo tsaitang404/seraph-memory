@@ -1583,3 +1583,29 @@ HTTP合成测试工具新增来源观察、来源依赖、编码块事实和最�
 artifacts/retrieval-capacity/source-refresh-http-cold-stages-100000.json。
 容量门槛仍false；未重测连续写入，不替代冷读/持续写入容量验收。
 未推送、打包、安装、部署或改变线上及Hermes访问。
+
+### 完整资格检查局部剖析与未采用的改动
+
+只对一次原生只读冷采集的_eligible启用cProfile，使用10000条断言、
+1000实体合成数据；真实环回HTTP响应等于规范结果，读取零写入。
+201375次函数调用约135ms，其中fetchmany约55ms，_eligible自身约
+39ms，来源检查累计约7ms。收据：
+artifacts/retrieval-capacity/eligible-cold-profile-10000.txt。
+这是带探针的小规模定位，不是10万条容量结果。
+
+同一原生事务快照内，每种方案按A/B/B/A/A/B交替运行，计时只含
+完整_eligible，计时后独立比较全部规范结果摘要；没有保存查询输出
+或真实数据。三种候选均未显示收益，因此均未改入平台代码：
+
+- 行转字典：原生102.136/98.873/96.204ms，字典102.933/102.394/
+  110.821ms。eligible-row-dict-experiment-10000.json。
+- 共享字段位置索引包装：原生95.814/99.581/95.740ms，包装95.896/
+  96.740/109.377ms。eligible-row-index-experiment-10000.json。
+- 审核修订关联改用rowid子查询：原生99.778/95.106/95.736ms，候选
+  102.005/95.665/104.555ms。eligible-review-rowid-experiment-10000.json。
+
+以上三份收据均在artifacts/retrieval-capacity；只验证该合成语料和
+相同快照的结果摘要，没有证明替代查询对全部审核历史等价，亦不据此
+调整查询。当前定位指向完整SQL扫描与结果构造，而非来源证明或单一
+字段查找。下一步需要覆盖大规模/历史修订分布的查询证据，不能用
+缩减全结果摘要、跳过资格检查或仅验证返回页来替代现有完整性语义。
