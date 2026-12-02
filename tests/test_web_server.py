@@ -545,4 +545,41 @@ class WebsiteTests(unittest.TestCase):
             self.assertEqual(self.request(path)[0],200)
 
 
+
+    def test_relation_editor_receipts_and_l2_l3_versions_over_authenticated_http(self):
+        source=self.store.record_source(self.owner,self.scope,system='web-fixture',external_id='relation',content='Synthetic relation evidence',operation_id='web-relation-source')
+        a=self.store.create_entity(self.owner,self.scope,namespace='web-fixture',external_key='host',type_key='host',name='Synthetic host',operation_id='web-relation-host')['entity_id']
+        b=self.store.create_entity(self.owner,self.scope,namespace='web-fixture',external_key='service',type_key='service',name='Synthetic service',operation_id='web-relation-service')['entity_id']
+        body={'kind':'fact','text':'Synthetic host runs service','subject_id':a,'predicate':'runs','object_entity_id':b}
+        claim=self.store.create_assertion(self.owner,self.scope,body=body,source_id=source['source_id'],source_revision=1,operation_id='web-relation')['assertion_id']
+        self.store.accept(self.owner,self.scope,claim,assertion_revision=1,expected_assertion_revision=1,expected_acceptance_revision=0,reason='Synthetic acceptance',operation_id='web-relation-accept')
+        token,csrf=self.login()
+        def call(name,args):
+            status,raw,_=self.request('/api/call',{'name':name,'arguments':{'scope_id':self.scope,**args}},token=token,csrf=csrf)
+            return status,json.loads(raw)
+        status,read=call('knowledge_detail',{'assertion_id':claim,'assertion_revision':1});self.assertEqual(status,200)
+        read=read['result'];self.assertIs(read['held'],False);self.assertIs(read['protected_content'],False)
+        self.assertEqual(read['record']['assertion_id'],claim);self.assertEqual(read['record']['revision'],1)
+        self.assertEqual(read['review']['assertion_revision'],1);self.assertEqual(read['acceptance']['accepted_revision'],1)
+        edit={'assertion_id':claim,'body':{**body,'text':'Candidate relation revised'},'evidence_text':'Synthetic L2 correction evidence',
+              'expected_assertion_revision':1,'expected_acceptance_revision':1,'layer':'L2','reason':'Synthetic correction','operation_id':'web-relation-l2'}
+        status,saved=call('knowledge_edit',edit);self.assertEqual(status,200)
+        self.assertEqual(saved['result'],{'assertion_id':claim,'revision':2,'layer':'L2'})
+        self.assertEqual(self.store.get_accepted(self.owner,self.scope,claim)['revision'],1)
+        historical=call('knowledge_detail',{'assertion_id':claim,'assertion_revision':1})[1]['result']
+        self.assertEqual(historical['record']['revision'],1);self.assertEqual(historical['record']['current_revision'],2)
+        before=self.store.db.execute('SELECT COUNT(*) FROM sources').fetchone()[0]
+        status,denied=call('knowledge_edit',{**edit,'expected_assertion_revision':2,'layer':'L3','operation_id':'web-stale-l3'})
+        self.assertEqual(status,400);self.assertEqual(denied['error'],'REVISION_CONFLICT')
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM sources').fetchone()[0],before)
+        self.store.accept(self.owner,self.scope,claim,assertion_revision=2,expected_assertion_revision=2,expected_acceptance_revision=1,reason='Synthetic accepted candidate',operation_id='web-relation-accept-current')
+        status,saved=call('knowledge_edit',{**edit,'body':{**body,'text':'Accepted relation revised'},'expected_assertion_revision':2,
+                                           'expected_acceptance_revision':2,'layer':'L3','operation_id':'web-relation-l3'})
+        self.assertEqual(status,200);self.assertEqual(saved['result'],{'assertion_id':claim,'revision':3,'layer':'L3'})
+        self.assertEqual(self.store.get_accepted(self.owner,self.scope,claim)['revision'],3)
+        self.assertEqual(self.store.get_assertion(self.owner,self.scope,claim,1)['body']['text'],body['text'])
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM assertions').fetchone()[0],1)
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM entities').fetchone()[0],2)
+
+
 if __name__=='__main__':unittest.main()

@@ -99,3 +99,10 @@ test('deactivation only closes a dialog owned by this controller',async()=>{
   f.ui.deactivate();assert.equal(f.dialog.open,true);assert.equal(f.dialog.children[0],other);
  }finally{f.cleanup();}
 });
+test('confirmed entity save remains distinct from a failed graph refresh',async()=>{
+ let reads=0;const f=await fixture({knowledge_graph:()=>{if(++reads>1)throw Error('Private refresh details');return {nodes:['one','two'].map(id=>({id,name:'Entity '+id,type:'host',tags:[]})),edges:[],accepted_relationships:0};}});
+ try{await f.open('one');await f.form().events.submit({preventDefault(){}});
+  assert.equal(f.dialog.open,false);assert.equal(f.calls.filter(c=>c.name==='graph_entity_edit').length,1);
+  assert.equal(f.messages.length,1);assert.match(f.messages[0],/修改已保存，视图刷新失败/);assert.doesNotMatch(f.messages[0],/Private refresh details/);
+ }finally{f.cleanup();}
+});
