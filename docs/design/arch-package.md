@@ -445,3 +445,25 @@ artifacts/packaging/prepare90-source-validation.json及同名txt日志。
 persistence-acceptance.md，但不挪用为90封包验收。冷读和整体容量仍未
 达标；后续应对同一已封存归档执行标准makepkg check及包验证，不覆盖
 已有90源码归档，也不以候选包完成代替整个原型交付。
+
+### 修订90构建与本地解包/旧包升级结果
+
+对上述同一封存归档执行标准makepkg --check，未跳过检查或覆盖旧包。
+包内Python2447项运行，2434通过、13项宿主依赖跳过，零失败/错误，
+570.504秒；原型402、Trilium插件18项全部通过。实际二进制包
+seraph-memory-0.3.0-90-any.pkg.tar.zst已生成，SHA-256：
+`0abebb4525557e97d38d48b841707cfeb8394fbb12dd4a57860f43579a50abec`。
+
+verify_arch_package验证包路径/元数据、无安装钩子/运行数据、源码及
+校验型字节码摘要、Core64与文档版本、全部迁移、可选资产、实际解包
+模块导入来源、CLI及离线plan/import/reconcile/rollback往返与幂等。
+verify_package_upgrade用实际89包（Core62）建立非空合成数据库，
+再由90包原地升级到64：167张既有表/109行数据保持，原身份、权限、
+旧整数ID、实体类型历史保留，修订/撤回、旧队列继续执行、重新打开、
+外键检查与旧代码拒绝新版库均通过。源数据库及两份包字节不变。
+这不是生产新增写入的回迁证明。
+
+证据摘要绑定artifacts/packaging/package90-acceptance-receipt.json。
+未运行当前包的13项宿主补验收、目标机安装及服务验收；没有pacman
+安装、远程连接、真实数据/模型调用或Hermes变更。未重测检索容量，
+整体容量和原型目标仍未完成；候选包可用不等于可直接切换生产。
