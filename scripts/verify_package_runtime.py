@@ -29,6 +29,10 @@ def main():
     if args.report_tag and not re.fullmatch(r'[a-z0-9][a-z0-9._-]{0,79}',args.report_tag):
         raise SystemExit('Use a stable report tag.')
     host_root=args.hermes_source.resolve()
+    # Reject an archive's parent directory before a subprocess can fall back
+    # to another installed Hermes. Module-origin checks still run in tests.
+    if not all((host_root/'agent'/name).is_file() for name in ('memory_manager.py','memory_provider.py')):
+        raise SystemExit('Select the Hermes source root containing agent/memory_manager.py and agent/memory_provider.py.')
     host_manifest=host_root/'CAPTURE-MANIFEST.json'
     def check_host_sources():
         if not host_manifest.exists():return None
