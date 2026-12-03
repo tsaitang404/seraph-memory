@@ -281,25 +281,43 @@ class Retrieval:
         finally:
             if cursor is not None:cursor.close()
 
-    def _entity_names(self,scope_id,candidates_json=None):
-        if candidates_json is None:
+    def _entity_names(self,scope_id,candidates_json=None,*,_assertion_ids_json=None,_prepared_body=False):
+        if candidates_json is None and _assertion_ids_json is None:
             sql='SELECT e.id,r.name FROM entities e JOIN entity_revisions r ON r.entity_id=e.id AND r.revision=e.current_revision WHERE e.scope_id=?'
             params=(scope_id,)
         else:
             # References come from exact canonical revisions, not derived index
             # fields. Keep requested IDs outermost to avoid a scope-wide scan.
-            sql='''WITH selected AS (
-                SELECT r.body_json FROM json_each(?) q CROSS JOIN assertion_revisions r
-                WHERE r.assertion_id=json_extract(q.value,'$[0]')
-                    AND r.revision=json_extract(q.value,'$[1]') AND r.scope_id=?
-                ), refs AS (
+            if candidates_json is None:
+                # Only the native L2 current-revision selector uses this path.
+                # Do not parse dormant malformed bodies merely to obtain names:
+                # the unchanged eligibility loop still rejects/decodes them in
+                # its original order. Names never certify eligible assertions.
+                body="CASE WHEN json_valid(r.body_json) THEN r.body_json ELSE '{}' END"
+                payload_join=''
+                if _prepared_body:
+                    # The caller certified this snapshot's body metadata.
+                    # Avoid scanning large bodies just to recover two IDs;
+                    # missing per-row metadata still uses canonical references.
+                    body="CASE WHEN pb.credential_content IS NOT NULL THEN json_object('subject_id',pb.subject_id,'object_entity_id',pb.object_entity_id) ELSE "+body+' END'
+                    payload_join=' LEFT JOIN read_body_payloads pb ON pb.scope_id=r.scope_id AND pb.assertion_id=r.assertion_id AND pb.assertion_revision=r.revision'
+                selected='SELECT '+body+''' AS body_json FROM json_each(?) q CROSS JOIN assertions a
+                    JOIN assertion_revisions r ON r.assertion_id=a.id AND r.revision=a.current_revision
+                    '''+payload_join+' WHERE a.id=q.value AND a.scope_id=?'
+                selection_params=(_assertion_ids_json,scope_id)
+            else:
+                selected='''SELECT r.body_json FROM json_each(?) q CROSS JOIN assertion_revisions r
+                    WHERE r.assertion_id=json_extract(q.value,'$[0]')
+                        AND r.revision=json_extract(q.value,'$[1]') AND r.scope_id=?'''
+                selection_params=(candidates_json,scope_id)
+            sql='WITH selected AS ('+selected+'''), refs AS (
                 SELECT json_extract(body_json,'$.subject_id') AS id FROM selected
                 UNION SELECT json_extract(body_json,'$.object_entity_id') FROM selected
                 )
                 SELECT e.id,r.name FROM refs q CROSS JOIN entities e
                 JOIN entity_revisions r ON r.entity_id=e.id AND r.revision=e.current_revision
                 WHERE e.id=q.id AND e.scope_id=?'''
-            params=(candidates_json,scope_id,scope_id)
+            params=(*selection_params,scope_id)
         return {r['id']:r['name'] for r in self.store.db.execute(sql,params)}
 
     def _eligible(self, session, scope_id, layer, min_confidence, terms=None, *, _promotion_conflicts=False, _subject_id=None, _assertion_id=None, _source_checks=None, _exclude_assertion_id=None, _structural_rows=None, _time_windows=None, _defer_prepared_body=False, _assertion_ids=None):
@@ -355,7 +373,10 @@ class Retrieval:
         if _promotion_conflicts:
             sql+=" AND r.scope_id=? AND json_extract(r.body_json,'$.subject_id')=? LIMIT 501";params+=(scope_id,_subject_id)
         # Semantic and structural scans do not match or score lexical terms.
-        names=self._entity_names(scope_id,candidates_json) if terms is not None else {}
+        names={}
+        if terms is not None:
+            names=(self._entity_names(scope_id,candidates_json) if selected_json is None else
+                   self._entity_names(scope_id,candidates_json,_assertion_ids_json=selected_json,_prepared_body=prepared))
         if prepared:
             # Only ordinary L2 uses this path. These are conservative copies of
             # the Python gates below, so excluded bodies never cross SQLite.
