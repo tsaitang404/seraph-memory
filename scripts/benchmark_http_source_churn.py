@@ -5,7 +5,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
-from threading import Barrier,Event,Lock,Thread
+from threading import Barrier,Event,Lock,Thread,local
 from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT))
 from seraph_platform import PlatformStore,Session
@@ -120,12 +120,21 @@ def run(rows,entities,readers,requests,updates,interval_ms,execution_slots,unref
                     with lock:state['writer_error']=type(error).__name__
                 finally:writer_ready.set();first_commit.set()
             writer_thread=Thread(target=writer,daemon=True);writer_thread.start();assert writer_ready.wait(10)
-            native=ToolService.call
+            native=ToolService.call;read_timings=[];timing_local=local()
+            execution=service.read_pool._execution
+            class TimedExecution:
+                def acquire(self,*args,**kwargs):
+                    started=time.perf_counter_ns()
+                    acquired=execution.acquire(*args,**kwargs)
+                    timing_local.wait_ms=(time.perf_counter_ns()-started)/1e6
+                    return acquired
+                def release(self):return execution.release()
             def observed(api,*args,**kwargs):
                 if not getattr(api.store,'_reader',False):return native(api,*args,**kwargs)
                 if not api.store.db.in_transaction:raise AssertionError('Observed read must own an active native snapshot')
                 with lock:
                     state['active']+=1;gate=state['first'];state['first']=False
+                read_started=time.perf_counter_ns()
                 try:
                     watermark=api.store.db.execute('SELECT COALESCE(MAX(sequence),0) FROM outbox WHERE scope_id=?',(scope,)).fetchone()[0]
                     snapshot=expected.get(watermark)
@@ -139,7 +148,11 @@ def run(rows,entities,readers,requests,updates,interval_ms,execution_slots,unref
                         with lock:state['snapshot_errors']+=1
                     return result
                 finally:
-                    with lock:state['active']-=1
+                    elapsed=(time.perf_counter_ns()-read_started)/1e6
+                    with lock:
+                        state['active']-=1
+                        read_timings.append({'native_read_ms':elapsed,'execution_wait_ms':getattr(timing_local,'wait_ms',0.0) if execution is not None else None,
+                                             'controlled_first_gate':gate})
             barrier=Barrier(readers+1)
             def client():
                 barrier.wait(10);outcomes=[]
@@ -147,7 +160,7 @@ def run(rows,entities,readers,requests,updates,interval_ms,execution_slots,unref
                     if time.perf_counter()-started_run[0]>180:break
                     outcomes.append(request())
                 return outcomes
-            with patch.object(ToolService,'call',new=observed),ThreadPoolExecutor(max_workers=readers) as executor:
+            with patch.object(service.read_pool,'_execution',TimedExecution() if execution is not None else None),patch.object(ToolService,'call',new=observed),ThreadPoolExecutor(max_workers=readers) as executor:
                 futures=[executor.submit(client) for _ in range(readers)]
                 started_run[0]=time.perf_counter();barrier.wait(10);writer_start.set()
                 outcomes=[outcome for future in futures for outcome in future.result()]
@@ -174,6 +187,10 @@ def run(rows,entities,readers,requests,updates,interval_ms,execution_slots,unref
                     'oracle_ignored_nondeterministic_columns':{k:sorted(v) for k,v in IGNORED_ORACLE_COLUMNS.items()},
                     'all_responses_match_native_snapshots':success,'samples':helpers.summarize(outcomes) if outcomes else None,
                     'snapshot_stage_counts':dict(Counter(str(item['snapshot_stage']) for item in outcomes)),
+                    'server_read_timings':read_timings,
+                    'server_timing_boundaries':{'execution_wait':'semaphore acquire only, before connection lease and snapshot',
+                        'native_read':'inside native snapshot, including validation and the flagged first-commit gate; excludes HTTP encoding',
+                        'execution_wait_enabled':execution is not None,'includes_prewarm_or_final_read':False,'paired_with_client_requests':False},
                     'cold_read':cold,'warm_read':warm,'final_read_matches_latest':latest,'unauthenticated_rejected':True,
                     'reader_writes':reader_writes,'unrelated_tables_unchanged':unrelated,'writer_tables_match_oracle':writer_equal,
                     'source_refresh_statistics':stats,'capacity_gate_passed':False,

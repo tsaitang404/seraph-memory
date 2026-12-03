@@ -25,6 +25,22 @@ class ChurnBenchmarkTests(unittest.TestCase):
             self.assertEqual(report['snapshot_stage_counts'],report['server_snapshot_stage_counts'])
             self.assertGreaterEqual(int(report['snapshot_stage_counts'].get('0',0)),1)
             self.assertTrue(report['source_unchanged']);self.assertTrue(report['script_unchanged']);self.assertFalse(report['capacity_gate_passed'])
+            timings=report['server_read_timings'];self.assertEqual(len(timings),12)
+            self.assertEqual(sum(t['controlled_first_gate'] for t in timings),1)
+            self.assertTrue(all(t['native_read_ms']>=0 and t['execution_wait_ms']>=0 for t in timings))
+            self.assertTrue(report['server_timing_boundaries']['execution_wait_enabled'])
+            self.assertFalse(report['server_timing_boundaries']['includes_prewarm_or_final_read'])
+            self.assertFalse(report['server_timing_boundaries']['paired_with_client_requests'])
+
+    def test_unlimited_execution_does_not_claim_a_measured_zero_wait(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'artifacts/retrieval-capacity') as folder:
+            output=Path(folder)/'unlimited.json'
+            result=self.invoke(output,'--rows','300','--entities','30','--readers','2','--requests','6','--updates','2','--interval-ms','20','--execution-slots','0')
+            self.assertEqual(result.returncode,0,result.stderr);report=json.loads(output.read_text())
+            self.assertTrue(report['all_responses_match_native_snapshots'])
+            self.assertEqual(len(report['server_read_timings']),12)
+            self.assertTrue(all(t['execution_wait_ms'] is None for t in report['server_read_timings']))
+            self.assertFalse(report['server_timing_boundaries']['execution_wait_enabled'])
 
     def test_invalid_bounds_fail_before_creating_an_artifact(self):
         with tempfile.TemporaryDirectory(dir=ROOT/'artifacts/retrieval-capacity') as folder:
