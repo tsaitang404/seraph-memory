@@ -408,6 +408,7 @@ class Retrieval:
         source_provenance = {} if self.store.db.in_transaction else None
         policy_snapshot = {} if self.store.db.in_transaction else None
         assertion_reads = None
+        single_term=terms[0] if type(terms) in (list,tuple) and len(terms)==1 else None
         if prepared and _defer_prepared_body:
             from .read_result_encoding import PreparedResultBody
         for row, sources in self._candidate_evidence(sql, params, scope_id, _rows=prefetched):
@@ -441,7 +442,7 @@ class Retrieval:
                 searchable=(row['prepared_body_lexical_text']+' '+entity_text).strip()
             else:
                 searchable = normalized(' '.join([body['text'], body.get('predicate',''), names.get(body.get('subject_id'),''), names.get(body.get('object_entity_id'),'')])) if terms is not None else ''
-            if terms is not None and not all(term in searchable for term in terms):
+            if terms is not None and (single_term not in searchable if single_term is not None else not all(term in searchable for term in terms)):
                 continue
             # Imported evidence remains auditable, but must not enter normal Agent recall.
             if not prepared_row and credential_like_json(body,row['body_json']):continue
@@ -484,13 +485,14 @@ class Retrieval:
                 continue
             if prepared_row and _defer_prepared_body:
                 body=PreparedResultBody(row['body_json'])
+            if len(evidence)>1:evidence.sort(key=lambda e:(e['source_id'],e['source_revision']))
             found.append({'assertion_id': row['id'], 'revision': row['revision'],
                           'current_revision': row['current_revision'], 'layer': layer,
                           'acceptance_revision': row['acceptance_revision'], 'body': body,
-                          'evidence': sorted(evidence, key=lambda e: (e['source_id'],e['source_revision'])),
+                          'evidence': evidence,
                           'confidence': row['confidence'] if assessed else None,
                           'review_status': row['review_status'] if assessed else 'unassessed',
-                          'score': sum(searchable.count(term) for term in (terms or []))})
+                          'score': searchable.count(single_term) if single_term is not None else sum(searchable.count(term) for term in (terms or []))})
             if layer=='L3' and not managed and not _promotion_conflicts:
                 from .promotion_conflicts import PromotionConflicts
                 structural=PromotionConflicts(self.store,candidate_index=self.candidate_index).check(session,scope_id,found[-1],_source_checks=source_checks,_policy_snapshot=policy_snapshot,_structural_rows=sources.structural_rows() if self.structural_batch else None)
