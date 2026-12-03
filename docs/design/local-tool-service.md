@@ -61,3 +61,34 @@ POST `/v1/tools/list` 接收空 JSON 对象；POST `/v1/tools/call` 接收 name 
 排队发生在借用连接和打开读取事务之前。取得执行位后，原宿主重查静态或动态凭据身份、有限有效期，再打开原生只读快照并按正常工具路径复核principal、scope和权限。避免请求在排队前冻结授权快照；队列不缓存结果或接受决策。查询完成/异常/超时均释放执行与接纳位，原有连接健康检查与关闭行为保持。仅原有纯关键词/上下文读取白名单使用，不将网络、模型或写入工具送入队列。memory_capabilities.read_runtime新增execution_limit用于说明当前宿主配置，不表明性能已达标。两CLI在打开数据库前拒绝不合法配置。
 
 本轮仅本地源码支持和合成验收，未启用线上配置；默认不变。实际HTTP、撤权/静态动态凭据移除/过期、超时释放、队列饱和、CLI参数、既有池与服务生命周期检查见vector-persistence.md的对应验收；不能把小库的可选队列结果当成大库容量保证。
+
+## Core64之后：显式启用预处理与来源刷新（仅本地源码）
+
+API入口`python -m seraph_platform.service`与网页入口
+`python -m seraph_platform.web_server serve`现在接受以下宿主参数：
+
+- `--enable-prepared-bodies`：启用已认证L2正文提示；准备层缺失或未就绪
+  时仍走规范读取，不因为启用选项自动建立索引或排队维护。
+- `--enable-l2-source-refresh`：启用有界原生来源刷新状态。每个只读连接
+  使用既有16MiB状态预算，当前身份、权限、时间和数据变更仍须核实。
+
+两者默认关闭，并均要求显式`--read-connections 1..10`；来源刷新不得
+与`--enable-lexical-index`组合，避免将候选集误当完整查询证明。允许
+单独启用其中一项，不隐式替用户打开另一项；所有组合校验在打开知识
+数据库、账号文件、凭据文件或端口之前完成。内部构造器的验证继续保留。
+启动参数只控制宿主，不是Agent工具参数；不开放预算或凭据配置。
+
+例如在既有启动命令后追加`--read-connections 2 --read-execution-slots 1
+--enable-prepared-bodies --enable-l2-source-refresh`可显式试用，未获授权
+前不要修改线上启动配置。此模式仍有冷读/持续写入容量缺口，不承诺
+300ms。未开启模型网络、索引维护或线上服务，未改变Hermes及权限。
+封存90包不含本次入口增量，需要后续新修订构建，不能将源码能力
+误写为90包已具备。
+
+本地相关回归74项通过38.154秒、无跳过：两入口的默认/显式启用、
+预处理认证后的原生读取和刷新缓存采集/命中、非法组合先于读库拒绝，
+以及既有HTTP刷新、连接池、网页和停服路径。入口测试通过观察服务器
+构造边界运行真实原生读取，并非新增两套独立HTTP端到端验收。首次
+测试命令错写一个模块名，其失败日志保留，不算通过；更正后的完整
+74项结果见artifacts/retrieval-capacity/read-host-options-final-regression.txt，
+源码与证据摘要绑定read-host-options-receipt.json。

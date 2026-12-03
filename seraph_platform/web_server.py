@@ -207,8 +207,11 @@ def main(argv=None):
     parser.add_argument('--oauth-registration',action='store_true',help='Explicitly enable bounded dynamic client registration')
     parser.add_argument('--oauth-access-seconds',type=int,default=900)
     parser.add_argument('--oauth-refresh-days',type=int,default=90)
+    from .read_host_options import add_arguments,options
+    add_arguments(parser)
     args=parser.parse_args(argv)
     if not 0<=args.read_execution_slots<=args.read_connections<=10:parser.error('Use 0..10 read connections and 0..read-connections execution slots.')
+    derived_reads=options(parser,args)
     store=accounts=server=oauth=upstream_vault=None
     try:
         if not args.database.is_file() or args.database.is_symlink():raise ValueError('Explicit existing knowledge database required')
@@ -237,7 +240,7 @@ def main(argv=None):
         elif args.oauth_owner or args.oauth_registration:raise ValueError('OAuth is not enabled')
         from .service import load_secret_map
         resolver=(lambda ref:load_secret_map(args.gateway_secrets).get(ref)) if args.gateway_secrets else None
-        service=ToolService(store,[],lexical_index_enabled=args.enable_lexical_index,read_connections=args.read_connections,read_execution_slots=args.read_execution_slots,gateway_routing_enabled=args.enable_gateway_routing,gateway_resolver=resolver,gateway_timeout=args.gateway_timeout,gateway_cleanup_timeout=args.gateway_cleanup_timeout)
+        service=ToolService(store,[],lexical_index_enabled=args.enable_lexical_index,read_connections=args.read_connections,read_execution_slots=args.read_execution_slots,**derived_reads,gateway_routing_enabled=args.enable_gateway_routing,gateway_resolver=resolver,gateway_timeout=args.gateway_timeout,gateway_cleanup_timeout=args.gateway_cleanup_timeout)
         upstream_authorization=None
         if args.upstream_oauth_config:
             from .upstream_oauth import endpoint

@@ -957,9 +957,12 @@ def main(argv=None):
     parser.add_argument('--enable-gateway-routing',action='store_true');parser.add_argument('--gateway-secrets',type=Path,help='Existing outbound MCP reference map; no implicit credential fallback')
     parser.add_argument('--gateway-timeout',type=float,default=60);parser.add_argument('--gateway-cleanup-timeout',type=float,default=2)
     from .upstream_runtime import add_host_arguments,open_host_vault
+    from .read_host_options import add_arguments,options
     add_host_arguments(parser)
+    add_arguments(parser)
     args = parser.parse_args(argv)
     if not 0<=args.read_execution_slots<=args.read_connections<=10:parser.error('Use 0..10 read connections and 0..read-connections execution slots.')
+    derived_reads=options(parser,args)
     store = server = vault = None
     try:
         if not args.database.is_file() or args.database.is_symlink() or not 1 <= args.port <= 65535:
@@ -974,7 +977,7 @@ def main(argv=None):
         transport = ModelTransport(enabled=args.enable_model_network,resolve_secret=lambda ref:secrets.get(ref))
         bindings=None if args.legacy_http_bindings is None else load_legacy_http_bindings(args.legacy_http_bindings)
         trilium_secrets = None if args.trilium_secrets is None else load_secret_map(args.trilium_secrets)
-        service = ToolService(store, credentials, model_transport=transport,legacy_http_bindings=bindings,lexical_index_enabled=args.enable_lexical_index,read_connections=args.read_connections,read_execution_slots=args.read_execution_slots,
+        service = ToolService(store, credentials, model_transport=transport,legacy_http_bindings=bindings,lexical_index_enabled=args.enable_lexical_index,read_connections=args.read_connections,read_execution_slots=args.read_execution_slots,**derived_reads,
             trilium_resolver=None if trilium_secrets is None else lambda ref:trilium_secrets.get(ref),
             trilium_read_enabled=args.enable_trilium_read,trilium_write_enabled=args.enable_trilium_write,gateway_routing_enabled=args.enable_gateway_routing,gateway_resolver=(lambda ref:load_secret_map(args.gateway_secrets).get(ref)) if args.gateway_secrets else None,gateway_timeout=args.gateway_timeout,gateway_cleanup_timeout=args.gateway_cleanup_timeout)
         vault,providers=open_host_vault(service,args,resolve_secret=service.gateway_router._resolver)
