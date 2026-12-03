@@ -1,4 +1,14 @@
 /* Read-only task inspection. No claim, heartbeat, report or assessment commands. */
+function queueAges(row,observed){
+ const fields=['oldest_due_at','oldest_due_age_seconds','oldest_expired_lease_at','oldest_expired_lease_age_seconds'];
+ if(fields.every(key=>row[key]===undefined))return null;
+ for(const [at,age,count] of [[fields[0],fields[1],row.due_waiting],[fields[2],fields[3],row.expired_leases]]){
+  if(count===0){if(row[at]!==null||row[age]!==null)throw Error('Invalid empty age');}
+  else if(!Number.isFinite(row[at])||!Number.isFinite(row[age])||row[age]<0||row[at]>observed||row[age]!==observed-row[at])throw Error('Invalid queue age');
+ }
+ return row;
+}
+function duration(seconds){return seconds<1?'不足 1 秒':`${Math.floor(seconds)} 秒`;}
 export async function renderVerificationSummary({body,call,element:e,button,active}){
  const box=e('section',undefined,'card'),result=e('div');let serial=0;
  box.append(e('h3','查实队列概况'),e('p','以下是保存的队列状态，不代表执行器在线。宿主本地待确认报告未被观察；任务完成不等于已采信。'),button('刷新查实队列概况',load),result);body.append(box);
@@ -7,9 +17,14 @@ export async function renderVerificationSummary({body,call,element:e,button,acti
   try{const value=await call('verification_summary',{});if(!active()||token!==serial)return;
    const integer=n=>Number.isSafeInteger(n)&&n>=0;
    if(!value||value.stored_counts_only!==true||value.current_inputs_checked!==false||value.executor_observed!==false||value.local_delivery_status!=='not_observed'||!Number.isFinite(value.observed_at))throw Error('Invalid summary');
-   for(const stage of ['verify','adjudicate']){const row=value.stages?.[stage];if(!row||!integer(row.total)||!integer(row.due_waiting)||!integer(row.expired_leases)||Object.keys(row.counts??{}).length!==7||Object.keys(labels).some(k=>!integer(row.counts[k]))||Object.values(row.counts).reduce((a,b)=>a+b,0)!==row.total||row.due_waiting>row.counts.queued+row.counts.retry_wait||row.expired_leases>row.counts.running)throw Error('Invalid counts');}
+   for(const stage of ['verify','adjudicate']){const row=value.stages?.[stage];if(!row||!integer(row.total)||!integer(row.due_waiting)||!integer(row.expired_leases)||Object.keys(row.counts??{}).length!==7||Object.keys(labels).some(k=>!integer(row.counts[k]))||Object.values(row.counts).reduce((a,b)=>a+b,0)!==row.total||row.due_waiting>row.counts.queued+row.counts.retry_wait||row.expired_leases>row.counts.running)throw Error('Invalid counts');queueAges(row,value.observed_at);}
    result.replaceChildren(e('p','读取时间：'+new Date(value.observed_at*1000).toLocaleString()));
-   for(const [stage,title] of [['verify','Agent 查实'],['adjudicate','特权裁决']]){const row=value.stages[stage],section=e('article');section.append(e('h4',`${title} · 共 ${row.total} 项`));section.append(e('p',Object.entries(labels).map(([state,label])=>`${label}：${row.counts[state]}`).join(' · ')));section.append(e('p',`已到期等待：${row.due_waiting}；仍需核对输入与领取权限。`));if(row.expired_leases)section.append(e('p',`过期租约：${row.expired_leases}；未在本次读取中回收，不能据此判断宿主在线。`));result.append(section);}
+   for(const [stage,title] of [['verify','Agent 查实'],['adjudicate','特权裁决']]){const row=value.stages[stage],section=e('article');section.append(e('h4',`${title} · 共 ${row.total} 项`));section.append(e('p',Object.entries(labels).map(([state,label])=>`${label}：${row.counts[state]}`).join(' · ')));section.append(e('p',`已到期等待：${row.due_waiting}；仍需核对输入与领取权限。`));if(row.expired_leases)section.append(e('p',`过期租约：${row.expired_leases}；未在本次读取中回收，不能据此判断宿主在线。`));
+    if(queueAges(row,value.observed_at)){
+     section.append(e('p',row.oldest_due_at===null?'当前无到期等待任务。':`最长等待：${duration(row.oldest_due_age_seconds)}（从可领取时刻起算）。`));
+     section.append(e('p',row.oldest_expired_lease_at===null?'当前无过期租约。':`最久租约过期：${duration(row.oldest_expired_lease_age_seconds)}；尚未回收。`));
+    }else section.append(e('p','接口未提供等待与租约过期时长。'));
+    result.append(section);}
   }catch{if(active()&&token===serial)result.replaceChildren(e('p','查实队列概况读取失败，请重试；不代表没有任务。'));}
  }
  await load();
