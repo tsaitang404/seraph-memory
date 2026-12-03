@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Synthetic HTTP reads overlapping native source commits; no supplied DB/endpoints."""
-import argparse,hashlib,http.client,importlib.util,json,secrets,sqlite3,sys,tempfile,time
+import argparse,base64,hashlib,http.client,importlib.util,json,secrets,sqlite3,sys,tempfile,time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -9,7 +9,7 @@ from threading import Barrier,Event,Lock,Thread
 from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT))
 from seraph_platform import PlatformStore,Session
-from seraph_platform.retrieval import Retrieval
+from seraph_platform.retrieval import Retrieval,results_digest
 from seraph_platform.service import Credential,ToolService,local_server
 spec=importlib.util.spec_from_file_location('source_churn_helpers',ROOT/'scripts/benchmark_http_retrieval.py')
 helpers=importlib.util.module_from_spec(spec);spec.loader.exec_module(helpers)
@@ -23,9 +23,10 @@ def normalized_writer_rows(store,table):
     return helpers.digest(sorted([list(row) for row in store.db.execute(sql)],key=repr))
 
 
-def run(rows,entities,readers,requests,updates,interval_ms,execution_slots):
+def run(rows,entities,readers,requests,updates,interval_ms,execution_slots,unreferenced_updates=False):
     if (not 100<=rows<=100000 or not 1<=entities<=10000 or not 1<=readers<=10 or not 1<=requests<=20
-        or not 2<=updates<=min(20,(rows+99)//100) or not 1<=interval_ms<=5000 or not 0<=execution_slots<=readers):
+        or type(unreferenced_updates) is not bool
+        or not 2<=updates<=(20 if unreferenced_updates else min(20,(rows+99)//100)) or not 1<=interval_ms<=5000 or not 0<=execution_slots<=readers):
         raise ValueError('Use bounded synthetic churn parameters.')
     scratch=ROOT/'artifacts/packaging/tmp';scratch.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=scratch) as folder:
@@ -42,13 +43,15 @@ def run(rows,entities,readers,requests,updates,interval_ms,execution_slots):
                         if i%100==0:source=store.record_source(owner,scope,system='synthetic',external_id=str(i),content='Synthetic source '+str(i),operation_id='source-'+str(i))
                         store.create_assertion(owner,scope,body={'text':'synthetic observation '+str(i),'subject_id':hosts[i%entities],'predicate':'value','object_value':{'type':'number','value':i}},
                                                source_id=source['source_id'],source_revision=1,operation_id='fact-'+str(i))
+            if unreferenced_updates:
+                store.record_source(owner,scope,system='synthetic',external_id='unreferenced',content='Synthetic unreferenced source',operation_id='unreferenced-source')
             from seraph_platform.read_payload_index import ReadPayloadIndex
             from seraph_platform.read_evidence_index import ReadEvidenceIndex
             assert ReadPayloadIndex(store).rebuild()['certified'];assert ReadEvidenceIndex(store).rebuild()['certified']
             initial=helpers.inventory(store);expected={};oracle_writer={}
             def apply(writer,index):
-                return writer.record_source(owner,scope,system='synthetic',external_id=str(index*100),content='Synthetic concurrent update '+str(index),
-                                            expected_revision=1,operation_id='concurrent-'+str(index))
+                return writer.record_source(owner,scope,system='synthetic',external_id='unreferenced' if unreferenced_updates else str(index*100),content='Synthetic concurrent update '+str(index),
+                                            expected_revision=index+1 if unreferenced_updates else 1,operation_id='concurrent-'+str(index))
             # A separate synthetic copy produces the exact native answer for
             # every possible committed watermark before any concurrent work.
             oracle_path=Path(folder)/'oracle.db'
@@ -59,6 +62,9 @@ def run(rows,entities,readers,requests,updates,interval_ms,execution_slots):
                     answer=Retrieval(oracle).search(agent,scope,query='synthetic',limit=10)
                     expected[answer['watermark']]=(stage,answer)
                 oracle_writer={table:normalized_writer_rows(oracle,table) for table in WRITER_TABLES}
+            oracle_totals={str(stage):answer['total'] for stage,answer in expected.values()}
+            oracle_digests={str(stage):(json.loads(base64.b64decode(answer['next_cursor'],altchars=b'-_',validate=True))['results_digest']
+                           if answer['next_cursor'] else results_digest(answer['items'])) for stage,answer in expected.values()}
             token=secrets.token_urlsafe(32)
             credential=Credential(hashlib.sha256(token.encode()).hexdigest(),agent.principal_id,frozenset({scope}),store.clock()+900,frozenset({'read'}))
             service=ToolService(store,[credential],read_connections=readers,read_execution_slots=execution_slots,prepared_bodies=True,l2_source_refresh=True)
@@ -159,6 +165,7 @@ def run(rows,entities,readers,requests,updates,interval_ms,execution_slots):
                      and len(commits)==updates and state['writer_error'] is None and state['overlap_commits']>0 and unrelated and writer_equal
                      and state['snapshot_checks']==len(outcomes) and state['snapshot_errors']==0)
             return {'schema':'seraph.http-source-churn/1','rows':rows,'entities':entities,'clients':readers,'execution_slots':execution_slots,
+                    'unreferenced_source_updates':unreferenced_updates,'oracle_result_totals':oracle_totals,'oracle_result_digests':oracle_digests,
                     'requests_per_client':requests,'prewarmed_connections':len(warm_seen),'prewarm_elapsed_ms':warm_ms,'prewarm_all_canonical':True,'updates_planned':updates,'writer_min_delay_ms':interval_ms,'writer_commits':commits,
                     'commits_overlapping_active_read_snapshots':state['overlap_commits'],'sustained_overlap_observed':state['overlap_commits']>=2,
                     'first_commit_gated_against_snapshot':True,
@@ -182,14 +189,15 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     for name,default in (('rows',1000),('entities',100),('readers',2),('requests',6),('updates',5),('interval-ms',100),('execution-slots',1)):
         parser.add_argument('--'+name,type=int,default=default)
+    parser.add_argument('--unreferenced-source-updates',action='store_true',help='Revise one synthetic source with no assertion dependencies; data stays identical, watermarks must advance.')
     parser.add_argument('--output',type=Path,required=True);args=parser.parse_args();output=args.output.resolve()
     if (not 100<=args.rows<=100000 or not 1<=args.entities<=10000 or not 1<=args.readers<=10 or not 1<=args.requests<=20
-        or not 2<=args.updates<=min(20,(args.rows+99)//100) or not 1<=args.interval_ms<=5000 or not 0<=args.execution_slots<=args.readers):parser.error('Use bounded synthetic churn parameters.')
+        or not 2<=args.updates<=(20 if args.unreferenced_source_updates else min(20,(args.rows+99)//100)) or not 1<=args.interval_ms<=5000 or not 0<=args.execution_slots<=args.readers):parser.error('Use bounded synthetic churn parameters.')
     if not output.is_relative_to(ROOT/'artifacts/retrieval-capacity') or output.exists() or not output.parent.is_dir():parser.error('Use a new report under artifacts/retrieval-capacity.')
     source={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted((ROOT/'seraph_platform').iterdir()) if p.suffix in ('.py','.sql')}
     script_hash=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     helper_hash=hashlib.sha256((ROOT/'scripts/benchmark_http_retrieval.py').read_bytes()).hexdigest()
-    report=run(args.rows,args.entities,args.readers,args.requests,args.updates,args.interval_ms,args.execution_slots)
+    report=run(args.rows,args.entities,args.readers,args.requests,args.updates,args.interval_ms,args.execution_slots,args.unreferenced_source_updates)
     report['source_sha256']=source;report['source_unchanged']=source=={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted((ROOT/'seraph_platform').iterdir()) if p.suffix in ('.py','.sql')}
     report['script_sha256']=script_hash;report['script_unchanged']=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()==script_hash
     report['helper_script_sha256']=helper_hash;report['helper_script_unchanged']=hashlib.sha256((ROOT/'scripts/benchmark_http_retrieval.py').read_bytes()).hexdigest()==helper_hash

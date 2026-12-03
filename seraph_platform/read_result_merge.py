@@ -48,6 +48,20 @@ def merge_revalidated(prior,selected,records,*,max_bytes,max_work_bytes=16*1024*
     changed_fingerprints={identifier_fingerprint(key) for key in selected} if proofs is not None else set()
     work+=sys.getsizeof(changed_fingerprints)+sum(sys.getsizeof(value) for value in changed_fingerprints)
     if work>max_work_bytes:return None
+    if proofs is not None and not replacements and (not changed_fingerprints or all(
+            changed_fingerprints.isdisjoint(memoryview(fact.fingerprints).cast('Q')) for fact in proofs.blocks)):
+        # No selected old ID and no replacement means byte-for-byte identity.
+        # The independent immutable anchor already binds the complete digest;
+        # this is not permission to advance a database version or time window.
+        # Recount bytes rather than trusting the caller's advisory cost field.
+        cost=512+(sys.getsizeof(prior.dictionary) if prior.codec in COMPRESSED_CODECS else 0)
+        cost+=sum(L2ResultProjections._cost(data,size) for data,size in zip(prior.batches,prior.raw_lengths))
+        if cost>max_bytes:return None
+        unchanged=replace(prior,batches=tuple(data for data in prior.batches),cost=cost)
+        if not _with_facts:return unchanged
+        facts_cost=512+sum(ResultBlockProofs._cost(fact) for fact in proofs.blocks)
+        next_facts=ResultBlockProofs(unchanged,proofs.blocks,facts_cost) if facts_cost<=4*1024*1024 else None
+        return RevalidatedMerge(unchanged,next_facts)
     output_facts=[] if _with_facts and proofs is not None else None;facts_cost=512
     encoder=json.JSONEncoder(ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False)
     blocks=[];lengths=[];offsets=[0];batch=[];count=0
@@ -94,7 +108,7 @@ def merge_revalidated(prior,selected,records,*,max_bytes,max_work_bytes=16*1024*
             # A matching independent anchor binds the exact immutable bytes,
             # lengths, codec and complete digest verified at capture. Rehashing
             # the identical original is redundant; new output is always hashed.
-            if fact is not None and not any(value in changed_fingerprints for value in memoryview(fact.fingerprints).cast('Q')):
+            if fact is not None and changed_fingerprints.isdisjoint(memoryview(fact.fingerprints).cast('Q')):
                 if last is not None and fact.first<=last:raise ProjectionUnavailable('Invalid global result order.')
                 first=fact.first;last=fact.last;original_count+=fact.count;changed=False;rows=None
                 if work+len(raw)>max_work_bytes:raise _BudgetExceeded()

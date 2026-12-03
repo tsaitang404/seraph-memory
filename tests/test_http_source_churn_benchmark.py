@@ -43,15 +43,30 @@ def stale(api,*args,**kwargs):
  if key not in cached:cached[key]=native(api,*args,**kwargs)
  return cached[key]
 module.Retrieval.search=stale
-sys.argv=[sys.argv[1],'--output',sys.argv[2],'--rows','300','--entities','30','--readers','2','--requests','6','--updates','2','--interval-ms','20']
+sys.argv=[sys.argv[1],'--output',sys.argv[2],'--rows','300','--entities','30','--readers','2','--requests','6','--updates','2','--interval-ms','20']+sys.argv[3:]
 raise SystemExit(module.main())
 """
         with tempfile.TemporaryDirectory(dir=ROOT/'artifacts/retrieval-capacity') as folder:
-            output=Path(folder)/'stale.json'
-            result=subprocess.run([sys.executable,'-B','-c',code,str(SCRIPT),str(output)],cwd=ROOT,env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1'},capture_output=True,text=True,timeout=60)
-            self.assertEqual(result.returncode,1,result.stderr);self.assertTrue(output.exists(),result.stderr);report=json.loads(output.read_text())
-            self.assertFalse(report['all_responses_match_native_snapshots']);self.assertGreater(report['server_snapshot_errors'],0)
-            self.assertFalse(report['final_read_matches_latest'])
+            for mode in ('related','unreferenced'):
+                with self.subTest(mode=mode):
+                    output=Path(folder)/(mode+'.json')
+                    options=['--unreferenced-source-updates'] if mode=='unreferenced' else []
+                    result=subprocess.run([sys.executable,'-B','-c',code,str(SCRIPT),str(output),*options],cwd=ROOT,env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1'},capture_output=True,text=True,timeout=60)
+                    self.assertEqual(result.returncode,1,result.stderr);self.assertTrue(output.exists(),result.stderr);report=json.loads(output.read_text())
+                    self.assertFalse(report['all_responses_match_native_snapshots']);self.assertGreater(report['server_snapshot_errors'],0)
+                    self.assertFalse(report['final_read_matches_latest'])
+
+    def test_unreferenced_source_revisions_keep_full_result_digest_but_require_current_snapshots(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'artifacts/retrieval-capacity') as folder:
+            output=Path(folder)/'unreferenced.json'
+            result=self.invoke(output,'--rows','100','--entities','10','--readers','2','--requests','6','--updates','2','--interval-ms','20','--unreferenced-source-updates')
+            self.assertEqual(result.returncode,0,result.stderr);report=json.loads(output.read_text())
+            self.assertTrue(report['unreferenced_source_updates']);self.assertTrue(report['all_responses_match_native_snapshots'])
+            self.assertEqual(report['oracle_result_totals'],{'0':100,'1':100,'2':100})
+            self.assertEqual(len(set(report['oracle_result_digests'].values())),1)
+            self.assertEqual(report['independent_server_snapshot_checks'],12);self.assertEqual(report['server_snapshot_errors'],0)
+            self.assertTrue(report['final_read_matches_latest']);self.assertEqual(report['reader_writes'],0)
+            self.assertTrue(report['writer_tables_match_oracle']);self.assertTrue(report['unrelated_tables_unchanged'])
 
     def test_two_execution_slots_are_prepared_before_measurement(self):
         with tempfile.TemporaryDirectory(dir=ROOT/'artifacts/retrieval-capacity') as folder:

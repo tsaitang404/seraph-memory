@@ -110,7 +110,8 @@ class ResultProofTests(unittest.TestCase):
         def observed(value=b''):
             result=ObservedHash(value);created.append(result);return result
         with patch('seraph_platform.read_result_merge.hashlib.sha256',side_effect=observed):
-            merged=merge_revalidated(self.old,(),[],max_bytes=1024*1024,block_proofs=facts,_with_facts=True)
-        self.assertEqual(merged.projection.result_hash,self.old.result_hash)
+            merged=merge_revalidated(self.old,(self.rows[0]['assertion_id'],),[],max_bytes=1024*1024,block_proofs=facts,_with_facts=True)
+        self.assertEqual(merged.projection.result_hash,results_digest(self.rows[1:]))
+        self.assertNotEqual(merged.projection.result_hash,self.old.result_hash)
         self.assertGreater(created[0].bytes,1000);self.assertEqual(created[1].bytes,2)
         self.assertEqual(len(created),2)
