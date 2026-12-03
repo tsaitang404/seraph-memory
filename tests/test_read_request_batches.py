@@ -50,9 +50,11 @@ class PendingReadBatchTests(unittest.TestCase):
         self.assertEqual(groups.statistics()['participants'],0)
 
     def test_oversize_or_unserializable_values_require_independent_reads(self):
-        for value in ({'large':'x'*1000},{'unsupported':object()},{'bad':float('nan')},{'cycle':None}):
+        deep={};current=deep
+        for _ in range(1200):current['next']={};current=current['next']
+        for value in ({'large':'x'*1000},{'unsupported':object()},{'bad':float('nan')},{'cycle':None},deep):
             if 'cycle' in value:value['cycle']=value
-            groups=PendingReadBatches(max_result_bytes=256)
+            groups=PendingReadBatches(max_result_bytes=1048576 if value is deep else 256)
             owner=groups.join(b'key');follower=groups.join(b'key');owner.seal()
             self.assertFalse(owner.finish(value));self.assertEqual(follower.outcome().state,'independent')
             self.assertIsNone(follower.outcome().value)

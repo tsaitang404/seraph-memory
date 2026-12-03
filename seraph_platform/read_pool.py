@@ -10,9 +10,14 @@ def eligible(name,arguments):
 
 
 class ReadServicePool:
-    def __init__(self,service,limit,*,execution_slots=0):
+    def __init__(self,service,limit,*,execution_slots=0,coalesce_pending_reads=False):
         if type(limit) is not int or not 1<=limit<=10 or type(execution_slots) is not int or not 0<=execution_slots<=limit:raise ValueError('Use bounded read admission and execution slots')
+        if type(coalesce_pending_reads) is not bool or coalesce_pending_reads and not execution_slots:raise ValueError('Pending coalescing requires explicit execution slots')
         self._execution=threading.BoundedSemaphore(execution_slots) if execution_slots else None
+        self._coalescer=None
+        if coalesce_pending_reads:
+            from .read_coalescing import QueuedReadCoalescer
+            self._coalescer=QueuedReadCoalescer(limit)
         self.service=service;self.limit=limit
         self._slots=threading.BoundedSemaphore(limit);self._lock=threading.Lock();self._idle=[];self._closed=False
 
@@ -23,14 +28,14 @@ class ReadServicePool:
         except BaseException:reader.close();raise
 
     @contextmanager
-    def lease(self):
-        if not self._slots.acquire(blocking=False):fail('SERVER_BUSY','Read connection limit reached; retry later.')
+    def lease(self,*,_admitted=False,_execution_timeout=5):
+        if not _admitted and not self._slots.acquire(blocking=False):fail('SERVER_BUSY','Read connection limit reached; retry later.')
         entry=None;executing=False
         try:
             # Bound admitted waiters by connection slots, before opening a read
             # transaction. Grants/expiry are checked after the wait, never reused.
             if self._execution is not None:
-                executing=self._execution.acquire(timeout=5)
+                executing=self._execution.acquire(timeout=_execution_timeout)
                 if not executing:fail('SERVER_BUSY','Read execution wait expired; retry later.')
             with self._lock:
                 if self._closed:fail('SERVER_BUSY','Read service is closing.')
@@ -51,11 +56,17 @@ class ReadServicePool:
                         reader.db.close()
             finally:
                 if executing:self._execution.release()
-                self._slots.release()
+                if not _admitted:self._slots.release()
 
     def call(self,credential,name,arguments):
         if not eligible(name,arguments):fail('INPUT_INVALID','Tool is not a pure pooled read.')
-        with self.lease() as (reader,service):
+        if self._coalescer is not None and name=='memory_search' and arguments.get('layer','L2')=='L2':
+            return self._coalescer.call(self,credential,name,arguments)
+        return self._call_native(credential,name,arguments)
+
+    def _call_native(self,credential,name,arguments,*,_admitted=False,_execution_timeout=5,_before_snapshot=None):
+        with self.lease(_admitted=_admitted,_execution_timeout=_execution_timeout) as (reader,service):
+            if _before_snapshot is not None:_before_snapshot()
             if self._execution is not None:self.service._recheck_credential(credential)
             with reader.transaction(read_only=True):
                 reader.verify_reader_identity()
@@ -65,6 +76,7 @@ class ReadServicePool:
         # Never close an active connection from another thread. Leased entries
         # close on return; server shutdown normally drains handlers first.
         with self._lock:self._closed=True;idle=self._idle;self._idle=[]
+        if self._coalescer is not None:self._coalescer.close()
         for reader,service in idle:
             slot=getattr(getattr(service,'retrieval',None),'_source_refresh',None)
             if slot is not None:slot.discard()

@@ -2,8 +2,8 @@
 
 A trusted host must partition keys by full caller authority and query, seal a
 producer BEFORE opening its native snapshot, and independently reauthorize each
-recipient. Nothing in this module reads a database or grants access. No service
-uses this prototype yet.
+recipient. Nothing in this module reads a database or grants access. Native
+host integration is separately opt-in; this primitive never enables it.
 """
 from dataclasses import dataclass,field
 import json
@@ -112,7 +112,7 @@ class PendingReadBatches:
                 raw=chunk.encode('utf-8');size+=len(raw)
                 if size>self.max_result_bytes:return None
                 chunks.append(raw)
-        except (TypeError,ValueError,UnicodeError):return None
+        except (TypeError,ValueError,UnicodeError,RecursionError):return None
         return b''.join(chunks)
 
     def _finish(self,ticket,value):
