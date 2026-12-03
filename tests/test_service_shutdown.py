@@ -64,10 +64,10 @@ class ServiceShutdownTests(unittest.TestCase):
             return data['result']
         finally:connection.close()
 
-    def start(self,blocked=False,*,lexical_index=False,read_connections=0,read_execution_slots=0):
+    def start(self,blocked=False,*,lexical_index=False,read_connections=0,read_execution_slots=0,prepared_bodies=False,source_refresh=False):
         site=os.environ.get('SERAPH_PLATFORM_TEST_SITE',str(fixtures.ROOT))
         child=subprocess.Popen([sys.executable,'-I','-c',CHILD,site,str(self.folder),'block' if blocked else 'normal',
-            '--database',str(self.f.path),'--credentials',str(self.credentials),'--port',str(self.port)]+(['--enable-lexical-index'] if lexical_index else [])+(['--read-connections',str(read_connections)] if read_connections else [])+(['--read-execution-slots',str(read_execution_slots)] if read_execution_slots else []),
+            '--database',str(self.f.path),'--credentials',str(self.credentials),'--port',str(self.port)]+(['--enable-lexical-index'] if lexical_index else [])+(['--read-connections',str(read_connections)] if read_connections else [])+(['--read-execution-slots',str(read_execution_slots)] if read_execution_slots else [])+(['--enable-prepared-bodies'] if prepared_bodies else [])+(['--enable-l2-source-refresh'] if source_refresh else []),
             cwd=self.folder,env=dict(os.environ,PYTHONDONTWRITEBYTECODE='1'),stdout=subprocess.PIPE,stderr=subprocess.PIPE)
         self.children.append(child);deadline=time.monotonic()+8
         while True:

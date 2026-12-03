@@ -92,3 +92,23 @@ API入口`python -m seraph_platform.service`与网页入口
 测试命令错写一个模块名，其失败日志保留，不算通过；更正后的完整
 74项结果见artifacts/retrieval-capacity/read-host-options-final-regression.txt，
 源码与证据摘要绑定read-host-options-receipt.json。
+
+### 独立启动进程与认证HTTP补验
+
+新测试通过实际API启动入口，分别启用正文提示、来源刷新和两者组合。
+对每种配置使用独立进程、临时合成凭据和真实环回HTTP，对比规范读取：
+重复查询结果不变；来源修订后旧知识消失；新修订证据恢复同一断言ID；
+私有scope及撤销授权后的已缓存查询均被拒绝；SIGTERM后进程正常退出。
+网页入口另用独立进程与合成本地账号登录，对比首次/重复及来源失效
+读取，核对缺少CSRF、退出登录后的请求被拒绝。不访问线上账号/会话。
+
+memory_capabilities.read_runtime追加prepared_bodies和l2_source_refresh，
+只说明宿主启动开关，不代表派生索引已就绪、缓存已命中或容量达标，
+不提供索引正文、凭据或新的Agent可控参数。默认字段值均为false。
+独立启动测试不把凭据或模型网络带入运行日志，不模拟跨主机TLS部署。
+本增量未打包/安装，封存90不变。
+
+服务/连接池/网页/启动相关75项通过37.550秒，MCP另18项通过2.215秒，
+均无跳过。新增4项入口测试已包含在75项中，不重复相加。来源和
+证据摘要绑定artifacts/retrieval-capacity/read-host-process-receipt.json。
+仅小型合成数据和针对性回归，不是全量回归或十万条容量验收。

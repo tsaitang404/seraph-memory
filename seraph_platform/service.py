@@ -527,7 +527,7 @@ class ToolService:
             return {'schema':'seraph.memory-capabilities/1','scope_id':scope_id,
                 'core_schema_version':self.store.SCHEMA_VERSION,'context_output_contracts':['seraph.memory-context/1','seraph.memory-context/2'],'read_only':True,
                 'retrieval_runtime':{'lexical_candidates_enabled':self.lexical_index_enabled,'fallback':'canonical_scan','does_not_grant_authority':True},
-                'read_runtime':{'connection_limit':self.read_connections,'execution_limit':self.read_execution_slots or self.read_connections,'explicit_opt_in':self.read_connections>0,'network_tools_pooled':False},
+                'read_runtime':{'connection_limit':self.read_connections,'execution_limit':self.read_execution_slots or self.read_connections,'explicit_opt_in':self.read_connections>0,'network_tools_pooled':False,'prepared_bodies':self.prepared_bodies,'l2_source_refresh':self.l2_source_refresh},
                 'permissions_authorized_now':permissions,'permissions_rechecked_per_call':True,
                 'observed_at':self.store.clock(),'policies':{'verification':self.automation.get(session,scope_id),'promotion':self.promotion.policy_get(session,scope_id)},
                 'catalog_complete':False,'groups':{group:[contracts[name] for name in names if name in contracts] for group,names in groups.items()},
