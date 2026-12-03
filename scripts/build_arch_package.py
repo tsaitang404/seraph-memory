@@ -55,6 +55,7 @@ def main():
     files.append(ROOT/'scripts/build_arch_package.py')
     files.append(ROOT/'scripts/benchmark_lexical_retrieval.py')
     files.append(ROOT/'scripts/benchmark_http_retrieval.py')
+    files.append(ROOT/'scripts/benchmark_http_source_churn.py')
     files.append(ROOT/'prototype/lexical-index-schema.sql')
     files.append(ROOT/'tests/test_trilium_editor_runtime.py')
     files.append(ROOT/'tests/test_trilium_connector.py')
