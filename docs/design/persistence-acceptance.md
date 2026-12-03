@@ -1927,3 +1927,21 @@ artifacts/retrieval-capacity/hot-loop-http-100000.json。
 未打包、安装、推送、部署、调用真实模型或改变线上/Hermes访问。
 上述针对性回归不替代封包前的完整验收。
 最终源码与证据摘要绑定为artifacts/retrieval-capacity/hot-loop-receipt.json。
+
+### 最近读取优化的完整源码回归
+
+在源码提交7070b88上，完整Python回归2447项，2434通过、13项宿主
+依赖测试跳过，零失败/错误，570.800秒。原型402项、Trilium插件18项
+JavaScript测试全部通过，共420项。未把跳过项或较早宿主验收算作本次
+通过。测试开始后绑定508个Python/SQL/测试/原型mjs文件，结束时逐项
+摘要不变；启动前和结束时跟踪工作树均干净。Trilium的独立JavaScript
+测试不在508文件清单中，单独保存日志，未声称该清单覆盖它们。
+日志与源码清单摘要绑定至
+artifacts/retrieval-capacity/hot-loop-full-regression-receipt.json。
+
+来源历史单查询实验：1000来源同快照，逐源查询约1.01–1.13ms，单个
+有序查询约0.59–0.70ms，完整整数前缀校验一致、读取零写入。收益
+不足0.6ms，不能实质解决约1537ms冷读，故不采用这一实现变化；
+实验保留为source-history-single-query-experiment.json，不作为HTTP
+容量证明。未新增运行时代码、未重新验收持续写入、未打包/安装/推送/
+部署或改变线上及Hermes；容量门槛仍未通过。
