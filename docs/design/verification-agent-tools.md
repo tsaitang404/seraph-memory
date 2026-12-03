@@ -304,3 +304,28 @@ worker 现在接受 `--verification-config /绝对路径/host.json`，配置合�
 本轮仅本地源码与测试，未部署、未调用真实模型、未改变 Hermes 访问。容量与完整原型验收仍未完成。
 
 本地交付日志边界补充：VerificationDelivery.abandon 直接调用同样必须校验正整数租约代号，不能仅依赖消费器。新增回归在真实私有日志中验证 true/1.0 均拒绝且原待交付报告保持；整数 1 可明确放弃，键顺序变化的同一回执可幂等重放。修复前两个子用例失败，修复后报告类型、消费器、宿主及交付日志相关 53 项通过（verification-journal-types-{before,after}.txt）。只收紧无效输入，不改远端任务或访问路径。
+
+## 到期积压与过期租约时长（仅本地源码）
+
+verification_summary每个阶段新增oldest_due_at与
+oldest_due_age_seconds：仅统计queued/retry_wait且run_after不晚于
+observed_at的任务，取最早run_after，时长为observed_at减该时间。
+重试以本次run_after计时，不把任务创建至今的时间冒充当前排队时长。
+没有到期等待任务时两字段均为null，刚好到期时为0。
+
+oldest_expired_lease_at及oldest_expired_lease_age_seconds同理，仅观察
+running且lease_until不晚于observed_at的已保存任务。已过期租约仍
+保持running；统计不回收、不续租、不领取，也不证明执行器在线或
+输入仍然有效。两阶段独立统计，其他任务种类和未授权空间不计入，
+不返回任务正文、报告、身份或凭据。所有计数与时间来自同一读取
+事务及同一个observed_at，没有额外网络或任务写入。
+
+Agent工具描述已明确以上语义；现有网页仍只展示原计数与过期数量，
+本轮不声称页面已展示时长。没有变更数据库结构，未重新封包、安装、
+推送、部署或修改Hermes访问；容量和整体原型目标仍未完成。
+
+查实、真实认证HTTP及MCP相关44项通过4.747秒，零失败/跳过。
+新增时钟推进用例覆盖刚好到期、未来任务、重试重新计时、queued与
+retry_wait共同最小值、阶段隔离、不相关任务排除以及读取无写入；
+HTTP核对null与12秒积压值及scope隔离。证据摘要绑定
+artifacts/retrieval-capacity/verification-queue-ages-receipt.json。

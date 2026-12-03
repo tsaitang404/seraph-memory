@@ -42,17 +42,26 @@ class Verification:
         with self.store.transaction():
             self.store._authorize(session,scope_id,'read')
             now=self.store.clock()
-            stages={stage:{'counts':dict.fromkeys(states,0),'due_waiting':0,'expired_leases':0,'total':0}
+            stages={stage:{'counts':dict.fromkeys(states,0),'due_waiting':0,'expired_leases':0,'total':0,
+                'oldest_due_at':None,'oldest_expired_lease_at':None}
                 for stage in ('verify','adjudicate')}
             rows=self.store.db.execute('''SELECT kind,state,count(*) AS count,
                 sum(CASE WHEN state IN ('queued','retry_wait') AND run_after<=? THEN 1 ELSE 0 END) AS due,
-                sum(CASE WHEN state='running' AND lease_until<=? THEN 1 ELSE 0 END) AS expired
+                sum(CASE WHEN state='running' AND lease_until<=? THEN 1 ELSE 0 END) AS expired,
+                min(CASE WHEN state IN ('queued','retry_wait') AND run_after<=? THEN run_after END) AS oldest_due,
+                min(CASE WHEN state='running' AND lease_until<=? THEN lease_until END) AS oldest_expired
                 FROM jobs WHERE scope_id=? AND kind IN ('knowledge.verify','knowledge.adjudicate')
-                GROUP BY kind,state''',(now,now,scope_id)).fetchall()
+                GROUP BY kind,state''',(now,now,now,now,scope_id)).fetchall()
             for row in rows:
                 stage=stages[row['kind'].removeprefix('knowledge.')]
                 stage['counts'][row['state']]=row['count'];stage['total']+=row['count']
                 stage['due_waiting']+=row['due'];stage['expired_leases']+=row['expired']
+                for field,column in (('oldest_due_at','oldest_due'),('oldest_expired_lease_at','oldest_expired')):
+                    value=row[column]
+                    if value is not None and (stage[field] is None or value<stage[field]):stage[field]=value
+            for stage in stages.values():
+                stage['oldest_due_age_seconds']=None if stage['oldest_due_at'] is None else now-stage['oldest_due_at']
+                stage['oldest_expired_lease_age_seconds']=None if stage['oldest_expired_lease_at'] is None else now-stage['oldest_expired_lease_at']
             return {'observed_at':now,'stages':stages,'stored_counts_only':True,
                 'current_inputs_checked':False,'executor_observed':False,'local_delivery_status':'not_observed'}
 

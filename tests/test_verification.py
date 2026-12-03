@@ -59,6 +59,45 @@ class VerificationTests(ReviewTests):
         self.assertEqual([row['id'] for row in rows],[job['id']])
         self.assertEqual(self.verification.summary(self.agent,self.scope)['stages']['verify']['counts']['cancelled'],1)
 
+    def test_summary_ages_follow_due_and_lease_boundaries_without_mutating_jobs(self):
+        queue=self.verification.queue;start=self.store.clock()
+        def stage(name='verify'):
+            before=self.store.db.total_changes
+            result=self.verification.summary(self.agent,self.scope)['stages'][name]
+            self.assertEqual(self.store.db.total_changes,before)
+            return result
+        self.assertEqual(stage()['oldest_due_at'],start)
+        self.assertEqual(stage()['oldest_due_age_seconds'],0)
+        self.assertIsNone(stage()['oldest_expired_lease_age_seconds'])
+        original=self.store.clock;now=[start+10];self.store.clock=lambda:now[0]
+        self.addCleanup(setattr,self.store,'clock',original)
+        running=queue.claim(self.agent,self.scope,kinds=['knowledge.verify'],lease_seconds=5)
+        future=queue.enqueue(self.admin,self.scope,kind='knowledge.verify',dedupe_key='age-future',payload={},run_after=start+20)
+        queue.enqueue(self.admin,self.scope,kind='unrelated',dedupe_key='age-unrelated',payload={},run_after=start-100)
+        self.assertIsNone(stage()['oldest_due_at']);self.assertIsNone(stage()['oldest_expired_lease_at'])
+        now[0]=start+15
+        self.assertEqual(stage()['oldest_expired_lease_at'],start+15)
+        self.assertEqual(stage()['oldest_expired_lease_age_seconds'],0)
+        now[0]=start+25
+        self.assertEqual(stage()['oldest_due_age_seconds'],5)
+        self.assertEqual(stage()['oldest_expired_lease_age_seconds'],10)
+        self.assertEqual(queue.get(self.agent,self.scope,running['id'])['state'],'running')
+        leased=queue.claim(self.agent,self.scope,job_id=future['id'],lease_seconds=60)
+        queue.retry(self.agent,self.scope,leased['id'],leased['fencing_token'],error_code='SYNTHETIC_RETRY',base_delay=5)
+        self.assertIsNone(stage()['oldest_due_age_seconds'])
+        now[0]=start+32
+        self.assertEqual(stage()['oldest_due_at'],start+30)
+        self.assertEqual(stage()['oldest_due_age_seconds'],2)
+        self.assertEqual(stage()['counts']['retry_wait'],1)
+        self.assertIsNone(stage('adjudicate')['oldest_due_at'])
+        self.assertIsNone(stage('adjudicate')['oldest_expired_lease_age_seconds'])
+        queue.enqueue(self.admin,self.scope,kind='knowledge.verify',dedupe_key='age-older-due',payload={},run_after=start+29)
+        queue.enqueue(self.admin,self.scope,kind='knowledge.adjudicate',dedupe_key='age-other-stage',payload={},run_after=start+1)
+        self.assertEqual(stage()['due_waiting'],2)
+        self.assertEqual(stage()['oldest_due_at'],start+29)
+        self.assertEqual(stage()['oldest_due_age_seconds'],3)
+        self.assertEqual(stage('adjudicate')['oldest_due_age_seconds'],31)
+
     def test_context_invalidates_adjudication_when_bound_source_changes(self):
         job=self.verification.claim(self.agent,self.scope)
         proposal=self.report(self.agent,job)

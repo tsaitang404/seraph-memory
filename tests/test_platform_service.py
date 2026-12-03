@@ -101,7 +101,18 @@ class ServiceTests(unittest.TestCase):
         self.assertFalse(summary['executor_observed'])
         self.assertEqual(summary['local_delivery_status'],'not_observed')
         self.assertEqual(summary['stages']['verify']['total'],0)
+        self.assertIsNone(summary['stages']['verify']['oldest_due_at'])
+        self.assertIsNone(summary['stages']['verify']['oldest_due_age_seconds'])
         self.assertEqual(self.call('verification_summary',scope_id=self.private)[0],404)
+        self.assertEqual(self.store.db.total_changes,before)
+        self.service.verification.queue.enqueue(self.owner,self.scope,kind='knowledge.verify',dedupe_key='summary-age',payload={},run_after=self.now-12)
+        before=self.store.db.total_changes
+        status,data=self.call('verification_summary')
+        self.assertEqual(status,200)
+        stage=data['result']['stages']['verify']
+        self.assertEqual(stage['oldest_due_at'],self.now-12)
+        self.assertEqual(stage['oldest_due_age_seconds'],12)
+        self.assertIsNone(stage['oldest_expired_lease_age_seconds'])
         self.assertEqual(self.store.db.total_changes,before)
 
     def setUp(self):
