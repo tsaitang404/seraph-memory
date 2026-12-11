@@ -67,6 +67,7 @@ class TriliumWriteIntents:
         def validate():
             intent=self.get(session,scope_id,intent_id=intent_id)
             current=mapping.get(session,scope_id,mapping_id=intent['mapping_id'])
+            mapping._writable(scope_id,current,session=session,mapping_id=current['id'])
             if current['revision']!=intent['mapping_revision']:fail('REVISION_CONFLICT','Mapping changed.')
             configured=registry.get(session,scope_id,instance_id=intent['instance_id'])
             if (configured['revision']!=intent['configuration_revision'] or not configured['values']['enabled']
@@ -108,6 +109,7 @@ class TriliumWriteIntents:
                 if prepared is None:fail('NOT_FOUND','Plan is unavailable.')
                 mapping=TriliumMapping(self.store)
                 current=mapping.get(session,scope_id,mapping_id=prepared['mapping_id'])
+                mapping._writable(scope_id,current,session=session,mapping_id=current['id'])
                 if current['revision']!=prepared['mapping_revision']:fail('REVISION_CONFLICT','Mapping changed.')
                 configured=TriliumConnections(self.store).get(session,scope_id,instance_id=current['instance_id'])
                 if configured['revision']!=configuration_revision:fail('REVISION_CONFLICT','Connection changed.')

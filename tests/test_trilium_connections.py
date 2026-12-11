@@ -56,6 +56,12 @@ class ConnectionTests(unittest.TestCase):
         self.assertEqual(before,self.fixture.store.get_accepted(self.fixture.session,self.fixture.scope,self.fixture.fact))
 
     def test_schema17_upgrade_preserves_existing_mapping(self):
+        # Reverse the parent rebuild before the existing historical fixture's
+        # transaction, never as a supported runtime downgrade operation.
+        from test_schema_fixture import without_mapping_multiplicity_schema
+        self.fixture.store.db.execute('PRAGMA foreign_keys=OFF')
+        try:without_mapping_multiplicity_schema(self.fixture.store.db)
+        finally:self.fixture.store.db.execute('PRAGMA foreign_keys=ON')
         with self.fixture.store.transaction():
             self.fixture.store.db.execute('DROP TABLE trilium_adoption_cancellations');self.fixture.store.db.execute('DROP TABLE trilium_adoption_confirmations');self.fixture.store.db.execute('DROP TABLE trilium_adoption_attempts');self.fixture.store.db.execute('DROP TABLE trilium_adoptions')
             for plugin_table in ('plugin_sync_results', 'plugin_sync_attempts', 'plugin_document_baselines', 'plugin_documents', 'plugin_runtime_state', 'plugin_heads', 'plugin_revisions'):

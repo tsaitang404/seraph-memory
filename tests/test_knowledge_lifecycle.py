@@ -44,8 +44,14 @@ class WithdrawalTests(unittest.TestCase):
         self.assertEqual(e.exception.code,'MIGRATION_REVIEW_REQUIRED')
     def test_jobs_are_fenced_without_cancelling_shared_source_work(self):
         f=self.f;q=JobQueue(f.store)
+        from seraph_platform.models import ModelConfiguration
+        from seraph_platform.extraction import Extraction
+        from test_model_transport import configuration
+        ModelConfiguration(f.store).configure(f.owner,f.scope,values=configuration(),expected_revision=0,
+            reason='Synthetic shared-source task',operation_id='shared-source-model')
         job=q.enqueue(f.owner,f.scope,kind='knowledge.embed',dedupe_key='direct',payload={'assertion_id':f.claim})
-        other=q.enqueue(f.owner,f.scope,kind='knowledge.extract',dedupe_key='source',payload={'source_id':f.source['source_id']})
+        other=Extraction(f.store).enqueue(f.owner,f.scope,source_id=f.source['source_id'],source_revision=1,model_revision=1)
+        self.assertEqual(q.get(f.owner,f.scope,other['id'])['state'],'queued')
         p=self.preview();r=self.apply(p)
         self.assertEqual(r['receipt']['derived_jobs_superseded'],1)
         self.assertEqual(q.get(f.owner,f.scope,job['id'])['state'],'superseded')

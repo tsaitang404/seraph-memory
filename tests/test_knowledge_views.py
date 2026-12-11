@@ -79,6 +79,34 @@ class KnowledgeViewsTests(unittest.TestCase):
         current=self.store.get_accepted(self.owner,self.scope,self.claim);self.assertEqual(current['revision'],2)
         self.assertEqual(self.store.get_assertion(self.owner,self.scope,self.claim,1)['body']['text'],self.body['text'])
         self.assertEqual(self.store.db.execute('SELECT count(*) FROM assertions').fetchone()[0],1)
+    def test_l3_object_shape_roundtrip_keeps_identity_history_and_acceptance_cas(self):
+        self.accept()
+        original_body=self.store.get_assertion(self.owner,self.scope,self.claim)['body']
+        property_body=dict(original_body,text='Host A is enabled',predicate='enabled')
+        property_body.pop('object_entity_id');property_body['object_value']={'type':'boolean','value':False}
+        first=self.views.edit(self.owner,self.scope,assertion_id=self.claim,body=property_body,evidence_text='Synthetic boolean correction',expected_assertion_revision=1,expected_acceptance_revision=1,layer='L3',reason='Correct object shape',operation_id='shape-l3-property')
+        self.assertEqual(first['revision'],2)
+        self.assertEqual(self.store.get_accepted(self.owner,self.scope,self.claim)['body'],property_body)
+        self.assertEqual(self.store.get_assertion(self.owner,self.scope,self.claim,1)['body'],original_body)
+        self.assertIsNone(self.views.detail(self.owner,self.scope,assertion_id=self.claim)['review']['confidence'])
+        before=list(self.store.db.iterdump())
+        with self.assertRaises(PlatformError) as caught:
+            self.views.edit(self.owner,self.scope,assertion_id=self.claim,body=self.body,evidence_text='Stale acceptance correction',expected_assertion_revision=2,expected_acceptance_revision=1,layer='L3',reason='Stale correction',operation_id='shape-l3-stale')
+        self.assertEqual(caught.exception.code,'REVISION_CONFLICT');self.assertEqual(before,list(self.store.db.iterdump()))
+        self.views.edit(self.owner,self.scope,assertion_id=self.claim,body=self.body,evidence_text='Synthetic relation correction',expected_assertion_revision=2,expected_acceptance_revision=2,layer='L3',reason='Restore relation shape',operation_id='shape-l3-entity')
+        self.assertEqual(self.store.get_accepted(self.owner,self.scope,self.claim)['revision'],3)
+        self.assertEqual(self.store.get_assertion(self.owner,self.scope,self.claim)['body'],original_body)
+        self.assertEqual(self.store.get_assertion(self.owner,self.scope,self.claim,2)['body'],property_body)
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM assertions').fetchone()[0],1)
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM entities').fetchone()[0],2)
+
+    def test_ambiguous_manual_object_shape_rolls_back_all_native_writes(self):
+        self.accept();before=list(self.store.db.iterdump())
+        for layer in ('L2','L3'):
+            with self.subTest(layer=layer),self.assertRaises(PlatformError):
+                self.views.edit(self.owner,self.scope,assertion_id=self.claim,body=dict(self.body,object_value={'type':'string','value':'ambiguous'}),evidence_text='Ambiguous synthetic correction',expected_assertion_revision=1,expected_acceptance_revision=1,layer=layer,reason='Reject two object shapes',operation_id='shape-ambiguous-'+layer)
+            self.assertEqual(before,list(self.store.db.iterdump()))
+
     def test_invalid_body_rolls_back_correction_source(self):
         count=self.store.db.execute('SELECT count(*) FROM sources').fetchone()[0]
         with self.assertRaises(PlatformError):self.views.edit(self.owner,self.scope,assertion_id=self.claim,body=dict(self.body,subject_id='missing'),evidence_text='Evidence',expected_assertion_revision=1,expected_acceptance_revision=0,layer='L2',reason='Test',operation_id='invalid')

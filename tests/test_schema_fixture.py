@@ -1,13 +1,353 @@
 """Remove newer extension tables when constructing historical synthetic schemas."""
 import re
+import hashlib
 from pathlib import Path
 import seraph_platform
 
 _MUTATION_SQL=(Path(seraph_platform.__file__).parent/'migration_v63.sql').read_text()
 READ_MUTATION_OBJECTS={a or b for a,b in re.findall(r'CREATE (?:TABLE|TRIGGER) (?:(?:"([^"]+)")|([A-Za-z_][A-Za-z0-9_]*))',_MUTATION_SQL)}
 REVIEW_LOOKUP_OBJECTS={'review_assertion_revision'}
+_REDIRECT_SQL=(Path(seraph_platform.__file__).parent/'migration_v65.sql').read_text()
+REDIRECT_TABLES={'entity_redirect_revisions','entity_redirect_heads'}
+REDIRECT_OBJECTS={a or b for a,b in re.findall(r'CREATE (?:TABLE|TRIGGER) (?:(?:"([^"]+)")|([A-Za-z_][A-Za-z0-9_]*))',_REDIRECT_SQL)}|{'sqlite_autoindex_entity_redirect_revisions_'+str(i) for i in (1,2,3)}|{'sqlite_autoindex_entity_redirect_heads_1'}
+
+
+_IDENTITY_REVIEW_SQL=(Path(seraph_platform.__file__).parent/'migration_v66.sql').read_text()
+IDENTITY_REVIEW_TABLES={'trilium_identity_reviews','trilium_identity_review_attempts','trilium_identity_review_observations','trilium_identity_review_confirmations','trilium_identity_review_cancellations'}
+IDENTITY_REVIEW_OBJECTS={a or b for a,b in re.findall(r'CREATE (?:TABLE|TRIGGER|INDEX) (?:(?:"([^"]+)")|([A-Za-z_][A-Za-z0-9_]*))',_IDENTITY_REVIEW_SQL)}|{'sqlite_autoindex_'+table+'_'+str(i) for table,count in [('trilium_identity_reviews',3),('trilium_identity_review_attempts',3),('trilium_identity_review_observations',1),('trilium_identity_review_confirmations',1),('trilium_identity_review_cancellations',1)] for i in range(1,count+1)}
+
+EVIDENCE_RUNTIME_OBJECTS={'read_evidence_track_'+table+'_'+op for table in ('evidence_identity_derivations','evidence_identity_roots','evidence_identity_seals','operations') for op in ('insert','update','delete')}
+
+EVIDENCE_IDENTITY_TABLES={'evidence_identity_derivations','evidence_identity_roots','evidence_identity_seals'}
+_EVIDENCE_IDENTITY_SQL=(Path(seraph_platform.__file__).parent/'migration_v67.sql').read_text()
+EVIDENCE_IDENTITY_OBJECTS={a or b for a,b in re.findall(r'CREATE (?:TABLE|TRIGGER|INDEX) (?:(?:"([^"]+)")|([A-Za-z_][A-Za-z0-9_]*))',_EVIDENCE_IDENTITY_SQL)}|{'sqlite_autoindex_'+table+'_'+str(i) for table,count in [('evidence_identity_derivations',2),('evidence_identity_roots',1),('evidence_identity_seals',1)] for i in range(1,count+1)}
+
+
+NOTE_SELECTION_TABLES={'trilium_note_selection_revisions'}
+_NOTE_SELECTION_SQL=(Path(seraph_platform.__file__).parent/'migration_v70.sql').read_text()
+NOTE_SELECTION_OBJECTS={a or b for a,b in re.findall(r'CREATE (?:TABLE|TRIGGER|INDEX) (?:(?:"([^"]+)")|([A-Za-z_][A-Za-z0-9_]*))',_NOTE_SELECTION_SQL)}|{'sqlite_autoindex_trilium_note_selection_revisions_1','sqlite_autoindex_trilium_note_selection_revisions_2'}
+
+
+
+INTERPRETATION_TABLES={'assertion_interpretations'}
+_INTERPRETATION_SQL=(Path(seraph_platform.__file__).parent/'migration_v72.sql').read_text()
+INTERPRETATION_OBJECTS={a or b for a,b in re.findall(r'CREATE (?:TABLE|TRIGGER|INDEX) (?:(?:"([^"]+)")|([A-Za-z_][A-Za-z0-9_]*))',_INTERPRETATION_SQL)}|{'sqlite_autoindex_assertion_interpretations_1'}
+
+MAPPING_MULTIPLICITY_OBJECTS={'trilium_sync_map_entities'}
+
+_ALIAS_SQL=(Path(seraph_platform.__file__).parent/'migration_v79.sql').read_text()
+ALIAS_OBJECTS={a or b for a,b in re.findall(r'CREATE (?:TABLE|TRIGGER|INDEX) (?:(?:"([^"]+)")|([A-Za-z_][A-Za-z0-9_]*))',_ALIAS_SQL)}|{'sqlite_autoindex_entity_aliases_1'}
+REFRESH_INDEX_OBJECTS={'extraction_refresh_candidates','extraction_refresh_frontier'}
+ENTITY_PARENT_OBJECTS={'adjustment_entity_parent'}
+COMPOSITE_PARENT_OBJECTS={'adjustment_composite_parent'}
+KNOWLEDGE_PARENT_OBJECTS={'adjustment_knowledge_parent'}
+PARENT_LINK_OBJECTS={'adjustment_assessment_parent','adjustment_execution_parent'}|ENTITY_PARENT_OBJECTS|COMPOSITE_PARENT_OBJECTS|KNOWLEDGE_PARENT_OBJECTS
+ALIAS_TABLES={'entity_aliases'}
+
+
+
+from seraph_platform.evidence_coalescence import expected_objects as coalescence_objects,PROTECT as COALESCENCE_PROTECT
+COALESCENCE_EVIDENCE_OBJECTS=set(coalescence_objects())
+COALESCENCE_EVIDENCE_TABLES={'evidence_coalescence_derivations','evidence_coalescence_roots','evidence_coalescence_seals'}
+
+
+from seraph_platform.coalescence_adoption_schema import expected_objects as adoption_objects
+COALESCENCE_ADOPTION_OBJECTS=set(adoption_objects())
+COALESCENCE_ADOPTION_TABLES={'coalescence_adoptions','coalescence_adoption_members'}
+
+from seraph_platform.coalescence_adoption_state_schema import expected_objects as adoption_state_objects
+COALESCENCE_ADOPTION_STATE_OBJECTS=set(adoption_state_objects())
+COALESCENCE_ADOPTION_STATE_TABLES={'coalescence_adoption_states','coalescence_adoption_state_heads'}
+
+from seraph_platform.coalescence_extension_schema import expected_objects as extension_objects
+COALESCENCE_EXTENSION_OBJECTS=set(extension_objects())
+COALESCENCE_EXTENSION_TABLES={'coalescence_evidence_extensions'}
+
+from seraph_platform.coalescence_extension_lookup import expected_objects as extension_lookup_objects
+COALESCENCE_EXTENSION_LOOKUP_OBJECTS=set(extension_lookup_objects())
+
+from seraph_platform.evidence_append_scan_schema import expected_objects as append_scan_objects
+EVIDENCE_APPEND_SCAN_OBJECTS=set(append_scan_objects())
+EVIDENCE_APPEND_SCAN_TABLES={'evidence_append_scan_states'}
+
+from seraph_platform.evidence_approval_lookup import expected_objects as approval_lookup_objects
+EVIDENCE_APPROVAL_LOOKUP_OBJECTS=set(approval_lookup_objects())
+SOURCE_REVIEW_HISTORY_OBJECTS={'evidence_source_review_history_events'}
+SCOPE_CURRENT_OBJECTS={'assertions_scope_current'}
+# Explicit inventory of tables introduced after Core84. Historical migration
+# tests still compare every original business row and every newly added table.
+POST_84_TABLES={'assertion_identity_link_heads','assertion_identity_link_revisions'}|COALESCENCE_EVIDENCE_TABLES|COALESCENCE_ADOPTION_TABLES|COALESCENCE_ADOPTION_STATE_TABLES|COALESCENCE_EXTENSION_TABLES|EVIDENCE_APPEND_SCAN_TABLES
+
+def without_scope_current_lookup(connection):
+    if connection.execute("SELECT 1 FROM platform_meta WHERE key='migration_94_digest'").fetchone():
+        connection.execute('DROP INDEX assertions_scope_current')
+        connection.execute("DELETE FROM platform_meta WHERE key='migration_94_digest'")
+
+def without_source_review_history_lookup(connection):
+    without_scope_current_lookup(connection)
+    if connection.execute("SELECT 1 FROM platform_meta WHERE key='migration_93_digest'").fetchone():
+        connection.execute('DROP INDEX evidence_source_review_history_events')
+        connection.execute("DELETE FROM platform_meta WHERE key='migration_93_digest'")
+
+def without_evidence_approval_lookup(connection):
+    without_source_review_history_lookup(connection)
+    if connection.execute("SELECT 1 FROM platform_meta WHERE key='migration_92_digest'").fetchone():
+        connection.execute('DROP INDEX coalescence_extension_approval_receipts')
+        connection.execute("DELETE FROM platform_meta WHERE key='migration_92_digest'")
+
+def without_evidence_append_scan_schema(connection):
+    without_evidence_approval_lookup(connection)
+    if connection.execute("SELECT 1 FROM platform_meta WHERE key='migration_91_digest'").fetchone():
+        if connection.execute('PRAGMA foreign_keys').fetchone()[0]:raise RuntimeError('Reverse only isolated FK-off historical test copies')
+        connection.execute('DROP INDEX evidence_append_pending_events')
+        connection.execute('DROP TABLE evidence_append_scan_states')
+        connection.execute("DELETE FROM platform_meta WHERE key='migration_91_digest'")
+
+def without_coalescence_extension_lookup(connection):
+    without_evidence_append_scan_schema(connection)
+    if connection.execute("SELECT 1 FROM platform_meta WHERE key='migration_90_digest'").fetchone():
+        for name in COALESCENCE_EXTENSION_LOOKUP_OBJECTS:connection.execute('DROP INDEX '+name)
+        connection.execute("DELETE FROM platform_meta WHERE key='migration_90_digest'")
+
+def without_coalescence_extension_schema(connection):
+    without_coalescence_extension_lookup(connection)
+    if connection.execute("SELECT 1 FROM platform_meta WHERE key='migration_89_digest'").fetchone():
+        if connection.execute('PRAGMA foreign_keys').fetchone()[0]:raise RuntimeError('Reverse only isolated FK-off historical test copies')
+        connection.execute('DROP TABLE coalescence_evidence_extensions')
+        connection.execute("DELETE FROM platform_meta WHERE key='migration_89_digest'")
+
+
+def without_coalescence_adoption_state_schema(connection):
+    without_coalescence_extension_schema(connection)
+    if connection.execute("SELECT 1 FROM platform_meta WHERE key='migration_88_digest'").fetchone():
+        if connection.execute('PRAGMA foreign_keys').fetchone()[0]:raise RuntimeError('Reverse only isolated FK-off historical test copies')
+        connection.execute('DROP TABLE coalescence_adoption_state_heads')
+        connection.execute('DROP TABLE coalescence_adoption_states')
+        connection.execute("DELETE FROM platform_meta WHERE key='migration_88_digest'")
+
+
+def without_coalescence_adoption_schema(connection):
+    without_coalescence_adoption_state_schema(connection)
+    if connection.execute("SELECT 1 FROM platform_meta WHERE key='migration_87_digest'").fetchone():
+        if connection.execute('PRAGMA foreign_keys').fetchone()[0]:raise RuntimeError('Reverse only isolated FK-off historical test copies')
+        connection.execute('DROP TABLE coalescence_adoption_members')
+        connection.execute('DROP TABLE coalescence_adoptions')
+        connection.execute("DELETE FROM platform_meta WHERE key='migration_87_digest'")
+
+
+def without_coalescence_evidence_schema(connection):
+    without_coalescence_adoption_schema(connection)
+    if connection.execute("SELECT 1 FROM platform_meta WHERE key='migration_86_digest'").fetchone():
+        if connection.execute('PRAGMA foreign_keys').fetchone()[0]:raise RuntimeError('Reverse only isolated FK-off historical test copies')
+        connection.execute('DROP TRIGGER evidence_withdrawals_valid_context')
+        connection.execute('DROP VIEW active_assertion_evidence')
+        sql=(Path(seraph_platform.__file__).parent/'migration_v68.sql').read_text()
+        connection.execute('CREATE VIEW '+sql.split('CREATE VIEW ',1)[1].split(';',1)[0])
+        for name in COALESCENCE_PROTECT:connection.execute('DROP TRIGGER "'+name+'"')
+        for table in ('evidence_coalescence_seals','evidence_coalescence_roots','evidence_coalescence_derivations'):connection.execute('DROP TABLE '+table)
+        for operation in ('insert','update','delete'):
+            name='read_evidence_track_operations_'+operation
+            connection.execute('DROP TRIGGER '+name)
+            connection.execute('CREATE TRIGGER '+name+sql.split('CREATE TRIGGER '+name,1)[1].split('END;',1)[0]+'END')
+        from seraph_platform.evidence_withdrawal_schema import NATIVE_GUARD
+        connection.execute(NATIVE_GUARD)
+        connection.execute("DELETE FROM platform_meta WHERE key='migration_86_digest'")
+
+
+from seraph_platform.assertion_identity_links import expected_objects as assertion_identity_objects
+ASSERTION_IDENTITY_OBJECTS=set(assertion_identity_objects())
+ASSERTION_IDENTITY_TABLES={'assertion_identity_link_heads','assertion_identity_link_revisions'}
+
+
+def without_assertion_identity_schema(connection):
+    without_coalescence_evidence_schema(connection)
+    if connection.execute("SELECT 1 FROM platform_meta WHERE key='migration_85_digest'").fetchone():
+        if connection.execute('PRAGMA foreign_keys').fetchone()[0]:raise RuntimeError('Reverse only isolated FK-off historical test copies')
+        for name, in connection.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name IN ('assertion_identity_link_heads','assertion_identity_link_revisions')").fetchall():connection.execute('DROP TRIGGER "'+name.replace('"','""')+'"')
+        connection.execute('DROP TABLE assertion_identity_link_heads')
+        connection.execute('DROP TABLE assertion_identity_link_revisions')
+        connection.execute("DELETE FROM platform_meta WHERE key='migration_85_digest'")
+
+
+def without_knowledge_parent_schema(connection):
+    without_assertion_identity_schema(connection)
+    if connection.execute("SELECT 1 FROM platform_meta WHERE key='migration_84_digest'").fetchone():
+        if connection.execute('PRAGMA foreign_keys').fetchone()[0]:raise RuntimeError('Reverse only isolated FK-off historical test copies')
+        connection.execute('DROP INDEX adjustment_knowledge_parent')
+        connection.execute("DELETE FROM platform_meta WHERE key='migration_84_digest'")
+
+def without_composite_parent_schema(connection):
+    without_knowledge_parent_schema(connection)
+    if connection.execute("SELECT 1 FROM platform_meta WHERE key='migration_83_digest'").fetchone():
+        if connection.execute('PRAGMA foreign_keys').fetchone()[0]:raise RuntimeError('Reverse only isolated FK-off historical test copies')
+        connection.execute('DROP INDEX adjustment_composite_parent')
+        connection.execute("DELETE FROM platform_meta WHERE key='migration_83_digest'")
+
+
+def without_entity_parent_schema(connection):
+    without_composite_parent_schema(connection)
+    if connection.execute("SELECT 1 FROM platform_meta WHERE key='migration_82_digest'").fetchone():
+        if connection.execute('PRAGMA foreign_keys').fetchone()[0]:raise RuntimeError('Reverse only isolated FK-off historical test copies')
+        connection.execute('DROP INDEX adjustment_entity_parent')
+        connection.execute("DELETE FROM platform_meta WHERE key='migration_82_digest'")
+
+
+def without_adjustment_links_schema(connection):
+    without_entity_parent_schema(connection)
+    if connection.execute("SELECT 1 FROM platform_meta WHERE key='migration_81_digest'").fetchone():
+        if connection.execute('PRAGMA foreign_keys').fetchone()[0]:raise RuntimeError('Reverse only isolated FK-off historical test copies')
+        for name in sorted(PARENT_LINK_OBJECTS-ENTITY_PARENT_OBJECTS-COMPOSITE_PARENT_OBJECTS-KNOWLEDGE_PARENT_OBJECTS):connection.execute('DROP INDEX '+name)
+        connection.execute("DELETE FROM platform_meta WHERE key='migration_81_digest'")
+
+
+def without_extraction_refresh_schema(connection):
+    without_adjustment_links_schema(connection)
+    if connection.execute("SELECT 1 FROM platform_meta WHERE key='migration_80_digest'").fetchone():
+        if connection.execute('PRAGMA foreign_keys').fetchone()[0]:raise RuntimeError('Reverse only isolated FK-off historical test copies')
+        connection.execute('DROP INDEX extraction_refresh_candidates')
+        connection.execute('DROP INDEX extraction_refresh_frontier')
+        connection.execute("DELETE FROM platform_meta WHERE key='migration_80_digest'")
+
+
+def without_alias_schema(connection):
+    without_extraction_refresh_schema(connection)
+    if connection.execute("SELECT 1 FROM platform_meta WHERE key='migration_79_digest'").fetchone():
+        if connection.execute('PRAGMA foreign_keys').fetchone()[0]:raise RuntimeError('Reverse only isolated FK-off historical test copies')
+        if connection.execute("SELECT 1 FROM sources WHERE system='platform.entity-aliases/1'").fetchone():raise RuntimeError('Never remove native alias history from a historical fixture')
+        connection.execute('DROP TRIGGER entity_alias_source_index')
+        connection.execute('DROP TABLE entity_aliases')
+        connection.execute("DELETE FROM platform_meta WHERE key='migration_79_digest'")
+
+
+def without_scope_mutation_schema(connection):
+    without_alias_schema(connection)
+    if connection.execute("SELECT 1 FROM platform_meta WHERE key='migration_78_digest'").fetchone():
+        if connection.execute('PRAGMA foreign_keys').fetchone()[0]:raise RuntimeError('Reverse only isolated FK-off historical test copies')
+        connection.execute('DROP INDEX verification_resumption_events')
+        connection.execute('DROP INDEX verification_resumption_receipts')
+        connection.execute("DELETE FROM platform_meta WHERE key='migration_78_digest'")
+    if connection.execute("SELECT 1 FROM platform_meta WHERE key='migration_77_digest'").fetchone():
+        if connection.execute('PRAGMA foreign_keys').fetchone()[0]:raise RuntimeError('Reverse only isolated FK-off historical test copies')
+        for name, in connection.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND name GLOB 'scope_mutation_track_*'").fetchall():
+            connection.execute('DROP TRIGGER "'+name.replace('"','""')+'"')
+        connection.execute('DROP TABLE scope_mutation_epochs')
+        connection.execute("DELETE FROM platform_meta WHERE key='migration_77_digest'")
+
+
+def without_endpoint_review_index_schema(connection):
+    without_scope_mutation_schema(connection)
+    if connection.execute("SELECT 1 FROM platform_meta WHERE key='migration_76_digest'").fetchone():
+        if connection.execute('PRAGMA foreign_keys').fetchone()[0]:raise RuntimeError('Reverse only isolated FK-off historical test copies')
+        connection.execute('DROP INDEX endpoint_review_bindings')
+        connection.execute("DELETE FROM platform_meta WHERE key='migration_76_digest'")
+
+
+def without_native_withdrawal_schema(connection):
+    without_endpoint_review_index_schema(connection)
+    if connection.execute("SELECT 1 FROM platform_meta WHERE key='migration_75_digest'").fetchone():
+        if connection.execute('PRAGMA foreign_keys').fetchone()[0]:raise RuntimeError('Reverse only isolated FK-off historical test copies')
+        if connection.execute('''SELECT 1 FROM evidence_contribution_withdrawals w WHERE NOT EXISTS
+            (SELECT 1 FROM evidence_producer_bindings b WHERE b.contribution_id=w.contribution_id) LIMIT 1''').fetchone():
+            raise RuntimeError('Native original withdrawals cannot be downgraded to producer-only history')
+        from seraph_platform.evidence_withdrawal_schema import predecessor_schema,TABLE
+        schema=predecessor_schema();rows=connection.execute('SELECT * FROM '+TABLE).fetchall()
+        own={r[0] for r in connection.execute('SELECT name FROM sqlite_master WHERE type=\'trigger\' AND tbl_name=?',(TABLE,))}
+        connection.execute('DROP TABLE '+TABLE);connection.execute(schema[TABLE])
+        connection.executemany('INSERT INTO '+TABLE+' VALUES (?,?,?,?,?,?,?,?)',rows)
+        for name in sorted(own):connection.execute(schema[name])
+        connection.execute("DELETE FROM platform_meta WHERE key='migration_75_digest'")
+
+
+def without_review_reset_schema(connection):
+    without_native_withdrawal_schema(connection)
+    if connection.execute("SELECT 1 FROM platform_meta WHERE key='migration_74_digest'").fetchone():
+        if connection.execute('PRAGMA foreign_keys').fetchone()[0]:raise RuntimeError('Reverse only isolated FK-off historical test copies')
+        if connection.execute("SELECT 1 FROM review_revisions WHERE status='unassessed'").fetchone():raise RuntimeError('Unknown assessment markers cannot be downgraded')
+        from seraph_platform.review_reset_schema import predecessor_schema
+        schema=predecessor_schema();rows=connection.execute('SELECT * FROM review_revisions').fetchall()
+        connection.execute('DROP TABLE review_revisions');connection.execute(schema['review_revisions'])
+        connection.executemany('INSERT INTO review_revisions VALUES (?,?,?,?,?,?,?,?,?,?,?)',rows)
+        for name,sql in schema.items():
+            if sql and name not in ('review_revisions','review_heads'):connection.execute(sql)
+        connection.execute("DELETE FROM platform_meta WHERE key='migration_74_digest'")
+
+
+def without_reconciliation_index_schema(connection):
+    without_review_reset_schema(connection)
+    if connection.execute("SELECT 1 FROM platform_meta WHERE key='migration_73_digest'").fetchone():
+        connection.execute('DROP INDEX IF EXISTS evidence_task_targets')
+        original=(Path(seraph_platform.__file__).parent/'migration_v60.sql').read_text().split('CREATE INDEX evidence_task_targets',1)[1].split(';',1)[0]
+        connection.execute('CREATE INDEX evidence_task_targets'+original)
+        connection.execute("DELETE FROM platform_meta WHERE key='migration_73_digest'")
+
+
+def without_mapping_multiplicity_schema(connection):
+    without_reconciliation_index_schema(connection)
+    connection.execute('DROP TABLE IF EXISTS assertion_interpretations')
+    connection.execute("DELETE FROM platform_meta WHERE key='migration_72_digest'")
+    # Historical test copies use SQLite's default FK-off connection. Never
+    # expose this reverse fixture builder as an application downgrade path.
+    if connection.execute("SELECT 1 FROM sqlite_master WHERE name='trilium_sync_map_entities'").fetchone():
+        if connection.execute('PRAGMA foreign_keys').fetchone()[0]:
+            raise RuntimeError('Build historical schemas only on isolated FK-off test copies')
+        triggers=connection.execute("SELECT name,sql FROM sqlite_master WHERE type='trigger' AND instr(lower(sql),'trilium_sync_maps')>0").fetchall()
+        rows=connection.execute('SELECT id,scope_id,batch_id,instance_id,entity_id,note_id,revision FROM trilium_sync_maps').fetchall()
+        for name,_ in triggers:connection.execute('DROP TRIGGER "'+name.replace('"','""')+'"')
+        connection.execute('DROP TABLE trilium_sync_maps')
+        original=(Path(seraph_platform.__file__).parent/'migration_v15.sql').read_text().split('CREATE TABLE trilium_sync_baselines',1)[0]
+        connection.execute(original)
+        connection.executemany('INSERT INTO trilium_sync_maps VALUES (?,?,?,?,?,?,?)',rows)
+        for _,sql in triggers:connection.execute(sql)
+    connection.execute("DELETE FROM platform_meta WHERE key='migration_71_digest'")
+
+
+def without_note_selection_schema(connection):
+    without_mapping_multiplicity_schema(connection)
+    connection.execute('DROP TABLE IF EXISTS trilium_note_selection_revisions')
+    connection.execute("DELETE FROM platform_meta WHERE key='migration_70_digest'")
+
+
+def without_linked_reopen_schema(connection):
+    without_note_selection_schema(connection)
+    connection.execute('DROP TRIGGER IF EXISTS extraction_review_event_transition')
+    sql=(Path(seraph_platform.__file__).parent/'migration_v50.sql').read_text()
+    connection.execute('CREATE TRIGGER '+sql.split('CREATE TRIGGER ',1)[1].split('CREATE TRIGGER extraction_review_event_no_update',1)[0])
+    connection.execute("DELETE FROM platform_meta WHERE key='migration_69_digest'")
+
+
+def without_evidence_runtime_schema(connection):
+    without_linked_reopen_schema(connection)
+    connection.execute('DROP VIEW IF EXISTS active_assertion_evidence')
+    sql=(Path(seraph_platform.__file__).parent/'migration_v59.sql').read_text()
+    connection.execute('CREATE VIEW '+sql.split('CREATE VIEW ',1)[1])
+    for table in ('evidence_identity_derivations','evidence_identity_roots','evidence_identity_seals','operations'):
+        for op in ('insert','update','delete'):
+            connection.execute('DROP TRIGGER IF EXISTS read_evidence_track_'+table+'_'+op)
+    connection.execute("DELETE FROM platform_meta WHERE key='migration_68_digest'")
+
+
+def without_evidence_identity_schema(connection):
+    without_evidence_runtime_schema(connection)
+    for table in ('evidence_identity_seals','evidence_identity_roots','evidence_identity_derivations'):
+        connection.execute('DROP TABLE IF EXISTS '+table)
+    connection.execute("DELETE FROM platform_meta WHERE key='migration_67_digest'")
+
+def without_identity_review_schema(connection):
+    without_evidence_identity_schema(connection)
+    for table in ('trilium_identity_review_observations','trilium_identity_review_confirmations','trilium_identity_review_cancellations','trilium_identity_review_attempts','trilium_identity_reviews'):
+        connection.execute('DROP TABLE IF EXISTS '+table)
+    connection.execute("DELETE FROM platform_meta WHERE key='migration_66_digest'")
+
+def without_entity_redirect_schema(connection):
+    without_identity_review_schema(connection)
+    for (name,) in connection.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name IN ('entity_redirect_revisions','entity_redirect_heads')").fetchall():
+        connection.execute('DROP TRIGGER "'+name.replace('"','""')+'"')
+    connection.execute('DROP TABLE IF EXISTS entity_redirect_heads')
+    connection.execute('DROP TABLE IF EXISTS entity_redirect_revisions')
+    connection.execute("DELETE FROM platform_meta WHERE key='migration_65_digest'")
 
 def without_review_lookup_schema(connection):
+    without_entity_redirect_schema(connection)
     connection.execute('DROP INDEX IF EXISTS review_assertion_revision')
     connection.execute("DELETE FROM platform_meta WHERE key='migration_64_digest'")
 
@@ -33,7 +373,7 @@ READ_PAYLOAD_OBJECTS={'read_payload_meta','read_body_payloads','sqlite_autoindex
 
 READ_EVIDENCE_TABLES={'read_evidence_meta','read_evidence_generation','read_evidence_payloads'}
 READ_EVIDENCE_OBJECTS=READ_EVIDENCE_TABLES|{'sqlite_autoindex_read_evidence_payloads_1'}|{
-    'read_evidence_track_'+table+'_'+operation for table in ('assertion_revisions','assertion_evidence','evidence_contributions','evidence_contribution_withdrawals') for operation in ('insert','update','delete')
+    'read_evidence_track_'+table+'_'+operation for table in ('assertion_revisions','assertion_evidence','evidence_contributions','evidence_contribution_withdrawals','evidence_identity_derivations','evidence_identity_roots','evidence_identity_seals','operations') for operation in ('insert','update','delete')
 }|{'read_evidence_'+kind+'_'+operation+'_dirty' for kind in ('payload','generation') for operation in ('insert','update','delete')}
 
 def without_read_evidence_schema(connection):
@@ -124,3 +464,20 @@ def without_forgetting_schema(connection):
     connection.execute("DELETE FROM platform_meta WHERE key='migration_46_digest'")
     connection.execute("DELETE FROM platform_meta WHERE key='migration_45_digest'")
     connection.execute("DELETE FROM platform_meta WHERE key='migration_44_digest'")
+
+
+
+def assert_current_schema(case,store):
+    """Check the stored target and all declared migrations, not a class literal."""
+    case.assertEqual(store.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()[0],seraph_platform.PlatformStore.SCHEMA_VERSION)
+    root=Path(seraph_platform.__file__).parent
+    expected={f'migration_{number}_digest':hashlib.sha256((root/f'migration_v{number}.sql').read_text().encode()).hexdigest() for number in range(2,int(seraph_platform.PlatformStore.SCHEMA_VERSION)+1)}
+    actual={key:value for key,value in store.db.execute('SELECT key,value FROM platform_meta') if re.fullmatch(r'migration_[0-9]+_digest',key)}
+    case.assertEqual(actual,expected)
+    case.assertEqual(store.db.execute("SELECT value FROM platform_meta WHERE key='schema_digest'").fetchone()[0],hashlib.sha256((root/'schema.sql').read_text().encode()).hexdigest())
+
+
+
+def assert_empty_alias_table(case,store):
+    """Pre-alias upgrades add storage, never inferred or invented aliases."""
+    case.assertEqual(store.db.execute('SELECT count(*) FROM entity_aliases').fetchone()[0],0)

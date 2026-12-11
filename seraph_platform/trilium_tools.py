@@ -74,6 +74,7 @@ class TriliumTools:
             self.store._authorize(session, scope_id, 'accept')
             observation = self.mapping.get_html_observation(session, scope_id, plan_id=plan_id)
             mapping = self.mapping.get(session, scope_id, mapping_id=observation['mapping_id'])
+            self.mapping._writable(scope_id,mapping,session=session,mapping_id=observation['mapping_id'])
             if mapping['revision'] != expected_revision:
                 fail('REVISION_CONFLICT', 'Mapping baseline changed.')
             plan = self.store.db.execute('SELECT * FROM trilium_sync_plans WHERE id=? AND scope_id=?',
@@ -142,6 +143,7 @@ class TriliumTools:
     def bind_observed(self,session,scope_id,*,instance_id,entity_id,note_id,
                       configuration_revision,reason,operation_id):
         """Bind an existing managed note only after real host observation."""
+        self.adoption._context()
         from .privacy import credential_like
         from .trilium_html import decode
         instance_id=text(instance_id,'instance_id');entity_id=text(entity_id,'entity_id')
@@ -155,6 +157,7 @@ class TriliumTools:
                      configuration_revision=configuration_revision,reason=reason)
         def inputs():
             self.store._admin(session);self.store._authorize(session,scope_id,'write')
+            self.mapping._writable(scope_id,dict(entity_id=entity_id,instance_id=instance_id),session=session)
             self.adoption._existing(session,scope_id,instance_id,entity_id,note_id)
             if self.store.db.execute('SELECT 1 FROM trilium_adoptions a WHERE scope_id=? AND instance_id=? AND '
                     '(entity_id=? OR note_id=?) AND NOT EXISTS '

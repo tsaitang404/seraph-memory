@@ -38,7 +38,11 @@ class MCPTests(ServiceTests):
         self.assertEqual(status,200)
         self.assertEqual(value['result']['protocolVersion'],'2025-11-25')
         self.assertEqual(self.rpc({'jsonrpc':'2.0','method':'notifications/initialized'}),(202,None))
-        tools=self.rpc({'jsonrpc':'2.0','id':'list','method':'tools/list'})[1]['result']['tools']
+        tools=[];cursor=None
+        while True:
+            page=self.rpc({'jsonrpc':'2.0','id':'list','method':'tools/list','params':{} if cursor is None else {'cursor':cursor}})[1]['result']
+            tools+=page['tools'];cursor=page.get('nextCursor')
+            if cursor is None:break
         self.assertIn('memory_search',[t['name'] for t in tools])
         value=self.rpc({'jsonrpc':'2.0','id':3,'method':'tools/call','params':{
             'name':'memory_search','arguments':{'scope_id':self.scope,'query':'memory'}}})[1]
@@ -246,6 +250,12 @@ class MCPTests(ServiceTests):
         self.assertFalse(created['isError']);key=json.loads(created['content'][0]['text'])['cache_id']
         denied=tool('source_record',system='memory.l1/1',external_id=key,content='Bypass cache version',operation_id='bypass')
         self.assertTrue(denied['isError']);self.assertEqual(denied['content'][0]['text'],'CACHE_MANAGED')
+        pending=tool('memory_cache_compress_run_one');self.assertFalse(pending['isError'])
+        self.assertEqual(json.loads(pending['content'][0]['text'])['reason'],'EXTRACTION_INCOMPLETE')
+        from test_extraction import FixtureLanguage
+        self.service.extraction.transport=FixtureLanguage()
+        extracted=tool('extraction_run_one');self.assertFalse(extracted['isError'])
+        self.assertEqual(json.loads(extracted['content'][0]['text'])['state'],'succeeded')
         compressed=tool('memory_cache_compress_run_one');self.assertFalse(compressed['isError'])
         result=json.loads(tool('memory_cache_get',cache_id=key)['content'][0]['text'])
         self.assertEqual(result['content_origin'],'model_candidate')

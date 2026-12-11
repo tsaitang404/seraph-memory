@@ -248,7 +248,10 @@ class PromotionTests(RetrievalTests):
         ModelConfiguration(self.store).configure(self.admin,self.scope,values=configuration(),expected_revision=0,reason='Synthetic compression',operation_id='model')
         cache=MemoryCache(self.store,transport=CompressionFixture())
         created=cache.create(self.admin,self.scope,name='memory/WORK.md',content='Keep this decision. '+('Transient detail. '*12),capacity_chars=100,operation_id='cache')
-        cache.run_one(self.admin,self.scope)
+        from seraph_platform.extraction import Extraction
+        from test_extraction import FixtureLanguage
+        self.assertEqual(Extraction(self.store,transport=FixtureLanguage()).run_one(self.admin,self.scope)['state'],'succeeded')
+        self.assertEqual(cache.run_one(self.admin,self.scope)['state'],'succeeded')
         summary=cache.get(self.admin,self.scope,created['cache_id'])
         source={'source_id':summary['source_id'],'revision':summary['source_revision']}
         self.store.create_assertion(self.admin,self.scope,body=self.body,source_id=source['source_id'],source_revision=source['revision'],operation_id='attach-derived')

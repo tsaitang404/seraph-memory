@@ -18,9 +18,13 @@ class LegacyEntityTools:
                 fail('MAPPING_INTEGRITY','An integer entity must resolve to exactly one existing entity.')
             native=mapping['targets'][0]['id']
             entity=self.store.get_entity(session,scope_id,native)
-            return dict(entity_id=entity_id,native_entity_id=native,entity_revision=entity['current_revision'],
+            result=dict(entity_id=entity_id,native_entity_id=native,entity_revision=entity['current_revision'],
                 name=entity['name'],description=entity['description'],entity_type=entity['type_key'],
                 identity_only=True,retrieval_approved=False)
+            target=mapping['targets'][0]
+            if target.get('requires_identity_review'):
+                result.update(canonical_entity_id=target['canonical_id'],canonical_entity_revision=target['canonical_revision'],entity_resolution=target['entity_resolution'],requires_identity_review=True,legacy_edit_blocked=True)
+            return result
 
     def retype(self,session,scope_id,*,instance_id,entity_id,entity_type,expected_revision,reason,operation_id):
         instance_id=text(instance_id,'instance_id');entity_type=text(entity_type,'entity_type',100)
@@ -33,6 +37,7 @@ class LegacyEntityTools:
             expected_revision=expected_revision,reason=reason)
         def apply():
             entity=self.get(session,scope_id,instance_id=instance_id,entity_id=entity_id)
+            if entity.get('legacy_edit_blocked'):fail('CANONICAL_IDENTITY_REVIEW_REQUIRED','Legacy entity redirects; review the canonical identity before editing.')
             result=self.store.retype_entity(session,scope_id,entity['native_entity_id'],type_key=entity_type,
                 expected_revision=expected_revision,reason=reason,
                 operation_id='legacy-entity-retype:'+digest(operation_id))

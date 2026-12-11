@@ -346,11 +346,17 @@ class LegacyFactTools:
                     'semantic_analysis_performed':False,'absence_proves_consistency':False,
                     'new_or_corrected_facts_examined':False,'automatic_changes':False}
             eligible={row['assertion_id']:row for row in Retrieval(self.store)._eligible(session,scope_id,'L2',None)}
-            targets=set()
+            from .entity_redirects import EntityRedirects
+            resolver=EntityRedirects(self.store);resolutions={}
+            def canonical(key):
+                if key not in resolutions:resolutions[key]=resolver._resolve_in_snapshot(scope_id,key)
+                return resolutions[key]['canonical_id']
+            targets=set();query_ids=set()
             for name in wanted:
                 matches=[row['id'] for row in self.store.db.execute('SELECT e.id,r.name FROM entities e JOIN entity_revisions r ON r.entity_id=e.id AND r.revision=e.current_revision WHERE e.scope_id=?',(scope_id,)) if normalized(row['name'])==normalized(name)]
-                if len(matches)!=1:fail('LEGACY_ENTITY_AMBIGUOUS' if matches else 'NOT_FOUND','Use one unambiguous existing entity.')
-                targets.add(matches[0])
+                canonical_matches={canonical(key) for key in matches}
+                if len(canonical_matches)!=1:fail('LEGACY_ENTITY_AMBIGUOUS' if matches else 'NOT_FOUND','Use one unambiguous existing entity.')
+                query_ids.update(matches);targets.update(canonical_matches)
             adjacent=set(targets)
             if action=='related':
                 # Expand exactly one hop from the original target set. Only
@@ -359,6 +365,7 @@ class LegacyFactTools:
                 for row in eligible.values():
                     body=row['body'];left=body.get('subject_id');right=body.get('object_entity_id')
                     if not left or not right or not body.get('predicate'):continue
+                    left,right=canonical(left),canonical(right)
                     if left in targets:adjacent.add(right)
                     if right in targets:adjacent.add(left)
             results=[]
@@ -379,6 +386,7 @@ class LegacyFactTools:
                 linked={row[0] for row in self.store.db.execute('SELECT entity_id FROM legacy_fact_entity_links WHERE batch_id=? AND assertion_id IN ('+','.join('?' for _ in refs)+')',
                     (batch['id'],*(ref['assertion_id'] for ref in refs)))} if historical else set()
                 for row in rows:linked.update(value for key,value in row['body'].items() if key in ('subject_id','object_entity_id'))
+                if wanted:linked={canonical(key) for key in linked}
                 if action=='related':
                     if not adjacent.intersection(linked):continue
                 elif targets and not targets<=linked:continue
@@ -395,9 +403,23 @@ class LegacyFactTools:
             else:
                 results.sort(key=lambda row:(-row['score'],row['fact_id']))
                 selected=results[:limit];total=len(results)
+            from .retrieval_identity import annotate_page,entity_reviews
+            for fact in selected:
+                rows=[self.store.get_assertion(session,scope_id,key,rev) for key,rev in fact['native_revisions'].items()]
+                annotations=annotate_page(self.store,scope_id,rows,session=session)
+                reviews=[{'assertion_id':row['assertion_id'],'revision':row['revision'],'entity_resolution':row['entity_resolution']} for row in annotations if row.get('requires_identity_review')]
+                linked={row[0] for row in self.store.db.execute('SELECT entity_id FROM legacy_fact_entity_links WHERE batch_id=? AND assertion_id IN ('+','.join('?' for _ in rows)+')',
+                    (batch['id'],*(row['assertion_id'] for row in rows)))} if rows and fact['legacy_metadata_only'] else set()
+                entities=entity_reviews(self.store,scope_id,linked)
+                if reviews:fact['assertion_identity_reviews']=reviews
+                if entities:fact['entity_identity_reviews']=entities
+                if reviews or entities:fact['requires_identity_review']=True
             if len(json.dumps(selected,ensure_ascii=False).encode())>750000:
                 fail('LEGACY_RESPONSE_TOO_LARGE','Reduce the result limit; complete facts are never truncated.')
             key='facts' if action=='list' else 'results'
-            return {key:selected,'count':len(selected),'total':total,
+            result={key:selected,'count':len(selected),'total':total,
                 'method':'structural_one_hop_legacy_projection' if action=='related' else 'lexical_legacy_projection',
                 'historical_trust_is_not_confidence':True,'write_compatibility':False}
+            query_reviews=[resolutions[key] for key in sorted(query_ids) if resolutions[key]['redirected']]
+            if query_reviews:result['query_entity_identity_reviews']=query_reviews
+            return result

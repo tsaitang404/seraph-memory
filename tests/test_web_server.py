@@ -14,6 +14,34 @@ from seraph_platform.web_server import website,COOKIE
 
 
 class WebsiteTests(unittest.TestCase):
+    def test_authenticated_cross_version_propagation_preserves_csrf_boundary(self):
+        from seraph_platform.extraction import Extraction
+        from seraph_platform.evidence_inheritance import EvidenceInheritance
+        from seraph_platform.models import ModelConfiguration
+        from test_model_transport import configuration
+        from test_extraction import FixtureLanguage
+        entities=[self.store.create_entity(self.owner,self.scope,namespace='web-propagation',external_key=str(n),type_key='host',name='Synthetic',operation_id='web-propagation-entity-'+str(n))['entity_id'] for n in range(3)]
+        source=self.store.record_source(self.owner,self.scope,system='L1',external_id='web-propagation',content='Synthetic propagation evidence.',operation_id='web-propagation-source')
+        ModelConfiguration(self.store).configure(self.owner,self.scope,values=configuration(),expected_revision=0,reason='Synthetic',operation_id='web-propagation-model')
+        transport=FixtureLanguage();transport.mode='structured';extraction=Extraction(self.store,transport=transport)
+        extraction.enqueue(self.owner,self.scope,source_id=source['source_id'],source_revision=1,model_revision=1,entity_ids=entities[:2])
+        key=extraction.run_one(self.owner,self.scope)['result']['ingested'][0]['assertion_id']
+        root=self.store.db.execute('SELECT id FROM evidence_contributions WHERE assertion_id=?',(key,)).fetchone()[0]
+        api=EvidenceInheritance(self.store);plan=api.plan(self.owner,self.scope,assertion_id=key,from_revision=1)
+        body=self.store.get_assertion(self.owner,self.scope,key)['body']
+        with self.store.transaction(),api.capture(self.owner,self.scope,operation_id='web-propagation-register',reason='Synthetic') as frame:
+            self.store.revise_assertion(self.owner,self.scope,key,body={**body,'subject_id':entities[2]},source_id=source['source_id'],source_revision=1,expected_revision=1,reason='Synthetic',operation_id='web-propagation-child')
+            child=self.store.db.execute("SELECT id FROM evidence_contributions WHERE operation_id='web-propagation-child'").fetchone()[0];frame.register(plan,contribution_id=child)
+        token,csrf=self.login()
+        def call(name,args,anti_csrf=csrf):return self.request('/api/call',{'name':name,'arguments':{'scope_id':self.scope,**args}},token=token,csrf=anti_csrf)
+        status,raw,_=call('evidence_propagation_preview',{'contribution_id':root});self.assertEqual(status,200);plan=json.loads(raw)['result']
+        args=dict(contribution_id=root,preview_digest=plan['preview_digest'],reason='Synthetic correction',operation_id='web-propagation-apply',confirm_withdraw=True)
+        self.assertNotEqual(call('evidence_propagation_apply',args,anti_csrf='invalid')[0],200)
+        self.assertFalse(self.store.db.execute('SELECT 1 FROM evidence_contribution_withdrawals WHERE contribution_id=?',(root,)).fetchone())
+        status,raw,_=call('evidence_propagation_apply',args);self.assertEqual(status,200);receipt=json.loads(raw)['result'];self.assertTrue(receipt['withdrawn'])
+        self.assertEqual(json.loads(call('evidence_propagation_apply',args)[1])['result'],receipt);self.assertEqual(transport.calls,1)
+        self.assertEqual(self.request('/evidence-propagation-ui.mjs')[0],200)
+
     def test_authenticated_evidence_contribution_preview_and_withdrawal(self):
         from seraph_platform.extraction import Extraction
         from seraph_platform.models import ModelConfiguration
@@ -297,6 +325,24 @@ class WebsiteTests(unittest.TestCase):
     def test_anonymous_assets_do_not_include_knowledge(self):
         status,body,headers=self.request('/');self.assertEqual(status,200);self.assertIn(b'login-form',body)
         self.assertEqual(headers['Cache-Control'],'no-store');self.assertIn("frame-ancestors 'none'",headers['Content-Security-Policy'])
+        status,body,headers=self.request('/entity-name-aliases.mjs');self.assertEqual(status,200)
+        self.assertIn(b'prepareEntityNameAliases',body);self.assertIn('javascript',headers['Content-Type'])
+        status,body,headers=self.request('/adjustment-settings.mjs');self.assertEqual(status,200)
+        self.assertIn(b'renderAdjustmentSettings',body);self.assertIn('javascript',headers['Content-Type'])
+        status,body,headers=self.request('/knowledge-lock-session.mjs');self.assertEqual(status,200)
+        self.assertIn(b'prepareKnowledgeLock',body);self.assertIn('javascript',headers['Content-Type'])
+        status,body,headers=self.request('/adjustment-tasks-ui.mjs');self.assertEqual(status,200)
+        self.assertIn(b'renderAdjustmentTasks',body);self.assertIn('javascript',headers['Content-Type'])
+        status,body,headers=self.request('/adjustment-stages-ui.mjs');self.assertEqual(status,200)
+        self.assertIn(b'renderAdjustmentStages',body);self.assertIn('javascript',headers['Content-Type'])
+        status,body,headers=self.request('/composite-history-ui.mjs');self.assertEqual(status,200)
+        self.assertIn(b'renderCompositeHistory',body);self.assertIn('javascript',headers['Content-Type'])
+        status,body,headers=self.request('/knowledge-history-ui.mjs');self.assertEqual(status,200)
+        self.assertIn(b'renderKnowledgeHistory',body);self.assertIn('javascript',headers['Content-Type'])
+        status,body,headers=self.request('/entity-change-history-ui.mjs');self.assertEqual(status,200)
+        self.assertIn(b'renderEntityChangeHistory',body);self.assertIn('javascript',headers['Content-Type'])
+        status,body,headers=self.request('/adjustment-scans-ui.mjs');self.assertEqual(status,200)
+        self.assertIn(b'renderAdjustmentScans',body);self.assertIn('javascript',headers['Content-Type'])
         for path in ('/api/session','/api/scopes','/api/tools','/api/overview','/api/entities?scope='+self.scope):self.assertEqual(self.request(path)[0],401)
     def test_authenticated_hybrid_search_requires_csrf_and_explicit_semantic_request(self):
         from seraph_platform.models import ModelConfiguration
@@ -424,7 +470,7 @@ class WebsiteTests(unittest.TestCase):
         self.assertEqual(self.request('/api/call',payload)[0],401)
 
     def test_l1_processing_assets_and_authenticated_full_workbench(self):
-        for path in ('/hybrid-search-ui.mjs','/link-correction-ui.mjs','/resident-policy-ui.mjs','/resident-ui.mjs','/pins-ui.mjs','/context-ui.mjs','/extraction-ui.mjs','/verification-ui.mjs','/predicate-settings.mjs','/recovery-ui.mjs','/knowledge-withdrawal.mjs','/knowledge-ui.mjs','/plugins-ui.mjs','/profiles-ui.mjs','/settings-ui.mjs','/processing-ui.mjs','/app.js'):
+        for path in ('/evidence-propagation-ui.mjs','/hybrid-search-ui.mjs','/link-correction-ui.mjs','/resident-policy-ui.mjs','/resident-ui.mjs','/pins-ui.mjs','/context-ui.mjs','/extraction-ui.mjs','/historical-review-ui.mjs','/verification-ui.mjs','/predicate-settings.mjs','/recovery-ui.mjs','/knowledge-withdrawal.mjs','/knowledge-ui.mjs','/knowledge-admission-ui.mjs','/entity-merge-ui.mjs','/endpoint-review-selection-ui.mjs','/split-endpoint-review-ui.mjs','/quarantine-ui.mjs','/plugins-ui.mjs','/profiles-ui.mjs','/settings-ui.mjs','/processing-ui.mjs','/app.js'):
             status,body,_=self.request(path);self.assertEqual(status,200);self.assertNotIn(b'fictional-cache-content',body)
         from seraph_platform.cache import MemoryCache
         created=MemoryCache(self.store).create(self.owner,self.scope,name='memory/FICTIONAL.md',content='fictional-cache-content',auto_compress=False,operation_id='web-fixture')

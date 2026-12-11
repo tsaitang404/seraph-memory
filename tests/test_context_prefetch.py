@@ -77,3 +77,53 @@ class ContextPrefetchTests(unittest.TestCase):
             for values in [{'context_prefetch':'yes'},{'context_budget_chars':False},{'context_budget_chars':100001}]:
                 with self.assertRaises(ClientError):register(ctx,{**base,**values})
         self.assertFalse((home/'not-read.json').exists())
+
+    def redirected_pin(self,summary=False):
+        from seraph_platform.context_pins import ContextPins
+        from seraph_platform.entity_redirects import EntityRedirects
+        f=self.f;ids=[]
+        for n in range(2):ids.append(f.store.create_entity(f.admin,f.scope,namespace='prefetch-id',external_key=str(n),type_key='host',name='Synthetic host',operation_id='prefetch-host-'+str(n))['entity_id'])
+        fact,source=f.add('memory stable identity',subject_id=ids[0],predicate='state',object_value={'type':'string','value':'ready'})
+        f.store.accept(f.admin,f.scope,fact['assertion_id'],assertion_revision=1,expected_assertion_revision=1,expected_acceptance_revision=0,reason='Synthetic acceptance',operation_id='prefetch-identity-accept')
+        ref={'assertion_id':fact['assertion_id'],'assertion_revision':1,'acceptance_revision':1}
+        ContextPins(f.store).set(f.agent,f.scope,references=[ref],expected_revision=1,reason='Synthetic identity pin',operation_id='prefetch-identity-pin')
+        if summary:self.h.enqueue(expected_pin_revision=2);self.assertEqual(self.h.process()['state'],'succeeded')
+        with f.store.transaction():
+            EntityRedirects(f.store)._append_in_transaction(f.admin,f.scope,source_id=ids[0],target_id=ids[1],state='active',expected_redirect_revision=0,expected_source_revision=1,expected_target_revision=1,reason='Synthetic identity',operation_id='prefetch-identity')
+        return ids,ref
+
+    def test_identity_reviewed_l3_and_summary_reach_prefetch_without_trust_transfer(self):
+        ids,ref=self.redirected_pin(summary=True);p=self.provider(context_prefetch=True)
+        before=self.f.store.db.total_changes;calls=self.h.model.calls;block=p.prefetch('nonmatching')
+        self.assertTrue(block);packet=json.loads(block[block.index('{'):]);item=packet['items'][0]
+        self.assertEqual(item['section'],'resident_summary');self.assertTrue(item['needs_verification']);self.assertEqual(item['identity_reviews'][0]['knowledge_reference'],ref)
+        self.assertFalse(item['independent_evidence']);self.assertEqual(self.h.model.calls,calls);self.assertEqual(before,self.f.store.db.total_changes)
+
+    def test_identity_warning_contract_rejects_malformed_or_unmarked_l3(self):
+        self.redirected_pin();real=self.client.call('memory_context_build',{'task':'nonmatching','include_profile':False,'include_resident_summary':True,'budget_chars':4000,'knowledge_limit':5})
+        self.assertTrue(prefetch(self.client,'nonmatching',4000))
+        mutations=[lambda i:i.update(needs_verification=False),lambda i:i.pop('entity_resolution'),lambda i:i.pop('requires_identity_review'),
+            lambda i:i['entity_resolution'].update(identity_verification_transferred=True),lambda i:i['entity_resolution'].update(assertion_body_rewritten=True),
+            lambda i:i['entity_resolution']['endpoints']['subject_id'].update(path=[]),lambda i:i['entity_resolution']['endpoints']['subject_id'].update(canonical_revision=True),
+            lambda i:i['entity_resolution']['endpoints']['subject_id']['path'][0].update(target_id='wrong')]
+        for mutation in mutations:
+            value=copy.deepcopy(real);mutation(value['items'][0])
+            class Fake:
+                scope_id=self.f.scope
+                def call(_,name,args):return value
+            self.assertEqual(prefetch(Fake(),'nonmatching',4000),'')
+
+    def test_summary_identity_warnings_bind_only_exact_citations(self):
+        self.redirected_pin(summary=True)
+        real=self.client.call('memory_context_build',{'task':'nonmatching','include_profile':False,'include_resident_summary':True,'budget_chars':4000,'knowledge_limit':5})
+        mutations=[lambda i:i.update(needs_verification=False),lambda i:i.pop('requires_identity_review'),lambda i:i.update(identity_reviews=[]),
+            lambda i:i['identity_reviews'][0]['knowledge_reference'].update(assertion_id='other'),
+            lambda i:i['identity_reviews'][0]['knowledge_reference'].update(assertion_revision=True),
+            lambda i:i['identity_reviews'].append(copy.deepcopy(i['identity_reviews'][0])),
+            lambda i:i['identity_reviews'][0]['entity_resolution'].update(identity_verification_transferred=True)]
+        for mutation in mutations:
+            value=copy.deepcopy(real);mutation(value['items'][0])
+            class Fake:
+                scope_id=self.f.scope
+                def call(_,name,args):return value
+            self.assertEqual(prefetch(Fake(),'nonmatching',4000),'')

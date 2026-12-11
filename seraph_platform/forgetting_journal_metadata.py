@@ -65,5 +65,5 @@ def validate(snapshot):
     for edge in graph['edges']:
         if set(edge)!={'parent_source_id','parent_source_revision','child_source_id','child_source_revision','kind'}:raise ValueError()
         _id(edge['parent_source_id']);_id(edge['child_source_id']);_int(edge['parent_source_revision'],1);_int(edge['child_source_revision'],1)
-        if edge['kind'] not in ('attestation','l1_archive','l1_compression','legacy_ingress','l1_restore'):raise ValueError()
+        if edge['kind'] not in ('attestation','l1_archive','l1_compression','legacy_ingress','l1_restore','l1_append'):raise ValueError()
         if (edge['parent_source_id'],edge['parent_source_revision']) not in pairs or (edge['child_source_id'],edge['child_source_revision']) not in pairs:raise ValueError()

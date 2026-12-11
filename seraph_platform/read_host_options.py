@@ -2,6 +2,10 @@
 
 
 def add_arguments(parser):
+    parser.add_argument('--enable-native-numeric',action='store_true',
+        help='Explicitly use the packaged native numeric kernel; fails if unavailable. Does not enable numeric caching or change knowledge gates. Capacity remains unverified.')
+    parser.add_argument('--enable-staged-semantic-reads',action='store_true',
+        help='Experimental model preparation outside transactions followed by native read-only snapshots; requires read connections. Capacity remains unverified.')
     parser.add_argument('--enable-prepared-bodies',action='store_true',
         help='Opt in to certified L2 body hints with canonical fallback; requires read connections, starts no maintenance.')
     parser.add_argument('--enable-l2-source-refresh',action='store_true',
@@ -9,8 +13,18 @@ def add_arguments(parser):
 
 
 def options(parser,args):
+    if args.enable_staged_semantic_reads and not args.read_connections:
+        parser.error('Staged semantic reads require --read-connections 1..10.')
     if (args.enable_prepared_bodies or args.enable_l2_source_refresh) and not args.read_connections:
         parser.error('Derived L2 reads require --read-connections 1..10.')
     if args.enable_l2_source_refresh and args.enable_lexical_index:
         parser.error('--enable-l2-source-refresh cannot be combined with --enable-lexical-index.')
-    return dict(prepared_bodies=args.enable_prepared_bodies,l2_source_refresh=args.enable_l2_source_refresh)
+    kernel=None
+    if args.enable_native_numeric:
+        if getattr(args,'action','serve')!='serve':
+            parser.error('Native numeric settings apply only to serve.')
+        from .numeric_kernel import NativeNumericKernel
+        try:kernel=NativeNumericKernel()
+        except ValueError as exc:parser.error(str(exc))
+    return dict(prepared_bodies=args.enable_prepared_bodies,l2_source_refresh=args.enable_l2_source_refresh,
+                staged_semantic_reads=args.enable_staged_semantic_reads,vector_numeric_kernel=kernel)

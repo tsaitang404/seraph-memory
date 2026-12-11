@@ -106,15 +106,17 @@ class HermesAdapterTests(unittest.TestCase):
 
     def test_verification_tools_over_http_preserve_proposal_and_permission_boundary(self):
         f=self.fixture;self.provider.initialize('verification-session')
-        self.assertIn('seraph_verification_context',self.provider.system_prompt_block())
+        self.assertNotIn('seraph_verification_context',self.provider.system_prompt_block())
         source=self.call('source_record',system='fixture',external_id='verification',content='Fictional archived evidence',operation_id='verification-source')
         fact=self.call('assertion_create',body={'text':'Fictional claim'},source_id=source['source_id'],source_revision=1,operation_id='verification-claim')
         feedback=self.call('knowledge_feedback',assertion_id=fact['assertion_id'],assertion_revision=1,kind='uncertain',reason='Inspect evidence',operation_id='verification-feedback')
         listed=self.call('verification_list',assertion_id=fact['assertion_id'],stage='verify',state='queued',limit=1)
         self.assertEqual(listed['items'][0]['id'],feedback['verification_job_id'])
         self.assertFalse(listed['current_inputs_checked'])
-        self.assertEqual(json.loads(self.provider.handle_tool_call('seraph_verification_claim',{})),{'error':'CLIENT_REMOTE_ERROR'})
+        self.assertEqual(json.loads(self.provider.handle_tool_call('seraph_verification_claim',{})),{'error':'CLIENT_UNKNOWN_TOOL'})
         f.store.set_grants(f.owner,f.agent.principal_id,f.scope,['read','write','work'])
+        self.provider.initialize('verification-session')
+        self.assertIn('seraph_verification_context',self.provider.system_prompt_block())
         job=self.call('verification_claim')
         self.assertEqual(job['id'],feedback['verification_job_id'])
         context=self.call('verification_context',job_id=job['id'])
@@ -129,6 +131,12 @@ class HermesAdapterTests(unittest.TestCase):
         self.assertEqual(self.call('knowledge_review_get',assertion_id=fact['assertion_id'])['status'],'needs_review')
         self.assertEqual(self.call('memory_search',query='Fictional')['total'],0)
         self.assertEqual(f.store.db.execute('SELECT count(*) FROM acceptances').fetchone()[0],0)
+
+        f.store.set_grants(f.owner,f.agent.principal_id,f.scope,['read','write'])
+        self.assertEqual(json.loads(self.provider.handle_tool_call('seraph_verification_claim',{})),{'error':'CLIENT_REMOTE_ERROR'})
+        self.provider.initialize('verification-session')
+        self.assertNotIn('seraph_verification_context',self.provider.system_prompt_block())
+        self.assertEqual(json.loads(self.provider.handle_tool_call('seraph_verification_claim',{})),{'error':'CLIENT_UNKNOWN_TOOL'})
 
     def test_expired_session_reinitialization_fails_closed(self):
         self.assertTrue(self.provider.is_available())

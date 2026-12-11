@@ -6,7 +6,7 @@ models, jobs and normal graph projections must respect the same current state.
 from .core import fail,text,digest,revision
 from .privacy import credential_like
 
-JOB_KINDS=('knowledge.embed','knowledge.verify','knowledge.adjudicate')
+JOB_KINDS=('knowledge.embed','knowledge.verify','knowledge.adjudicate','knowledge.reconcile')
 
 
 def withdrawn(store,scope,assertion):
@@ -17,8 +17,23 @@ def supersede_jobs(store,scope,assertion):
     # Trusted Core effect in the acceptance transaction, not a second command
     # or permission to cancel unrelated shared-source/bulk operations.
     return store.db.execute("""UPDATE jobs SET state='superseded',fencing_token=fencing_token+1,lease_until=NULL,updated_at=?
-        WHERE scope_id=? AND kind IN ('knowledge.embed','knowledge.verify','knowledge.adjudicate')
+        WHERE scope_id=? AND kind IN ('knowledge.embed','knowledge.verify','knowledge.adjudicate','knowledge.reconcile')
         AND state IN ('queued','running','retry_wait') AND json_extract(payload_json,'$.assertion_id')=?""",(store.clock(),scope,assertion)).rowcount
+
+
+def supersede_revision_jobs(store,scope,assertion,version):
+    """Internal exact-version fence; unversioned direct jobs cannot prove safety."""
+    if not store.db.in_transaction or store._transaction_token is None:
+        fail('JOB_FENCE_CONTEXT','Fence knowledge work inside its authorized transaction.')
+    revision(version)
+    return store.db.execute("""UPDATE jobs SET state='superseded',fencing_token=fencing_token+1,lease_until=NULL,updated_at=?
+        WHERE scope_id=? AND state IN ('queued','running','retry_wait')
+        AND kind IN ('knowledge.embed','knowledge.verify','knowledge.adjudicate','knowledge.reconcile')
+        AND json_extract(payload_json,'$.assertion_id')=?
+        AND (CASE WHEN kind='knowledge.embed' THEN coalesce(json_extract(payload_json,'$.assertion_revision'),json_extract(payload_json,'$.expected_assertion_revision'))
+             ELSE json_extract(payload_json,'$.assertion_revision') END = ?
+          OR CASE WHEN kind='knowledge.embed' THEN coalesce(json_extract(payload_json,'$.assertion_revision'),json_extract(payload_json,'$.expected_assertion_revision'))
+             ELSE json_extract(payload_json,'$.assertion_revision') END IS NULL)""",(store.clock(),scope,assertion,version)).rowcount
 
 
 class KnowledgeLifecycle:
@@ -43,7 +58,7 @@ class KnowledgeLifecycle:
         refs=sorted({(r['source_id'],r['source_revision']) for r in record['evidence']+accepted['evidence']})
         entities=sorted({v for item in (record,accepted) for v in (item['body'].get('subject_id'),item['body'].get('object_entity_id')) if v})
         jobs=dict(self.store.db.execute("""SELECT state,count(*) FROM jobs WHERE scope_id=?
-            AND kind IN ('knowledge.embed','knowledge.verify','knowledge.adjudicate')
+            AND kind IN ('knowledge.embed','knowledge.verify','knowledge.adjudicate','knowledge.reconcile')
             AND state IN ('queued','running','retry_wait') AND json_extract(payload_json,'$.assertion_id')=? GROUP BY state""",(scope,assertion)))
         maps=0
         for entity in entities:maps+=self.store.db.execute('SELECT count(*) FROM trilium_sync_maps WHERE scope_id=? AND entity_id=?',(scope,entity)).fetchone()[0]

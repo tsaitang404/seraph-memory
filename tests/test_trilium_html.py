@@ -4,7 +4,7 @@ import re
 import unittest
 import uuid
 from seraph_platform.client import ClientError
-from seraph_platform.trilium_html import compose,decode,rewrite
+from seraph_platform.trilium_html import compose,decode,rewrite,rewrite_identity
 
 
 class TriliumHTMLTests(unittest.TestCase):
@@ -93,6 +93,7 @@ class TriliumHTMLTests(unittest.TestCase):
         result = rewrite(raw,changed)
         self.assertTrue(result.startswith(raw))
         self.assertEqual(decode(result).document,changed)
+        self.assertEqual(decode(result).manual_html,decode(raw).manual_html)
         changed['assertions'] = {}
         with self.assertRaises(ClientError) as caught:
             rewrite(raw,changed)
@@ -104,6 +105,21 @@ class TriliumHTMLTests(unittest.TestCase):
         changed['assertions'][self.assertion]['body']['qualifiers']['enabled'] = 1
         result = decode(rewrite(raw,changed)).document
         self.assertEqual(json.dumps(result,sort_keys=True),json.dumps(changed,sort_keys=True))
+
+    def test_explicit_identity_rewrite_preserves_interleaved_opaque_html_and_links(self):
+        raw=compose(self.document,manual_html=self.manual)
+        raw=raw.replace('</figure><figure', '</figure><p><a href="#root/manualNote">Between blocks</a></p><figure',1)
+        target=copy.deepcopy(self.document);target['entity_id']=self.target
+        target['entity']['name']='Reviewed canonical host'
+        target['assertions'][self.assertion]['body']['subject_id']=self.target
+        before=decode(raw);changed=rewrite_identity(raw,target,expected_entity_id=self.entity);after=decode(changed)
+        self.assertEqual(after.document,target);self.assertEqual(after.manual_html,before.manual_html)
+        self.assertTrue(changed.endswith(self.manual))
+        with self.assertRaises(ClientError):rewrite(raw,target)
+        with self.assertRaises(ClientError):rewrite_identity(raw,target,expected_entity_id=self.target)
+        target['assertions']={}
+        with self.assertRaises(ClientError) as error:rewrite_identity(raw,target,expected_entity_id=self.entity)
+        self.assertEqual(error.exception.code,'TRILIUM_BLOCK_REMOVAL_REQUIRES_REVIEW')
 
 
 if __name__ == '__main__':

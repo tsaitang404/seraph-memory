@@ -252,3 +252,23 @@ class HttpSourceRefreshBenchmarkTests(unittest.TestCase):
             self.assertTrue(report['unauthenticated_rejected']);self.assertFalse(report['capacity_gate_passed'])
             stats=report['source_refresh_statistics'];self.assertEqual(len(stats),1);self.assertEqual(stats[0]['refreshes'],2)
             self.assertEqual(stats[0]['entries'],1);self.assertLessEqual(stats[0]['accounted_bytes'],stats[0]['max_bytes'])
+
+    def test_pending_sharing_probe_preserves_l3_and_independent_canonical_results(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'artifacts/retrieval-capacity') as folder:
+            output=Path(folder)/'sharing.json'
+            result=self.invoke(output,'--rows','110','--entities','10','--readers','4','--repeats','2',
+                '--cases','L2_broad,L3_broad','--execution-slots','1','--prepared-bodies','--l2-source-refresh','--coalesce-pending-reads')
+            self.assertEqual(result.returncode,0,result.stderr);report=json.loads(output.read_text())
+            self.assertTrue(report['coalesce_pending_reads']);self.assertTrue(report['all_responses_match_canonical'])
+            for case in report['results'].values():
+                self.assertEqual(case['result_total'],110);self.assertEqual(case['successful_samples'],8)
+                self.assertTrue(case['cold_read']['matches_canonical'])
+            self.assertTrue(report['inventory_unchanged']);self.assertEqual(report['database_writes_during_reads'],0)
+            self.assertFalse(report['capacity_gate_passed'])
+
+    def test_pending_sharing_requires_native_refresh_and_positive_execution_slots(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'artifacts/retrieval-capacity') as folder:
+            for index,options in enumerate(([],['--l2-source-refresh'],['--execution-slots','1'])):
+                output=Path(folder)/(str(index)+'.json')
+                result=self.invoke(output,'--coalesce-pending-reads',*options)
+                self.assertEqual(result.returncode,2);self.assertFalse(output.exists())

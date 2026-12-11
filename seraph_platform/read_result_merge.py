@@ -1,6 +1,6 @@
 """Pure sorted result replacement; never publishes a newer snapshot."""
 from dataclasses import dataclass,replace
-import hashlib,json,sys
+import hashlib,json,sys,uuid
 from .retrieval_projection import _Projection,ProjectionUnavailable,L2ResultProjections,_MAX_RAW_BLOCK
 from .read_result_codec import COMPRESSED_CODECS
 from .read_result_encoding import encode_result_batch
@@ -63,6 +63,7 @@ def merge_revalidated(prior,selected,records,*,max_bytes,max_work_bytes=16*1024*
         next_facts=ResultBlockProofs(unchanged,proofs.blocks,facts_cost) if facts_cost<=4*1024*1024 else None
         return RevalidatedMerge(unchanged,next_facts)
     output_facts=[] if _with_facts and proofs is not None else None;facts_cost=512
+    preserve_records=proofs is not None and any(fact.encoded_records is not None for fact in proofs.blocks)
     encoder=json.JSONEncoder(ensure_ascii=False,sort_keys=True,separators=(',',':'),allow_nan=False)
     blocks=[];lengths=[];offsets=[0];batch=[];count=0
     cost=512+(sys.getsizeof(prior.dictionary) if prior.codec in COMPRESSED_CODECS else 0)
@@ -78,9 +79,15 @@ def merge_revalidated(prior,selected,records,*,max_bytes,max_work_bytes=16*1024*
         digest.update(raw[1:-1]);count+=size
         blocks.append(data);lengths.append(len(raw));offsets.append(count)
         if output_facts is not None:
-            if fact is None:fact=ResultBlockProofs._from_records(data,raw,rows)
+            if fact is None:
+                if preserve_records and work+32*len(raw)+len(rows)*1024+4096<=max_work_bytes:
+                    fact=ResultBlockProofs._from_records(data,raw,rows,encoded_records=True)
+                else:fact=ResultBlockProofs._from_records(data,raw,rows)
             if output_facts and output_facts[-1].last>=fact.first:raise ProjectionUnavailable('Invalid merged global facts order.')
-            facts_cost+=ResultBlockProofs._cost(fact)
+            addition=ResultBlockProofs._cost(fact)
+            if facts_cost+addition>4*1024*1024 and fact.encoded_records is not None:
+                fact=replace(fact,encoded_records=None);addition=ResultBlockProofs._cost(fact)
+            facts_cost+=addition
             if facts_cost>4*1024*1024:output_facts=None
             else:output_facts.append(fact)
     def flush():
@@ -105,10 +112,70 @@ def merge_revalidated(prior,selected,records,*,max_bytes,max_work_bytes=16*1024*
                 if original_count:original_digest.update(b',')
                 original_digest.update(raw[1:-1])
             fact=proofs.blocks[index] if proofs is not None else None
+            unchanged_ids=fact is not None and changed_fingerprints.isdisjoint(memoryview(fact.fingerprints).cast('Q'))
+            # Optional canonical record slices are tied to this exact block by
+            # the independent native proof. Keep their raw owner local to one
+            # block; never retain views in the ordinary cross-block batch.
+            needs_records=(fact is not None and fact.encoded_records is not None
+                and (not unchanged_ids
+                     or next_row is not None and order(next_row)<=fact.last))
+            if needs_records and work+4*len(raw)+65536<=max_work_bytes:
+                atom_mode=output_facts is not None
+                views=(ResultBlockProofs._record_atoms(fact,raw) if atom_mode
+                       else ResultBlockProofs._record_views(fact,raw))
+                if views:
+                    if last is not None and fact.first<=last:raise ProjectionUnavailable('Invalid global result order.')
+                    last=fact.last;original_count+=fact.count
+                    flush()
+                    encoded=[];metadata=[];atoms=[];encoded_size=2
+                    def flush_encoded():
+                        nonlocal encoded_size,template
+                        if not encoded:return
+                        joined=b'['+b','.join(encoded)+b']'
+                        if len(joined)>_MAX_RAW_BLOCK or work+2*len(raw)+2*len(joined)+65536>max_work_bytes:raise _BudgetExceeded()
+                        if prior.codec in COMPRESSED_CODECS:
+                            if template is None:template=L2ResultProjections._template(prior.dictionary,codec=prior.codec)
+                            data=L2ResultProjections._compress(joined,prior.dictionary,template=template,codec=prior.codec)
+                        else:data=joined
+                        next_fact=None
+                        if output_facts is not None:
+                            if atom_mode and all(identity is not None and fingerprint is not None for _key,_value,identity,fingerprint in atoms):
+                                next_fact=ResultBlockProofs._from_verified_atoms(data,joined,atoms)
+                            else:
+                                from .read_encoded_records import _pack_verified_parts
+                                next_fact=ResultBlockProofs._from_records(data,joined,metadata)
+                                table=_pack_verified_parts(tuple(zip(((-r['score'],r['assertion_id']) for r in metadata),encoded)))
+                                if table is not None:next_fact=replace(next_fact,encoded_records=table)
+                        append_block(joined,data,len(encoded),fact=next_fact,rows=metadata)
+                        encoded.clear();metadata.clear();atoms.clear();encoded_size=2
+                    def emit_encoded(key,value,identity=None,fingerprint=None):
+                        nonlocal encoded_size
+                        encoded_size+=len(value)+1
+                        if encoded_size>_MAX_RAW_BLOCK or work+2*len(raw)+2*encoded_size+65536>max_work_bytes:raise _BudgetExceeded()
+                        encoded.append(value);metadata.append({'score':-key[0],'assertion_id':key[1]})
+                        if atom_mode:
+                            if identity is None and output_facts is not None and -65535<=key[0]<=0:
+                                try:
+                                    parsed=uuid.UUID(key[1])
+                                    if str(parsed)==key[1]:
+                                        identity=parsed.bytes;fingerprint=identifier_fingerprint(key[1]).to_bytes(8,sys.byteorder)
+                                except (ValueError,AttributeError):pass
+                            atoms.append((key,value,identity,fingerprint))
+                        if len(encoded)==64:flush_encoded()
+                    entries=views if atom_mode else ((key,view,None,None) for key,view in views)
+                    for key,view,identity,fingerprint in entries:
+                        while next_row is not None and order(next_row)<key:
+                            emit_encoded(order(next_row),encode_result_batch([next_row],encoder).encode()[1:-1])
+                            next_row=next(incoming,None)
+                        if key[1] not in selected_set:emit_encoded(key,view,identity,fingerprint)
+                    flush_encoded()
+                    # All byte views are consumed before another block is read.
+                    view=None;views=None;entries=None;identity=None;fingerprint=None
+                    continue
             # A matching independent anchor binds the exact immutable bytes,
             # lengths, codec and complete digest verified at capture. Rehashing
             # the identical original is redundant; new output is always hashed.
-            if fact is not None and changed_fingerprints.isdisjoint(memoryview(fact.fingerprints).cast('Q')):
+            if unchanged_ids:
                 if last is not None and fact.first<=last:raise ProjectionUnavailable('Invalid global result order.')
                 first=fact.first;last=fact.last;original_count+=fact.count;changed=False;rows=None
                 if work+len(raw)>max_work_bytes:raise _BudgetExceeded()

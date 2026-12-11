@@ -97,10 +97,11 @@ class _ReadAuthoritySnapshot:
 
 
 class PlatformStore:
-    SCHEMA_VERSION = '64'
+    SCHEMA_VERSION = '94'
 
     def __init__(self, path, *, clock=time.time):
-        # Explicit path only. No Hermes defaults, discovery or automatic old-schema migration.
+        # Explicit path only. Native versioned migrations never discover or
+        # import an unrelated legacy Hermes database.
         self.path = Path(path).absolute()
         if self.path.is_symlink() or not self.path.parent.is_dir():
             fail('DATABASE_PATH', 'Use an explicit local database path in an existing directory.')
@@ -122,6 +123,8 @@ class PlatformStore:
         try:
             self.db.execute('PRAGMA foreign_keys=ON')
             self.db.execute('PRAGMA busy_timeout=5000')
+            from .evidence_runtime import install
+            install(self)
             self._migrate()
             self._enable_wal(self.db)
             self.db.execute('PRAGMA synchronous=FULL')
@@ -170,6 +173,8 @@ class PlatformStore:
             reader.db.row_factory=sqlite3.Row
             try:
                 reader.db.execute('PRAGMA foreign_keys=ON');reader.db.execute('PRAGMA busy_timeout=5000');reader.db.execute('PRAGMA query_only=ON')
+                from .evidence_runtime import install
+                install(reader)
                 with reader.transaction(read_only=True):reader.verify_reader_identity()
                 return reader
             except BaseException:reader.db.close();raise
@@ -196,6 +201,26 @@ class PlatformStore:
             connection.execute('PRAGMA busy_timeout=5000')
 
     def _migrate(self):
+        # SQLite requires FK relaxation outside the table-rebuild transaction.
+        # The hint grants no schema authority: all inputs are checked again
+        # under BEGIN IMMEDIATE, and every upgrade commits or rolls back once.
+        from .trilium_mapping_schema import rebuild_hint
+        from .review_reset_schema import rebuild_hint as review_rebuild_hint
+        controlled = rebuild_hint(self.db) or review_rebuild_hint(self.db)
+        if controlled:
+            self.db.execute('PRAGMA foreign_keys=OFF')
+            if self.db.execute('PRAGMA foreign_keys').fetchone()[0] != 0:
+                fail('SCHEMA_VERSION', 'Controlled parent-table migration mode is unavailable.')
+        self._controlled_mapping_rebuild = controlled
+        try:
+            self._migrate_locked()
+        finally:
+            self.db.execute('PRAGMA foreign_keys=ON')
+            if self.db.execute('PRAGMA foreign_keys').fetchone()[0] != 1:
+                fail('SCHEMA_VERSION', 'Foreign-key enforcement could not be restored.')
+            self._controlled_mapping_rebuild = False
+
+    def _migrate_locked(self):
         # Lock before schema discovery, so concurrent first-open cannot initialize twice.
         self.db.execute('BEGIN IMMEDIATE')
         try:
@@ -218,16 +243,39 @@ class PlatformStore:
             elif 'platform_meta' not in tables:
                 fail('DATABASE_INCOMPATIBLE', 'Existing database is not a Seraph platform database; nothing was migrated.')
             version = self.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()
-            if not version or version[0] not in ('1','2','3','4','5','6','7','8','9','10','11','12','13','14','15','16','17','18','19','20','21','22','23','24','25','26','27','28','29','30','31','32','33','34','35','36','37','38','39','40','41','42','43','44','45','46','47','48','49','50','51','52','53','54','55','56','57','58','59','60','61','62','63',self.SCHEMA_VERSION):
+            if not version or version[0] not in ('1','2','3','4','5','6','7','8','9','10','11','12','13','14','15','16','17','18','19','20','21','22','23','24','25','26','27','28','29','30','31','32','33','34','35','36','37','38','39','40','41','42','43','44','45','46','47','48','49','50','51','52','53','54','55','56','57','58','59','60','61','62','63','64','65','66','67','68','69','70','71','72','73','74','75','76','77','78','79','80','81','82','83','84','85','86','87','88','89','90','91','92','93',self.SCHEMA_VERSION):
                 fail('SCHEMA_VERSION', 'Unsupported platform schema version.')
             checksum = self.db.execute("SELECT value FROM platform_meta WHERE key='schema_digest'").fetchone()
             if not checksum or checksum[0] != schema_digest:
                 fail('SCHEMA_VERSION', 'Schema definition changed without a versioned migration.')
             current = int(version[0])
-            for number in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64):
+            if self._controlled_mapping_rebuild:
+                if self.db.execute('PRAGMA foreign_key_check').fetchone() is not None:
+                    fail('DATABASE_FOREIGN_KEYS', 'Existing foreign-key errors require explicit repair before migration.')
+                if self.db.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
+                    fail('DATABASE_INTEGRITY', 'Existing database integrity must be restored before migration.')
+            for number in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94):
                 extra_sql = Path(__file__).with_name(f'migration_v{number}.sql').read_text()
                 extra_digest = hashlib.sha256(extra_sql.encode()).hexdigest()
                 if current < number:
+                    mapping_inventory = None
+                    review_inventory = None
+                    withdrawal_inventory = None
+                    if number == 79 and self.db.execute("SELECT 1 FROM sources WHERE system='platform.entity-aliases/1' LIMIT 1").fetchone():
+                        fail('ALIAS_MIGRATION_REQUIRED', 'Existing alias sources require explicit offline inspection; nothing was adopted.')
+                    if number == 75:
+                        from .evidence_withdrawal_schema import preflight as withdrawal_preflight
+                        withdrawal_inventory = withdrawal_preflight(self)
+                    if number == 74:
+                        from .review_reset_schema import preflight as review_preflight
+                        review_inventory = review_preflight(self)
+                    if number == 71:
+                        from .trilium_mapping_schema import preflight
+                        mapping_inventory = preflight(self)
+                    if number==93 and self.db.execute("SELECT 1 FROM sqlite_master WHERE name='evidence_source_review_history_events'").fetchone():
+                        fail('SCHEMA_VERSION','Untracked source-history lookup requires explicit offline inspection; nothing was replaced.')
+                    if number==94 and self.db.execute("SELECT 1 FROM sqlite_master WHERE name='assertions_scope_current'").fetchone():
+                        fail('SCHEMA_VERSION','Untracked assertion-head lookup requires explicit offline inspection; nothing was replaced.')
                     if number==54 and self.db.execute("SELECT 1 FROM sqlite_master WHERE name IN ('lexical_documents','lexical_fts','lexical_index_meta','lexical_canonical_generation') LIMIT 1").fetchone():
                         fail('LEXICAL_INDEX_PROTOTYPE_MIGRATION','Existing experimental index structures require an explicit offline adoption; nothing was replaced.')
                     statement = ''
@@ -238,6 +286,15 @@ class PlatformStore:
                             statement = ''
                     if statement.strip():
                         fail('SCHEMA_VERSION', 'Incomplete migration statement.')
+                    if number == 74:
+                        from .review_reset_schema import verify as verify_review_inventory
+                        verify_review_inventory(self, review_inventory)
+                    if number == 75:
+                        from .evidence_withdrawal_schema import verify as verify_withdrawal_inventory
+                        verify_withdrawal_inventory(self, withdrawal_inventory)
+                    if number == 71:
+                        from .trilium_mapping_schema import verify_inventory
+                        verify_inventory(self, mapping_inventory)
                     self.db.execute('INSERT INTO platform_meta VALUES (?,?)',
                                     (f'migration_{number}_digest', extra_digest))
                     self.db.execute("UPDATE platform_meta SET value=? WHERE key='schema_version'", (str(number),))
@@ -245,11 +302,34 @@ class PlatformStore:
                                         (f'migration_{number}_digest',)).fetchone()
                 if not extra or extra[0] != extra_digest:
                     fail('SCHEMA_VERSION', 'Unexpected migration definition.')
+            from .assertion_identity_links import verify_schema as verify_assertion_identity_schema
+            verify_assertion_identity_schema(self)
+            from .review_reset_schema import verify as verify_review_schema
+            verify_review_schema(self)
+            from .evidence_withdrawal_schema import verify as verify_withdrawal_schema
+            verify_withdrawal_schema(self)
+            from .endpoint_review_dependencies import verify_schema as verify_endpoint_review_index
+            verify_endpoint_review_index(self)
+            from .verification_resume_proof import verify_schema as verify_resumption_indexes
+            verify_resumption_indexes(self)
+            from .extraction_refresh import verify_schema as verify_refresh_schema
+            verify_refresh_schema(self)
+            from .adjustment_links import verify_schema as verify_adjustment_parent_indexes
+            verify_adjustment_parent_indexes(self)
+            from .entity_aliases import verify_schema as verify_alias_schema
+            verify_alias_schema(self)
+            from .source_review_history_lookup import verify_schema as verify_source_history_lookup
+            verify_source_history_lookup(self)
+            from .scope_mutation_tracking import verify_schema as verify_scope_tracking
+            verify_scope_tracking(self)
             required={'gateway_authorization_bindings','gateway_session_cleanups','gateway_call_executors','gateway_call_reconciliations','gateway_approval_reconciliations','gateway_route_revisions','gateway_route_heads','gateway_call_approvals','gateway_calls','gateway_call_attempts','gateway_approval_uses','gateway_call_results','gateway_upstream_revisions','gateway_upstream_heads','gateway_requests','gateway_observations','gateway_verifications','plugin_state_heads','plugin_state_revisions','git_publications','git_publication_tasks','git_publication_preparations','git_publication_approvals','git_publication_attempts','git_publication_attempt_results','git_publication_check_results','git_publication_confirmations','skill_git_publication_links','skill_git_link_observations','git_repository_requests','git_repository_observations','skill_git_links','profile_delivery_requests','profile_binding_revisions','profile_binding_heads','profile_presets','profile_preset_revisions','profile_files','profile_file_revisions','profile_selections','profile_selection_revisions','plugin_runtime_state','plugin_heads','plugin_revisions','plugin_documents','plugin_document_baselines','plugin_sync_attempts','plugin_sync_results','workspaces','principals','scopes','scope_grants','sources','source_revisions','entities','entity_keys','entity_revisions','entity_type_revisions','migration_review_holds','migration_review_resolutions','legacy_http_revisions','legacy_http_heads','assertions','assertion_keys','assertion_revisions','assertion_evidence','acceptances','acceptance_history','operations','outbox','outbox_deliveries','jobs'}
             present={r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            required.add('read_mutation_events')
+            required.update({'entity_redirect_revisions','entity_redirect_heads'})
+            required.update({'trilium_identity_reviews','trilium_identity_review_attempts','trilium_identity_review_observations','trilium_identity_review_confirmations','trilium_identity_review_cancellations'})
+            required.update({'read_mutation_events','assertion_interpretations','scope_mutation_epochs'})
             required.update({'read_payload_meta','read_body_payloads','read_evidence_meta','read_evidence_generation','read_evidence_payloads'})
             required.update({'evidence_contributions','evidence_producer_bindings','evidence_contribution_withdrawals'})
+            required.update({'evidence_identity_derivations','evidence_identity_roots','evidence_identity_seals'})
             required.update({'lexical_policy_revisions','lexical_policy_heads','lexical_schedule_state'})
             required.update({'lexical_documents','lexical_fts','lexical_fts_data','lexical_fts_idx','lexical_fts_docsize','lexical_fts_config','lexical_index_meta','lexical_canonical_generation'})
             required.update({'resident_policy_heads','resident_policy_revisions','extraction_review_resolutions','extraction_review_events','context_pin_heads','context_pin_revisions','resident_summary_requests','resident_summary_evidence','resident_summaries','resident_summary_heads'})
@@ -288,13 +368,39 @@ class PlatformStore:
             if not evidence_index or evidence_index[0]!=expected_evidence_index:
                 fail('SCHEMA_VERSION','Evidence task epoch index is missing or incompatible.')
             task_index=self.db.execute("SELECT sql FROM sqlite_master WHERE type='index' AND name='evidence_task_targets'").fetchone()
-            expected_task_index="CREATE INDEX evidence_task_targets ON jobs(scope_id,json_extract(payload_json,'$.assertion_id'),kind,state) WHERE state IN ('queued','running','retry_wait') AND kind IN ('knowledge.embed','knowledge.verify','knowledge.adjudicate')"
+            expected_task_index="CREATE INDEX evidence_task_targets ON jobs(scope_id,json_extract(payload_json,'$.assertion_id'),kind,state) WHERE state IN ('queued','running','retry_wait') AND kind IN ('knowledge.embed','knowledge.verify','knowledge.adjudicate','knowledge.reconcile')"
             if not task_index or task_index[0]!=expected_task_index:
                 fail('SCHEMA_VERSION','Direct evidence task target index is missing or incompatible.')
             view=self.db.execute("SELECT sql FROM sqlite_master WHERE type='view' AND name='active_assertion_evidence'").fetchone()
-            expected_view=Path(__file__).with_name('migration_v59.sql').read_text().split('CREATE VIEW ',1)[1].strip().rstrip(';')
+            expected_view=Path(__file__).with_name('migration_v86.sql').read_text().split('CREATE VIEW ',1)[1].split(';',1)[0].strip()
             if not view or view[0]!='CREATE VIEW '+expected_view:
                 fail('SCHEMA_VERSION','Active evidence projection is missing or incompatible.')
+            from .trilium_note_selection_storage import verify_schema as verify_note_selection_schema
+            verify_note_selection_schema(self)
+            from .evidence_coalescence import verify_schema as verify_coalescence_schema
+            verify_coalescence_schema(self)
+            from .coalescence_adoption_schema import verify_schema as verify_adoption_schema
+            verify_adoption_schema(self)
+            from .coalescence_adoption_state_schema import verify_schema as verify_adoption_state_schema
+            verify_adoption_state_schema(self)
+            from .coalescence_extension_schema import verify_schema as verify_extension_schema
+            verify_extension_schema(self)
+            from .coalescence_extension_lookup import verify_schema as verify_extension_lookup
+            verify_extension_lookup(self)
+            from .evidence_append_scan_schema import verify_schema as verify_append_scanner
+            verify_append_scanner(self)
+            from .evidence_approval_lookup import verify_schema as verify_approval_lookup
+            verify_approval_lookup(self)
+            transition=self.db.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='extraction_review_event_transition'").fetchone()
+            expected_transition='CREATE TRIGGER '+Path(__file__).with_name('migration_v69.sql').read_text().split('CREATE TRIGGER ',1)[1].strip().rstrip(';')
+            if not transition or transition[0]!=expected_transition:fail('SCHEMA_VERSION','Extraction reopening guard is missing or incompatible.')
+            from .trilium_mapping_schema import verify_target
+            verify_target(self)
+            if self._controlled_mapping_rebuild:
+                if self.db.execute('PRAGMA foreign_key_check').fetchone() is not None:
+                    fail('MIGRATION_FOREIGN_KEYS', 'The controlled rebuild produced a foreign-key error; all changes were rolled back.')
+                if self.db.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
+                    fail('MIGRATION_INTEGRITY', 'The rebuilt database failed integrity validation.')
             self.db.commit()
         except BaseException:
             self.db.rollback()
@@ -616,10 +722,21 @@ class PlatformStore:
             current = self.get_entity(session, scope_id, entity_id)
             if current['current_revision'] != expected_revision:
                 fail('REVISION_CONFLICT', 'Entity changed.')
-            accepted_rows=self.db.execute("SELECT r.body_json FROM acceptances c JOIN assertion_revisions r ON r.assertion_id=c.assertion_id AND r.revision=c.accepted_revision WHERE c.scope_id=? AND c.status='accepted'",(scope_id,))
+            accepted_rows=self.db.execute("SELECT c.assertion_id,c.accepted_revision,r.body_json FROM acceptances c JOIN assertion_revisions r ON r.assertion_id=c.assertion_id AND r.revision=c.accepted_revision WHERE c.scope_id=? AND c.status='accepted'",(scope_id,))
+            from .assertion_interpretation import AssertionInterpretation
+            from .endpoint_review_dependencies import check as endpoint_dependencies,has_bindings
+            interpretation=AssertionInterpretation(self);resolution_cache={};approval_bindings=None
             for accepted_row in accepted_rows:
-                body=json.loads(accepted_row[0])
-                if entity_id in (body.get('subject_id'),body.get('object_entity_id')):
+                body=json.loads(accepted_row['body_json'])
+                referenced=entity_id in (body.get('subject_id'),body.get('object_entity_id'))
+                if not referenced:
+                    meaning=interpretation._interpret_in_snapshot(scope_id,accepted_row['assertion_id'],accepted_row['accepted_revision'],resolution_cache=resolution_cache)
+                    referenced=any(endpoint['interpreted_entity_id']==entity_id for endpoint in meaning['endpoints'].values())
+                if not referenced:
+                    if approval_bindings is None:approval_bindings=has_bindings(self,scope_id)
+                    if approval_bindings:
+                        referenced=entity_id in endpoint_dependencies(self,session,scope_id,accepted_row['assertion_id'],accepted_row['accepted_revision'])['review_entities']
+                if referenced:
                     self._authorize(session,scope_id,'accept')
                     break
             rev = expected_revision + 1
@@ -675,15 +792,46 @@ class PlatformStore:
         return b, encode(identity)
 
     def create_assertion(self, session, scope_id, *, body, source_id, source_revision, operation_id):
+        return self._create_assertion(session,scope_id,body=body,source_id=source_id,source_revision=source_revision,operation_id=operation_id)
+
+    def _create_assertion(self, session, scope_id, *, body, source_id, source_revision, operation_id, _inheritance=None, _candidate=None, _extension=None):
         payload = dict(body=body, source_id=source_id, source_revision=source_revision)
+        if _extension is not None:
+            from .coalescence_extension_target import ExtensionEvidenceTarget
+            if _inheritance is not None or _candidate is not None or not isinstance(_extension,ExtensionEvidenceTarget):fail('EXTENSION_APPROVAL_CONTEXT','Choose one native evidence target.')
+            payload['coalescence_extension']=_extension.binding()
+        if _inheritance is not None:payload['identity_inheritance']=_inheritance.binding()
+        if _candidate is not None:
+            from .candidate_evidence_target import CandidateEvidenceTarget
+            if _inheritance is not None or not isinstance(_candidate,CandidateEvidenceTarget):fail('CANDIDATE_EVIDENCE_CONTEXT','Choose one native exact-revision evidence context.')
+            payload['candidate_evidence']=_candidate.binding()
         def action():
             self._source(scope_id, source_id, source_revision)
-            b, identity_key = self._body(scope_id, body)
-            old = self.db.execute('SELECT a.* FROM assertion_keys k JOIN assertions a ON a.id=k.assertion_id WHERE k.scope_id=? AND k.identity_key=?', (scope_id, identity_key)).fetchone()
-            if old:
+            from .assertion_identity import canonical_body,identity_owners
+            if _extension is not None:
+                b,identity_key,old=_extension.resolve(self,session,scope_id,body,source_id,source_revision)
+            elif _candidate is not None:
+                b,identity_key,old=_candidate.resolve(self,session,scope_id,body,source_id,source_revision)
+            elif _inheritance is not None:
+                from .inherited_evidence_target import InheritedEvidenceTarget
+                if not isinstance(_inheritance,InheritedEvidenceTarget):fail('EVIDENCE_INHERITANCE_CONTEXT','Use a native inheritance target.')
+                b,identity_key,old=_inheritance.resolve(self,session,scope_id,body,source_id,source_revision)
+            else:
+                b, identity_key = canonical_body(self,scope_id,body)
+                owners=identity_owners(self,scope_id,b,identity_key)
+                if len(owners)>1:
+                    from .coalescence_intake import route
+                    return route(self,session,scope_id,body,source_id,source_revision,operation_id)
+                old=self.db.execute('SELECT * FROM assertions WHERE id=? AND scope_id=?',(next(iter(owners)),scope_id)).fetchone() if owners else None
+            if old and _inheritance is None and _candidate is None and _extension is None:
                 current_body=json.loads(self.db.execute('SELECT body_json FROM assertion_revisions WHERE assertion_id=? AND revision=?',(old['id'],old['current_revision'])).fetchone()[0])
-                if self._body(scope_id,current_body)[1] != identity_key or current_body['kind']!=b['kind'] or any(current_body.get(k)!=b.get(k) for k in ('valid_from','valid_until')):
+                current_key=self._body(scope_id,current_body)[1]
+                if self.db.execute('SELECT 1 FROM assertion_interpretations WHERE scope_id=? AND assertion_id=? AND assertion_revision=? LIMIT 1',(scope_id,old['id'],old['current_revision'])).fetchone():
+                    from .assertion_interpretation_identity import revision_identity
+                    _,current_key=revision_identity(self,scope_id,old['id'],old['current_revision'],current_body)
+                if current_key != identity_key or current_body['kind']!=b['kind'] or any(current_body.get(k)!=b.get(k) for k in ('valid_from','valid_until')):
                     fail('IDENTITY_AMBIGUOUS','Historical assertion identity requires review; not evidence for the current revision.')
+            if old:
                 key, rev = old['id'], old['current_revision']
             else:
                 key, rev = identifier(), 1
@@ -721,14 +869,28 @@ class PlatformStore:
             return result
 
     def revise_assertion(self, session, scope_id, assertion_id, *, body, source_id, source_revision, expected_revision, reason, operation_id):
+        return self._revise_assertion(session,scope_id,assertion_id,body=body,source_id=source_id,source_revision=source_revision,
+            expected_revision=expected_revision,reason=reason,operation_id=operation_id)
+
+    def _revise_assertion(self, session, scope_id, assertion_id, *, body, source_id, source_revision, expected_revision, reason, operation_id, _restore_revision=None,_endpoint_review=None):
+        if _restore_revision is not None or _endpoint_review is not None:
+            self._admin(session)
+            for permission in ('read','write','accept'):self._authorize(session,scope_id,permission)
         payload = dict(assertion_id=assertion_id, body=body, source_id=source_id, source_revision=source_revision,
                        expected_revision=revision(expected_revision), reason=text(reason, 'reason', 2000))
+        if _restore_revision is not None:payload['interpretation_from_revision']=revision(_restore_revision)
+        if _endpoint_review is not None:payload['endpoint_review']=_endpoint_review
         def action():
             current = self.get_assertion(session, scope_id, assertion_id)
             if current['current_revision'] != expected_revision:
                 fail('REVISION_CONFLICT', 'Assertion changed.')
             self._source(scope_id, source_id, source_revision)
-            b, key = self._body(scope_id, body)
+            from .assertion_identity import identity_owners
+            from .interpretation_revision import prepare,carry
+            interpretation=prepare(self,session,scope_id,assertion_id,expected_revision,body,_restore_revision=_restore_revision,_endpoint_review=_endpoint_review)
+            b,key=interpretation.body,interpretation.key
+            if identity_owners(self,scope_id,interpretation.identity_body,key)-{assertion_id}:
+                fail('IDENTITY_AMBIGUOUS','Canonical identity belongs to another assertion; review before revising.')
             existing = self.db.execute('SELECT assertion_id FROM assertion_keys WHERE scope_id=? AND identity_key=?', (scope_id, key)).fetchone()
             if existing and existing[0] != assertion_id:
                 fail('IDENTITY_AMBIGUOUS', 'Identity already belongs to another assertion; resolve before merging.')
@@ -740,6 +902,11 @@ class PlatformStore:
             from .evidence_contributions import EvidenceContributions
             EvidenceContributions(self)._record(session,scope_id,assertion_id,rev,source_id,source_revision,operation_id=operation_id,kind='assertion.revise',edge_added=True)
             self.db.execute('UPDATE assertions SET current_revision=? WHERE id=?', (rev, assertion_id))
+            if interpretation.document['copies']:carry(self,session,scope_id,interpretation,rev,operation_id)
+            if interpretation.document['endpoint_review'] is not None:
+                from .interpretation_decision import bind
+                bind(self,session,scope_id,assertion_id,expected_revision,operation_id,
+                    digest(dict(kind='assertion.revise',scope_id=scope_id,payload=payload)),interpretation.document['endpoint_review'])
             self._event(scope_id, 'assertion', assertion_id, rev, 'assertion.updated', operation_id)
             return {'assertion_id': assertion_id, 'revision': rev}
         return self._command(session, scope_id, 'write', operation_id, 'assertion.revise', payload, action)

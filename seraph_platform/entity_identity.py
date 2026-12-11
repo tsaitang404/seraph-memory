@@ -25,14 +25,25 @@ def domain_key(value):
         fail('IDENTITY_KEY_INVALID','Use a valid domain name, not a URL, IP address, wildcard or credential')
 
 
+def _canonical_matches(store,scope,matches):
+    from .entity_redirects import EntityRedirects
+    resolver=EntityRedirects(store);result={}
+    for entity_id in sorted(matches):
+        canonical=resolver._resolve_in_snapshot(scope,entity_id)['canonical_id']
+        row=store.db.execute('SELECT * FROM entities WHERE id=? AND scope_id=?',(canonical,scope)).fetchone()
+        if row is None:fail('ENTITY_REDIRECT_INTEGRITY','Canonical entity is unavailable.')
+        result[canonical]=row
+    return result
+
+
 def matching_keys(store,scope,namespace,external_key):
     """Complete bounded key observation; caller holds an authorized transaction."""
     if namespace!=DOMAIN_NAMESPACE:
-        old=store.db.execute('SELECT e.* FROM entity_keys k JOIN entities e ON e.id=k.entity_id WHERE k.scope_id=? AND k.namespace=? AND k.external_key=?',
+        old=store.db.execute('SELECT e.* FROM entity_keys k JOIN entities e ON e.id=k.entity_id WHERE k.scope_id=? AND e.scope_id=k.scope_id AND k.namespace=? AND k.external_key=?',
             (scope,namespace,external_key)).fetchone()
-        return external_key,({old['id']:old} if old else {}),int(old is not None),0
+        return external_key,_canonical_matches(store,scope,{old['id']:old} if old else {}),int(old is not None),0
     key=domain_key(external_key)
-    rows=store.db.execute('SELECT k.external_key,e.* FROM entity_keys k JOIN entities e ON e.id=k.entity_id WHERE k.scope_id=? AND k.namespace=? ORDER BY k.external_key LIMIT ?',
+    rows=store.db.execute('SELECT k.external_key,e.* FROM entity_keys k JOIN entities e ON e.id=k.entity_id WHERE k.scope_id=? AND e.scope_id=k.scope_id AND k.namespace=? ORDER BY k.external_key LIMIT ?',
         (scope,namespace,DOMAIN_SCAN_LIMIT+1)).fetchall()
     if len(rows)>DOMAIN_SCAN_LIMIT:fail('IDENTITY_NAMESPACE_LIMIT','Domain key inventory exceeds the bounded check; review before registration rather than trust a partial scan')
     matches={};invalid=0
@@ -42,7 +53,7 @@ def matching_keys(store,scope,namespace,external_key):
             if error.code!='IDENTITY_KEY_INVALID':raise
             invalid+=1;continue
         if existing==key:matches[row['id']]=row
-    return key,matches,len(rows),invalid
+    return key,_canonical_matches(store,scope,matches),len(rows),invalid
 
 
 def registration_key(store,scope,namespace,external_key):
@@ -83,7 +94,7 @@ class EntityIdentity:
                     if error.code!='IDENTITY_KEY_INVALID':raise
             selected={};ambiguous=[]
             for key in sorted(mentions & inventory.keys()):
-                matches=inventory[key]
+                matches=_canonical_matches(self.store,scope_id,inventory[key])
                 if len(matches)!=1:ambiguous.append({'canonical_external_key':key,'matched_entity_count':len(matches)});continue
                 entity_id,row=next(iter(matches.items()))
                 selected[entity_id]={'entity_id':entity_id,'revision':row['current_revision'],'type_key':row['type_key']}

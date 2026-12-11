@@ -16,6 +16,7 @@ export function createPluginsUI({view,call,element:e,button,message,navigate,onM
    if(item.obsolete_grants?.length)card.append(e('p','新版不再声明：'+item.obsolete_grants.map(capLabel).join('、')));
    if(item.manifest.contributions?.includes('settings.gateway')&&navigate)card.append(action('管理 MCP 网关',g,()=>navigate('gateway')));
    if(item.manifest.contributions?.includes('skills.publish')&&navigate)card.append(action('Git 发布与核实',g,()=>navigate('git-publications')));
+   if(item.manifest.contributions?.includes('settings.trilium')&&navigate)card.append(action('知识同步与身份复核',g,()=>navigate('trilium-sync')));
    card.append(action('配置与授权历史',g,()=>history(item,g)));
    if(item.compatible===false){card.append(e('p','需使用兼容的插件与平台版本；权限审核不能绕过接口兼容性检查。'));view.append(card);continue;}
    card.append(action(item.review_required?'审核插件升级':'配置与授权',g,()=>editor(item,g)));view.append(card);

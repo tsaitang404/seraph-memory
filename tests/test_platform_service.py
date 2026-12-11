@@ -55,6 +55,7 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.call('memory_capabilities',scope_id=self.private)[0],404)
         self.assertEqual(self.store.db.total_changes,before)
         delegated=Credential('0'*64,self.owner.principal_id,frozenset({self.scope}),self.now+100,frozenset({'read'}))
+        self.service.credentials=(*self.service.credentials,delegated)
         limited=self.service.call(delegated,'memory_capabilities',{'scope_id':self.scope})
         self.assertEqual(limited['permissions_authorized_now'],{'read':True,'write':False,'work':False,'accept':False})
         self.store.set_grants(self.owner,self.agent.principal_id,self.scope,[])

@@ -86,7 +86,21 @@ def website(service,accounts,*,origin,port=0,oauth=None,upstream_authorization=N
             try:
                 self.check_host();path=urlsplit(self.path).path
                 assets={'/':'index.html','/login':'index.html','/app.js':'app.js','/style.css':'style.css'}
-                assets.update({ '/'+name:name for name in ('evidence-ui.mjs','lexical-maintenance-ui.mjs','hybrid-search-ui.mjs','link-correction-ui.mjs','resident-policy-ui.mjs','resident-ui.mjs','pins-ui.mjs','context-ui.mjs','extraction-ui.mjs','verification-ui.mjs','predicate-settings.mjs','recovery-ui.mjs','scope-session.mjs','gateway-ui.mjs','git-publications-ui.mjs','plugins-ui.mjs','profiles-ui.mjs','settings-ui.mjs','processing-ui.mjs','knowledge-ui.mjs','knowledge-withdrawal.mjs','graph-view.mjs','graph-scope.mjs','tag-regions.mjs','layout-storage.mjs','oauth-management.mjs','upstream-authorization.mjs')})
+                assets.update({ '/'+name:name for name in ('evidence-ui.mjs','evidence-propagation-ui.mjs','lexical-maintenance-ui.mjs','hybrid-search-ui.mjs','link-correction-ui.mjs','resident-policy-ui.mjs','resident-ui.mjs','pins-ui.mjs','context-ui.mjs','extraction-ui.mjs','historical-review-ui.mjs','verification-ui.mjs','predicate-settings.mjs','recovery-ui.mjs','scope-session.mjs','gateway-ui.mjs','git-publications-ui.mjs','plugins-ui.mjs','plugin-contributions.mjs','trilium-sync-ui.mjs','trilium-onboarding-ui.mjs','profiles-ui.mjs','settings-ui.mjs','processing-ui.mjs','knowledge-ui.mjs','knowledge-admission-ui.mjs','entity-merge-ui.mjs','endpoint-review-selection-ui.mjs','split-endpoint-review-ui.mjs','entity-split-ui.mjs','entity-alias-split-ui.mjs','quarantine-ui.mjs','knowledge-withdrawal.mjs','graph-view.mjs','graph-scope.mjs','tag-regions.mjs','layout-storage.mjs','oauth-management.mjs','upstream-authorization.mjs')})
+                assets['/vector-status-ui.mjs']='vector-status-ui.mjs'
+                assets['/promotion-evidence-ui.mjs']='promotion-evidence-ui.mjs'
+                assets['/entity-name-aliases.mjs']='entity-name-aliases.mjs'
+                assets['/adjustment-settings.mjs']='adjustment-settings.mjs'
+                assets['/evidence-review-ui.mjs']='evidence-review-ui.mjs'
+                assets['/source-decision-lifecycle.mjs']='source-decision-lifecycle.mjs'
+                assets['/source-compensation-ui.mjs']='source-compensation-ui.mjs'
+                assets['/knowledge-lock-session.mjs']='knowledge-lock-session.mjs'
+                assets['/adjustment-tasks-ui.mjs']='adjustment-tasks-ui.mjs'
+                assets['/adjustment-scans-ui.mjs']='adjustment-scans-ui.mjs'
+                assets['/adjustment-stages-ui.mjs']='adjustment-stages-ui.mjs'
+                assets['/entity-change-history-ui.mjs']='entity-change-history-ui.mjs'
+                assets['/composite-history-ui.mjs']='composite-history-ui.mjs'
+                assets['/knowledge-history-ui.mjs']='knowledge-history-ui.mjs'
                 if path in assets:
                     asset=assets[path]
                     kind='text/javascript; charset=utf-8' if asset.endswith(('.js','.mjs')) else 'text/css; charset=utf-8' if asset.endswith('.css') else 'text/html; charset=utf-8'
@@ -164,8 +178,10 @@ def website(service,accounts,*,origin,port=0,oauth=None,upstream_authorization=N
                     return self.reply(200,{'ok':True},cookie=COOKIE+'=; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=0')
                 if path=='/api/call':
                     if set(body)!={'name','arguments'}:raise ValueError('Invalid fields')
-                    credential=Credential(identity['digest'],identity['principal_id'],frozenset(identity['scope_ids']),identity['expires_at'])
-                    return self.reply(200,{'result':service.call(credential,body['name'],body['arguments'])})
+                    def resolve_account():
+                        current=self.identity()
+                        return Credential(current['digest'],current['principal_id'],frozenset(current['scope_ids']),current['expires_at'])
+                    return self.reply(200,{'result':service.call_account_session(resolve_account,body['name'],body['arguments'])})
                 self.reply(404,{'error':'NOT_FOUND'})
             except LoginError:self.reply(401,{'error':'INVALID_LOGIN'})
             except PlatformError as e:self.reply(503 if e.code=='SERVER_BUSY' else 403 if e.code=='FORBIDDEN' else 400,{'error':e.code})
@@ -193,6 +209,9 @@ def main(argv=None):
     parser.add_argument('--origin');parser.add_argument('--port',type=int,default=8788)
     parser.add_argument('--session-days',type=int,default=90)
     parser.add_argument('--enable-gateway-routing',action='store_true')
+    parser.add_argument('--enable-trilium-read',action='store_true',help='Explicit existing-note observations for authenticated administrators; no remote writes')
+    parser.add_argument('--enable-trilium-write',action='store_true',help='Explicit existing-note CAS delivery; requires the read gate and a writable connection')
+    parser.add_argument('--trilium-secrets',type=Path,help='Existing private Trilium credential-reference map; no implicit gateway/model credential fallback')
     parser.add_argument('--enable-lexical-index',action='store_true',help='Explicit lexical candidate reads with canonical fallback; never starts maintenance')
     parser.add_argument('--read-execution-slots',type=int,default=0,help='Optional bounded read execution slots; 0 preserves existing concurrency.')
     parser.add_argument('--read-connections',type=int,default=0,help='Explicit 1..10 read-only connections; 0 preserves serial mode')
@@ -210,6 +229,10 @@ def main(argv=None):
     from .read_host_options import add_arguments,options
     add_arguments(parser)
     args=parser.parse_args(argv)
+    if (args.enable_trilium_read or args.enable_trilium_write or args.trilium_secrets is not None) and args.action!='serve':
+        parser.error('Trilium host settings apply only to serve.')
+    if args.enable_trilium_write and not args.enable_trilium_read:parser.error('Trilium writes require explicit reads.')
+    if args.enable_trilium_read and args.trilium_secrets is None:parser.error('Trilium reads require an explicit private credential map.')
     if not 0<=args.read_execution_slots<=args.read_connections<=10:parser.error('Use 0..10 read connections and 0..read-connections execution slots.')
     derived_reads=options(parser,args)
     store=accounts=server=oauth=upstream_vault=None
@@ -240,7 +263,11 @@ def main(argv=None):
         elif args.oauth_owner or args.oauth_registration:raise ValueError('OAuth is not enabled')
         from .service import load_secret_map
         resolver=(lambda ref:load_secret_map(args.gateway_secrets).get(ref)) if args.gateway_secrets else None
-        service=ToolService(store,[],lexical_index_enabled=args.enable_lexical_index,read_connections=args.read_connections,read_execution_slots=args.read_execution_slots,**derived_reads,gateway_routing_enabled=args.enable_gateway_routing,gateway_resolver=resolver,gateway_timeout=args.gateway_timeout,gateway_cleanup_timeout=args.gateway_cleanup_timeout)
+        trilium_secrets=None if args.trilium_secrets is None else load_secret_map(args.trilium_secrets)
+        service=ToolService(store,[],lexical_index_enabled=args.enable_lexical_index,read_connections=args.read_connections,read_execution_slots=args.read_execution_slots,**derived_reads,
+            trilium_resolver=None if trilium_secrets is None else lambda ref:trilium_secrets.get(ref),
+            trilium_read_enabled=args.enable_trilium_read,trilium_write_enabled=args.enable_trilium_write,
+            gateway_routing_enabled=args.enable_gateway_routing,gateway_resolver=resolver,gateway_timeout=args.gateway_timeout,gateway_cleanup_timeout=args.gateway_cleanup_timeout)
         upstream_authorization=None
         if args.upstream_oauth_config:
             from .upstream_oauth import endpoint

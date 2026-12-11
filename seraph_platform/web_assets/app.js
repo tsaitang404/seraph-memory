@@ -5,13 +5,15 @@ import {createProcessingUI} from './processing-ui.mjs';
 import {createSettingsUI} from './settings-ui.mjs';
 import {createProfilesUI} from './profiles-ui.mjs';
 import {createPluginsUI} from './plugins-ui.mjs';
+import {createTriliumSyncUI} from './trilium-sync-ui.mjs';
+import {createPluginManifestReader} from './plugin-contributions.mjs';
 import {createGatewayUI} from './gateway-ui.mjs';
 import {createGitPublicationsUI} from './git-publications-ui.mjs';
 let renderTicket=0,sessionTicket=0;
 let identity=null,page=location.hash.slice(1)||'overview',scope=null,availableScopes=[];
-let knowledgeUI,processingUI,settingsUI,profilesUI,pluginsUI,gatewayUI,gitPublicationsUI;
+let knowledgeUI,processingUI,settingsUI,profilesUI,pluginsUI,gatewayUI,gitPublicationsUI,triliumSyncUI;
 const scopes=createScopeSession(request);
-const controllers=()=>[knowledgeUI,processingUI,settingsUI,profilesUI,pluginsUI,gatewayUI,gitPublicationsUI];
+const controllers=()=>[knowledgeUI,processingUI,settingsUI,profilesUI,pluginsUI,gatewayUI,gitPublicationsUI,triliumSyncUI];
 const $=s=>document.querySelector(s), view=$('#view');
 function element(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;}
 function storage(){try{return window.sessionStorage;}catch{return null;}}
@@ -20,16 +22,18 @@ function message(text,error=false){$('#message').textContent=text;$('#message').
 function loggedOut(){sessionTicket++;renderTicket++;scopes.clear();for(const ui of controllers())ui?.clear();document.querySelectorAll('[data-plugin-page]').forEach(n=>n.remove());identity=null;scope=null;availableScopes=[];$('#scope-selector').replaceChildren();$('#scope-selector').disabled=true;view.replaceChildren();$('#app').hidden=true;$('#login').hidden=false;$('#connection').textContent='未登录';}
 async function request(path,data,isCurrent=()=>true){const startedIdentity=identity;const options={credentials:'same-origin',cache:'no-store',headers:{}};if(data!==undefined){options.method='POST';options.headers['Content-Type']='application/json';if(identity)options.headers['X-CSRF-Token']=identity.csrf;options.body=JSON.stringify(data);}const response=await fetch(path,options);const body=await response.json();if(!response.ok){if(response.status===401&&!['/auth/login','/api/session','/api/scopes'].includes(path)&&identity===startedIdentity&&isCurrent())loggedOut();throw new Error(body.error||'请求未完成');}return body;}
 function card(title,subtitle){const box=element('article',undefined,'card');box.append(element('h2',title));if(subtitle)box.append(element('p',subtitle));view.append(box);return box;}
-function button(text,fn,active=()=>true){const b=element('button',text);b.addEventListener('click',async()=>{if(!active())return;b.disabled=true;try{await fn();}catch(e){if(active()){if(e.message==='SCOPE_RECOVERY_REQUIRED')renderError(e);else message('操作未完成：'+e.message,true);}}finally{b.disabled=false;}});return b;}
+function button(text,fn,active=()=>true){const b=element('button',text);b.addEventListener('click',async()=>{if(!active())return;b.disabled=true;try{await fn();}catch(e){if(active()&&e.name!=='ScopeChangedError'){if(e.message==='SCOPE_RECOVERY_REQUIRED')renderError(e);else message('操作未完成：'+e.message,true);}}finally{b.disabled=false;}});return b;}
 function bindControllers(context){
  for(const ui of controllers())ui?.clear();
- const deps={view,scopeId:context.scopeId,call:context.call,request:context.request,element,button:(text,fn)=>button(text,fn,context.active),message:(...args)=>{if(context.active())message(...args);},navigate:next=>{if(context.active())navigate(next);}};
- knowledgeUI=createKnowledgeUI(deps);processingUI=createProcessingUI(deps);settingsUI=createSettingsUI(deps);profilesUI=createProfilesUI(deps);gatewayUI=createGatewayUI(deps);gitPublicationsUI=createGitPublicationsUI(deps);
- pluginsUI=createPluginsUI({...deps,onManifestList:items=>{if(context.active())pluginNavigation(items,context);}});
+ context.readPlugins=createPluginManifestReader({call:context.call,active:context.active,publish:items=>pluginNavigation(items,context)});
+ const deps={view,scopeId:context.scopeId,call:(name,args)=>name==='plugin_list'?context.readPlugins(args):context.call(name,args),request:context.request,element,button:(text,fn)=>button(text,fn,context.active),message:(...args)=>{if(context.active())message(...args);},navigate:next=>{if(context.active())navigate(next);}};
+ triliumSyncUI=createTriliumSyncUI(deps);knowledgeUI=createKnowledgeUI(deps);processingUI=createProcessingUI(deps);settingsUI=createSettingsUI(deps);profilesUI=createProfilesUI(deps);gatewayUI=createGatewayUI(deps);gitPublicationsUI=createGitPublicationsUI(deps);
+ pluginsUI=createPluginsUI(deps);
 }
 function pluginNavigation(items,context=scopes.current){
  if(!context?.active())return;
- const host=$('nav');for(const [contribution,page,label] of [['settings.gateway','gateway','MCP 网关'],['skills.publish','git-publications','Git Skill 发布']]){
+ knowledgeUI?.setPluginManifests?.(items);
+ const host=$('nav');for(const [contribution,page,label] of [['settings.trilium','trilium-sync','知识同步'],['settings.gateway','gateway','MCP 网关'],['skills.publish','git-publications','Git Skill 发布']]){
   const present=items.some(p=>p.manifest.contributions?.includes(contribution));const current=host.querySelector('[data-plugin-page="'+page+'"]');if(!present){current?.remove();continue;}if(current)continue;
   const b=button(label,()=>navigate(page),context.active);b.dataset.page=page;b.dataset.pluginPage=page;b.classList.toggle('active',location.hash==='#'+page);host.insertBefore(b,host.querySelector('[data-page="plugins"]'));
  }
@@ -42,7 +46,7 @@ async function selectScope(next){
  document.querySelectorAll('[data-plugin-page]').forEach(n=>n.remove());bindControllers(context);$('#scope-selector').value=next;
  saveScope(storage(),identity.username,next);try{await render();}catch(error){if(!context.active())return;if(error.message==='SCOPE_RECOVERY_REQUIRED'){availableScopes.find(item=>item.id===next).recovery_required=true;return selectScope(next);}throw error;}
  if(availableScopes.find(item=>item.id===next)?.recovery_required)return;
- try{const plugins=await context.call('plugin_list');if(context.active())pluginNavigation(plugins.items,context);}catch{if(context.active())message('插件入口暂未载入，请在插件管理中刷新。',true);}
+ try{await context.readPlugins();}catch(error){if(context.active()&&error.name!=='ScopeChangedError')message('插件入口暂未载入，请在插件管理中刷新。',true);}
 }
 async function session(){
  const ticket=++sessionTicket;let authenticated=false;
@@ -58,19 +62,21 @@ async function session(){
  }catch(error){if(ticket===sessionTicket){if(authenticated&&!['UNAUTHENTICATED','LOGIN_REQUIRED'].includes(error.message)){renderError(error);return;}loggedOut();throw error;}}
 }
 $('#scope-selector').addEventListener('change',e=>{selectScope(e.currentTarget.value).catch(renderError);});
-async function render(){if(!identity||!scopes.current)return;const context=scopes.current,call=context.call,request=context.request;const ticket=++renderTicket,activeView=()=>context.active()&&ticket===renderTicket;knowledgeUI.deactivate();processingUI.deactivate();settingsUI.deactivate();profilesUI.deactivate();pluginsUI.deactivate();gitPublicationsUI.deactivate();gatewayUI.deactivate();view.replaceChildren();message('');document.querySelectorAll('[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===page));const titles={overview:'工作台',caches:'L1 记忆缓存',entities:'实体列表',memories:'L2 记忆数据库',graph:'L3 知识图谱',documents:'技能与画像同步',plugins:'插件管理',gateway:'MCP 网关','git-publications':'Git Skill 发布',skills:'处理 Skill',settings:'设置',profiles:'用户画像'};$('#title').textContent=titles[page];
+async function render(){if(!identity||!scopes.current)return;const context=scopes.current,call=context.call,request=context.request;const ticket=++renderTicket,activeView=()=>context.active()&&ticket===renderTicket;knowledgeUI.deactivate();processingUI.deactivate();settingsUI.deactivate();profilesUI.deactivate();pluginsUI.deactivate();gitPublicationsUI.deactivate();gatewayUI.deactivate();triliumSyncUI.deactivate();view.replaceChildren();message('');document.querySelectorAll('[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===page));const titles={overview:'工作台',caches:'L1 记忆缓存',entities:'实体列表','migration-review':'迁移身份审核',memories:'L2 记忆数据库',graph:'L3 知识图谱',documents:'技能与画像同步','trilium-sync':'知识同步',plugins:'插件管理',gateway:'MCP 网关','git-publications':'Git Skill 发布',skills:'处理 Skill',settings:'设置',profiles:'用户画像'};$('#title').textContent=titles[page];
  if(availableScopes.find(item=>item.id===scope)?.recovery_required){const paused=card('恢复核对中','此空间的知识读取已暂停，不代表资料已删除。请先补齐停止记录并完成校验。');paused.append(button('刷新恢复状态',session,activeView));message('恢复校验通过并解冻后，才会恢复普通读取。',true);await renderRecoveryStatus({host:paused,call,element,active:activeView});return;}
  if(page==='profiles')return profilesUI.render();
  if(page==='settings')return settingsUI.render();
  if(page==='caches')return processingUI.renderCaches();
  if(page==='skills')return processingUI.renderSkills();
+ if(page==='migration-review')return knowledgeUI.renderQuarantine();
  if(page==='memories')return knowledgeUI.renderL2();
  if(page==='graph')return knowledgeUI.renderGraph();
  if(page==='overview'){const data=await request('/api/overview');if(ticket!==renderTicket)return;const current=data.scopes.find(s=>s.id===scope);if(!current){message('当前账号没有可访问的空间。',true);return;}const stats=element('div',undefined,'stats');view.append(stats);for(const [key,label] of Object.entries({memory_caches:'L1 缓存',assertions:'知识断言',entities:'实体',plugin_documents:'配置同步',migration_review_holds:'待审核项'})){const c=element('div',undefined,'card');c.append(element('div',String(current.counts[key]),'number'),element('span',label));stats.append(c);}const jobs=card('后台任务','队列与持久化记录，未完成任务不会显示为成功。');for(const job of current.jobs)jobs.append(element('p',`${job.kind} · ${job.state} · ${job.count}`));return;}
- if(page==='entities'){let after='';const holder=element('div');view.append(holder);async function load(){const data=await request('/api/entities?scope='+encodeURIComponent(context.scopeId)+'&after='+encodeURIComponent(after));for(const entity of data.items){const c=element('article',undefined,'card');c.append(element('h2',entity.name),element('p',entity.type_key+' · 第 '+entity.current_revision+' 版'),element('pre',entity.description||'暂无说明'));holder.append(c);}after=data.next_after;more.hidden=!after;}const more=button('加载更多',load,activeView);view.append(more);await load();return;}
+ if(page==='entities'){view.append(button('实体合并',()=>knowledgeUI.openMerge(),activeView),button('合并与撤销记录',()=>knowledgeUI.mergeHistory(),activeView),button('拆分知识归属',()=>knowledgeUI.openSplit(),activeView),button('拆分与撤销记录',()=>knowledgeUI.splitHistory(),activeView),button('解除实体别名',()=>knowledgeUI.openAliasSplit(),activeView),button('别名拆分记录',()=>knowledgeUI.aliasSplitHistory(),activeView));let after='';const holder=element('div');view.append(holder);async function load(){const data=await request('/api/entities?scope='+encodeURIComponent(context.scopeId)+'&after='+encodeURIComponent(after));for(const entity of data.items){const c=element('article',undefined,'card');c.append(element('h2',entity.name),element('p',entity.type_key+' · 第 '+entity.current_revision+' 版'),element('pre',entity.description||'暂无说明'),button('核对合并',()=>knowledgeUI.openMerge(entity.id),activeView),button('拆分此实体的知识',()=>knowledgeUI.openSplit(entity.id),activeView),button('解除此实体的别名',()=>knowledgeUI.openAliasSplit(entity.id),activeView));holder.append(c);}after=data.next_after;more.hidden=!after;}const more=button('加载更多',load,activeView);view.append(more);await load();return;}
  if(page==='documents'){const data=await call('plugin_document_list',{limit:100});if(ticket!==renderTicket)return;for(const item of data.items){const c=card(item.relative_path,'Trilium 笔记：'+item.note_id);c.append(button('查看与编辑',async()=>{const d=await call('plugin_document_get',{document_id:item.id});if(!activeView())return;const editor=element('textarea');editor.value=d.source.content;editor.setAttribute('aria-label',item.relative_path);const controls=element('div');controls.append(button('保存新版本',async()=>{await call('plugin_document_write',{document_id:item.id,content:editor.value,expected_revision:d.source.revision,reason:'用户通过已认证网页修改配置文档',operation_id:crypto.randomUUID()});if(!activeView())return;message('已保存新版本，等待插件同步。');await render();},activeView));c.append(editor,controls);},activeView));}if(data.has_more)message('当前显示前 100 项配置文档。');return;}
  if(page==='git-publications')return gitPublicationsUI.render();
  if(page==='gateway')return gatewayUI.render();
+ if(page==='trilium-sync')return triliumSyncUI.render();
  if(page==='plugins')return pluginsUI.render();}
 
 $('#login-form').addEventListener('submit',async e=>{e.preventDefault();const form=e.currentTarget,b=form.querySelector('button');b.disabled=true;$('#login-error').textContent='';try{const fields=new FormData(form);await request('/auth/login',{username:fields.get('username'),password:fields.get('password')});form.reset();await session();}catch{$('#login-error').textContent='登录失败，请核对账号和密码；连续失败后请稍后再试。';}finally{b.disabled=false;}});

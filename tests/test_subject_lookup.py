@@ -1,3 +1,20 @@
+from test_schema_fixture import SOURCE_REVIEW_HISTORY_OBJECTS,SCOPE_CURRENT_OBJECTS
+from test_schema_fixture import EVIDENCE_APPROVAL_LOOKUP_OBJECTS
+from test_schema_fixture import EVIDENCE_APPEND_SCAN_OBJECTS,EVIDENCE_APPEND_SCAN_TABLES
+from test_schema_fixture import COALESCENCE_EXTENSION_LOOKUP_OBJECTS
+from test_schema_fixture import COALESCENCE_EXTENSION_OBJECTS,COALESCENCE_EXTENSION_TABLES
+from test_schema_fixture import COALESCENCE_ADOPTION_STATE_OBJECTS,COALESCENCE_ADOPTION_STATE_TABLES
+from test_schema_fixture import COALESCENCE_ADOPTION_OBJECTS,COALESCENCE_ADOPTION_TABLES
+from test_schema_fixture import COALESCENCE_EVIDENCE_OBJECTS,COALESCENCE_EVIDENCE_TABLES
+from test_schema_fixture import ASSERTION_IDENTITY_OBJECTS,ASSERTION_IDENTITY_TABLES
+from test_schema_fixture import PARENT_LINK_OBJECTS
+from test_schema_fixture import assert_current_schema,assert_empty_alias_table,ALIAS_TABLES,ALIAS_OBJECTS,REFRESH_INDEX_OBJECTS
+from seraph_platform.scope_mutation_tracking import expected_objects as scope_objects
+from test_schema_fixture import INTERPRETATION_TABLES,INTERPRETATION_OBJECTS
+from test_schema_fixture import MAPPING_MULTIPLICITY_OBJECTS
+from test_schema_fixture import NOTE_SELECTION_TABLES,NOTE_SELECTION_OBJECTS
+from test_schema_fixture import EVIDENCE_IDENTITY_TABLES,EVIDENCE_IDENTITY_OBJECTS
+from test_schema_fixture import IDENTITY_REVIEW_TABLES,IDENTITY_REVIEW_OBJECTS
 """Canonical subject lookup: bounded work and transactional Core55 upgrade."""
 from contextlib import closing
 from pathlib import Path
@@ -5,7 +22,7 @@ import sqlite3
 import unittest
 from unittest.mock import patch
 import test_retrieval as fixtures
-from test_schema_fixture import without_subject_lookup_schema,EVIDENCE_CONTRIBUTION_OBJECTS,EVIDENCE_PRODUCER_OBJECTS,EVIDENCE_WITHDRAWAL_OBJECTS,EVIDENCE_TASK_OBJECTS,READ_PAYLOAD_OBJECTS,READ_EVIDENCE_OBJECTS,READ_MUTATION_OBJECTS,REVIEW_LOOKUP_OBJECTS
+from test_schema_fixture import without_subject_lookup_schema,EVIDENCE_CONTRIBUTION_OBJECTS,EVIDENCE_PRODUCER_OBJECTS,EVIDENCE_WITHDRAWAL_OBJECTS,EVIDENCE_TASK_OBJECTS,READ_PAYLOAD_OBJECTS,READ_EVIDENCE_OBJECTS,READ_MUTATION_OBJECTS,REVIEW_LOOKUP_OBJECTS,REDIRECT_OBJECTS,REDIRECT_TABLES
 from seraph_platform import PlatformStore,PlatformError
 from seraph_platform.retrieval import Retrieval
 from seraph_platform.lexical_canonical import CanonicalLexicalIndex
@@ -69,7 +86,7 @@ class SubjectLookupTests(unittest.TestCase):
     def test_nonempty55_upgrade_and_reopen_preserve_data_and_exact_revision_subjects(self):
         path,other=self.historical();before=self.snapshot(path);inode=path.stat().st_ino
         with closing(PlatformStore(path)) as upgraded:
-            self.assertEqual(upgraded.SCHEMA_VERSION,'64');self.assertEqual(path.stat().st_ino,inode)
+            assert_current_schema(self,upgraded);assert_empty_alias_table(self,upgraded);self.assertEqual(path.stat().st_ino,inode)
             self.assertEqual(upgraded.lexical_startup_status['state'],'verified')
             retrieval=Retrieval(upgraded)
             with upgraded.transaction(read_only=True):
@@ -82,9 +99,12 @@ class SubjectLookupTests(unittest.TestCase):
         after=self.snapshot(path)
         self.assertEqual({k:v for k,v in before[1].items() if k!='platform_meta'},
             {k:after[1][k] for k in before[1] if k!='platform_meta'})
-        self.assertEqual(set(after[1])-set(before[1]),{'evidence_contributions','evidence_producer_bindings','evidence_contribution_withdrawals','read_payload_meta','read_body_payloads','read_evidence_meta','read_evidence_generation','read_evidence_payloads','read_mutation_events'})
+        self.assertEqual(set(after[1])-set(before[1]),{'evidence_contributions','evidence_producer_bindings','evidence_contribution_withdrawals','read_payload_meta','read_body_payloads','read_evidence_meta','read_evidence_generation','read_evidence_payloads','read_mutation_events','scope_mutation_epochs'}|REDIRECT_TABLES|IDENTITY_REVIEW_TABLES|EVIDENCE_IDENTITY_TABLES|NOTE_SELECTION_TABLES|INTERPRETATION_TABLES|ALIAS_TABLES|ASSERTION_IDENTITY_TABLES|COALESCENCE_EVIDENCE_TABLES|COALESCENCE_ADOPTION_TABLES|COALESCENCE_ADOPTION_STATE_TABLES|COALESCENCE_EXTENSION_TABLES|EVIDENCE_APPEND_SCAN_TABLES)
         additions=set(after[0])-set(before[0])
-        self.assertEqual({row[1] for row in additions},EVIDENCE_CONTRIBUTION_OBJECTS|EVIDENCE_PRODUCER_OBJECTS|EVIDENCE_WITHDRAWAL_OBJECTS|EVIDENCE_TASK_OBJECTS|READ_PAYLOAD_OBJECTS|READ_EVIDENCE_OBJECTS|READ_MUTATION_OBJECTS|REVIEW_LOOKUP_OBJECTS|{'assertion_subject_revisions'})
+        self.assertEqual({row[1] for row in additions},EVIDENCE_CONTRIBUTION_OBJECTS|EVIDENCE_PRODUCER_OBJECTS|EVIDENCE_WITHDRAWAL_OBJECTS|EVIDENCE_TASK_OBJECTS|READ_PAYLOAD_OBJECTS|READ_EVIDENCE_OBJECTS|READ_MUTATION_OBJECTS|REVIEW_LOOKUP_OBJECTS|REDIRECT_OBJECTS|IDENTITY_REVIEW_OBJECTS|EVIDENCE_IDENTITY_OBJECTS|NOTE_SELECTION_OBJECTS|INTERPRETATION_OBJECTS|MAPPING_MULTIPLICITY_OBJECTS|{'endpoint_review_bindings','verification_resumption_events','verification_resumption_receipts'}|{'trilium_sync_maps','review_revisions','assertion_subject_revisions','extraction_review_event_transition'}|set(scope_objects())|ALIAS_OBJECTS|REFRESH_INDEX_OBJECTS|PARENT_LINK_OBJECTS|ASSERTION_IDENTITY_OBJECTS|COALESCENCE_EVIDENCE_OBJECTS|COALESCENCE_ADOPTION_OBJECTS|COALESCENCE_ADOPTION_STATE_OBJECTS|COALESCENCE_EXTENSION_OBJECTS|COALESCENCE_EXTENSION_LOOKUP_OBJECTS|EVIDENCE_APPEND_SCAN_OBJECTS|EVIDENCE_APPROVAL_LOOKUP_OBJECTS|SOURCE_REVIEW_HISTORY_OBJECTS|SCOPE_CURRENT_OBJECTS)
+        from seraph_platform.review_reset_schema import target_schema
+        review_sql=next(row[3] for row in after[0] if row[0]=='table' and row[1]=='review_revisions')
+        self.assertEqual(review_sql.replace('CREATE TABLE "review_revisions"','CREATE TABLE review_revisions',1),target_schema()['review_revisions'])
         self.assertIn(('index','assertion_subject_revisions','assertion_revisions',
             "CREATE INDEX assertion_subject_revisions ON assertion_revisions(scope_id,json_extract(body_json,'$.subject_id'),assertion_id,revision)"),additions)
         with closing(PlatformStore(path)):pass

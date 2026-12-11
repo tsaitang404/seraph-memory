@@ -14,7 +14,17 @@ class KnowledgeReview:
 
     def get(self, session, scope_id, assertion_id, *, assertion_revision=None):
         with self.store.transaction():
-            assertion = self.store.get_assertion(session, scope_id, assertion_id,assertion_revision)
+            # This response contains review metadata only. Do not materialize
+            # knowledge bodies or recursively reconstruct active evidence just
+            # to identify an existing revision. Authorization and both identity
+            # checks remain the same as the canonical assertion reader.
+            self.store._authorize(session,scope_id,'read')
+            identity=self.store.db.execute('SELECT current_revision FROM assertions WHERE id=? AND scope_id=?',(assertion_id,scope_id)).fetchone()
+            if identity is None:fail('NOT_FOUND','Assertion is unavailable.')
+            selected=identity[0] if assertion_revision is None else revision(assertion_revision)
+            if self.store.db.execute('SELECT 1 FROM assertion_revisions WHERE assertion_id=? AND revision=?',(assertion_id,selected)).fetchone() is None:
+                fail('NOT_FOUND','Assertion revision is unavailable.')
+            assertion={'revision':selected,'current_revision':identity[0]}
             head = self._head(scope_id,assertion_id)
             # The global head is the optimistic concurrency token for the whole
             # audit stream. A hold on historical L3 evidence must not replace
@@ -43,6 +53,28 @@ class KnowledgeReview:
         self.store.db.execute('INSERT INTO review_heads VALUES (?,?,?) ON CONFLICT(assertion_id) DO UPDATE SET revision=excluded.revision', (assertion,scope,rev))
         self.store._event(scope,'review',assertion,rev,'review.changed',operation)
         return rev
+
+    def _restore_unassessed_in_transaction(self,session,scope,assertion,*,assertion_revision,
+            expected_review_revision,reason,operation_id):
+        """Trusted compensation primitive only; never erase a recorded review."""
+        if not self.store.db.in_transaction or self.store._transaction_token is None or self.store.db.execute('PRAGMA query_only').fetchone()[0]:
+            fail('REVIEW_RESTORE_CONTEXT','Restore unknown assessment inside its managed write command.')
+        self.store._admin(session)
+        for permission in ('read','write','accept'):self.store._authorize(session,scope,permission)
+        revision(expected_review_revision);reason=text(reason,'reason',1500);operation_id=text(operation_id,'operation_id')
+        from .privacy import credential_like
+        if credential_like(reason):fail('CREDENTIAL_CONTENT','Do not store credentials in review restoration reasons.')
+        record=self.store.get_assertion(session,scope,assertion,assertion_revision)
+        selected=self.get(session,scope,assertion,assertion_revision=record['revision'])
+        if selected['review_revision']!=expected_review_revision:fail('REVISION_CONFLICT','Review audit head changed before restoration.')
+        if selected['status']!='needs_review':fail('REVIEW_RESTORE_STATE','Only a pending review may be restored to unknown assessment.')
+        from .knowledge_lifecycle import supersede_revision_jobs
+        fenced=supersede_revision_jobs(self.store,scope,assertion,record['revision'])
+        review_version=self._write(session,scope,assertion,record['revision'],'unassessed',None,reason,[],operation_id)
+        self.store._event(scope,'review',assertion,review_version,'review.unassessed_restored',operation_id)
+        return dict(assertion_id=assertion,assertion_revision=record['revision'],review_revision=review_version,
+            status='unassessed',confidence=None,fenced_jobs=fenced,acceptance_changed=False,
+            independent_support_created=False,original_reviews_retained=True)
 
     def feedback(self, session, scope_id, assertion_id, *, assertion_revision, kind, reason, operation_id):
         if kind not in ('wrong','uncertain','helpful'):

@@ -69,7 +69,7 @@ class CanonicalLexicalIndexTests(unittest.TestCase):
     def test_existing_canonical_content_is_fully_rebuilt_without_changing_business_rows(self):
         fact,_=self.add('original phrase')
         def snapshot():
-            tables=[r[0] for r in self.store.db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'lexical_%' AND name!='read_mutation_events'")]
+            tables=[r[0] for r in self.store.db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'lexical_%' AND name NOT IN ('read_mutation_events','scope_mutation_epochs')")]
             return {name:sorted(repr(tuple(row)) for row in self.store.db.execute('SELECT * FROM "'+name+'"')) for name in tables}
         before=snapshot();journal_before=self.store.db.execute('SELECT max(sequence) FROM read_mutation_events').fetchone()[0];self.api.initialize()
         self.assertIsNone(self.candidates('original'))

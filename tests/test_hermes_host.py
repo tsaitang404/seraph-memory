@@ -371,6 +371,28 @@ q.close()
 ''')
         self.assertEqual(result,{'state':'synchronized','revision':4})
 
+    def test_real_prefetch_keeps_canonical_identity_review_on_fixed_l3(self):
+        from seraph_platform.context_pins import ContextPins
+        from seraph_platform.entity_redirects import EntityRedirects
+        f=self.fixture;ids=[]
+        for n in range(2):ids.append(f.store.create_entity(f.owner,f.scope,namespace='host-identity',external_key=str(n),type_key='host',name='Synthetic host',operation_id='host-entity-'+str(n))['entity_id'])
+        source=f.store.record_source(f.owner,f.scope,system='fixture',external_id='identity',content='Synthetic fixed identity knowledge',operation_id='host-identity-source')
+        claim=f.store.create_assertion(f.owner,f.scope,body={'text':'Synthetic fixed identity knowledge','subject_id':ids[0],'predicate':'state','object_value':{'type':'string','value':'ready'}},source_id=source['source_id'],source_revision=1,operation_id='host-identity-claim')['assertion_id']
+        f.store.accept(f.owner,f.scope,claim,assertion_revision=1,expected_assertion_revision=1,expected_acceptance_revision=0,reason='Synthetic accepted identity',operation_id='host-identity-accept')
+        ContextPins(f.store).set(f.agent,f.scope,references=[{'assertion_id':claim,'assertion_revision':1,'acceptance_revision':1}],expected_revision=0,reason='Synthetic pin',operation_id='host-identity-pin')
+        with f.store.transaction():
+            EntityRedirects(f.store)._append_in_transaction(f.owner,f.scope,source_id=ids[0],target_id=ids[1],state='active',expected_redirect_revision=0,expected_source_revision=1,expected_target_revision=1,reason='Synthetic identity',operation_id='host-identity-change')
+        before=f.store.db.total_changes
+        result=self.host('''block=m.prefetch_all('nonmatching-query',session_id='fixture-session')
+assert 'Synthetic fixed identity knowledge' in block
+assert '"requires_identity_review": true' in block and '"needs_verification": true' in block
+assert '"identity_verification_transferred": false' in block
+assert '"assertion_body_rewritten": false' in block
+print(json.dumps({'identity_warning_reached_host':True,'model_called':False}))
+m.shutdown_all();q.close()
+''',context_prefetch=True)
+        self.assertTrue(result['identity_warning_reached_host']);self.assertEqual(before,f.store.db.total_changes)
+
 
 if __name__ == '__main__':
     unittest.main()

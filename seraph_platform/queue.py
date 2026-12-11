@@ -14,6 +14,12 @@ class JobQueue:
         self.store = store
 
     def _maintenance_authority(self, session, scope_id, kind):
+        if kind=='knowledge.evidence-source-adjudicate':
+            self.store._admin(session)
+            for permission in ('read','write','accept','work'):self.store._authorize(session,scope_id,permission,_fresh=True)
+        if kind in ('knowledge.coalescence-input-review','knowledge.coalescence-assess'):
+            self.store._admin(session)
+            self.store._authorize(session,scope_id,'read',_fresh=True)
         if kind=='index.lexical.v1':
             from .lexical_jobs import LexicalMaintenanceJobs
             LexicalMaintenanceJobs(self.store)._authorize(session,scope_id)
@@ -46,13 +52,77 @@ class JobQueue:
                 current = False
         return current
 
-    def _input_current(self,scope,kind,payload,versions):
+    def _current_for_caller(self,session,scope,kind,payload,versions):
+        # Preserve the established four-argument currentness hook for existing
+        # job protocols; only the actor-bound review needs an actual caller.
+        if kind in ('knowledge.coalescence-input-review','knowledge.coalescence-assess','knowledge.coalescence-evidence-assess','knowledge.evidence-source-review','knowledge.evidence-source-adjudicate'):
+            return self._input_current(scope,kind,payload,versions,session=session)
+        return self._input_current(scope,kind,payload,versions)
+
+    def _input_current(self,scope,kind,payload,versions,*,session=None):
         current=self._versions(scope,versions)
+        if kind=='knowledge.coalescence-input-review':
+            from .assertion_coalescence_tasks import inputs_current
+            if session is None or not inputs_current(self.store,session,scope,payload,versions):return False
+        if kind=='knowledge.coalescence-assess':
+            from .assertion_coalescence_assessment_tasks import inputs_current
+            if session is None or not inputs_current(self.store,session,scope,payload,versions):return False
+        if kind=='knowledge.evidence-source-adjudicate':
+            from .source_adjudication_tasks import inputs_current as source_adjudication_current
+            if not source_adjudication_current(self.store,session,scope,payload,versions):return False
+        if kind=='knowledge.evidence-source-review':
+            from .evidence_source_reviews import inputs_current as source_review_current
+            if not source_review_current(self.store,session,scope,payload,versions):return False
+        if kind=='knowledge.coalescence-evidence-assess':
+            from .coalescence_extension_tasks import inputs_current as extension_current
+            if session is None or not extension_current(self.store,session,scope,payload,versions):return False
+        if kind=='knowledge.extract-refresh-scan':
+            from .extraction_refresh import current as extraction_refresh_current
+            if not extraction_refresh_current(self.store,scope,payload,versions):return False
+        if kind=='knowledge.extract':
+            from .extraction_aliases import current as extraction_current
+            if not extraction_current(self.store,scope,payload,versions):return False
         from .evidence_tasks import inputs_current
         if not inputs_current(self.store,scope,kind,payload):return False
+        if kind in ('knowledge.verify','knowledge.adjudicate') and isinstance(payload,dict):
+            from .initial_verification import inputs_current as initial_current
+            if not initial_current(self.store,scope,payload):return False
+        if kind=='knowledge.reconcile':
+            from .historical_reconciliation import inputs_current as reconciliation_current
+            if not reconciliation_current(self.store,scope,payload):return False
         if kind=='index.lexical.v1':
             from .lexical_jobs import inputs_current
             if not inputs_current(self.store,scope,payload):return False
+        if kind=='knowledge.adjust-scan':
+            from .adjustment_scheduler import scan_current
+            if not scan_current(self.store,scope,payload,versions):return False
+        if kind=='knowledge.adjust-execution-scan':
+            from .adjustment_execution_scheduler import scan_current as execution_scan_current
+            if not execution_scan_current(self.store,scope,payload,versions):return False
+        if kind=='knowledge.adjust-revision':
+            from .adjustment_knowledge_tasks import inputs_current as knowledge_candidate_current
+            if not knowledge_candidate_current(self.store,scope,payload,versions):return False
+        if kind=='knowledge.adjust-composite':
+            from .adjustment_composite_tasks import inputs_current as composite_change_current
+            if not composite_change_current(self.store,scope,payload,versions):return False
+        if kind=='knowledge.adjust-entity':
+            from .adjustment_entity_tasks import inputs_current as entity_change_current
+            if not entity_change_current(self.store,scope,payload,versions):return False
+        if kind=='knowledge.adjust-execute':
+            from .adjustment_execution_tasks import inputs_current as adjustment_execution_current
+            if not adjustment_execution_current(self.store,scope,payload,versions):return False
+        if kind=='knowledge.adjust-assessment-scan':
+            from .adjustment_assessment_scheduler import scan_current as assessment_scan_current
+            if not assessment_scan_current(self.store,scope,payload,versions):return False
+        if kind=='knowledge.adjust-assess':
+            from .adjustment_assessment_tasks import inputs_current as assessment_current
+            if not assessment_current(self.store,scope,payload,versions):return False
+        if kind=='knowledge.adjust-plan':
+            from .adjustment_tasks import inputs_current as adjustment_current
+            if not adjustment_current(self.store,scope,payload,versions):return False
+        if kind in ('knowledge.verify','knowledge.adjudicate') and isinstance(payload,dict):
+            from .evidence_confirmation import inputs_current as confirmation_current
+            if not confirmation_current(self.store,scope,payload):return False
         from .source_blocks import job_blocked
         if job_blocked(self.store,scope,payload,versions):return False
         from .knowledge_lifecycle import JOB_KINDS,withdrawn
@@ -72,7 +142,7 @@ class JobQueue:
                 if (row[0] if row else 0)!=ref.get('revision'):return False
         return current
 
-    def _enqueue(self, scope_id, *, kind, dedupe_key, payload, input_versions, max_attempts=3, run_after=None):
+    def _enqueue(self, scope_id, *, kind, dedupe_key, payload, input_versions, max_attempts=3, run_after=None, _session=None):
         # Called only in an authorized transaction.
         kind, dedupe_key = text(kind, 'kind'), text(dedupe_key, 'dedupe_key', 500)
         if type(max_attempts) is not int or not 1 <= max_attempts <= 100:
@@ -90,7 +160,15 @@ class JobQueue:
             if old['input_digest'] != fingerprint:
                 fail('JOB_KEY_REUSED', 'Task dedupe key has different input; do not create a replacement blindly.')
             return self._decode(old)
-        current = self._input_current(scope_id,kind,payload,input_versions)
+        if kind=='knowledge.coalescence-evidence-assess':
+            if type(payload) is not dict or type(payload.get('binding')) is not dict:
+                fail('INPUT_INVALID','Source-review tasks require their native binding document.')
+            if dedupe_key!='extension-assessment:'+digest(payload['binding']):fail('JOB_KEY_REUSED','Use the one native source-review key for these exact inputs.')
+        if kind=='knowledge.evidence-source-adjudicate':
+            if type(payload) is not dict or dedupe_key!='source-adjudication-task:'+digest(payload):fail('JOB_KEY_REUSED','Use the exact native source decision task key.')
+        if kind=='knowledge.evidence-source-review':
+            if type(payload) is not dict or type(payload.get('binding')) is not dict or dedupe_key!='source-agent-review:'+digest(payload['binding']):fail('JOB_KEY_REUSED','Use the one exact native Agent source-review binding.')
+        current = self._current_for_caller(_session,scope_id,kind,payload,input_versions)
         key = identifier()
         self.store.db.execute('''INSERT INTO jobs
             (id,scope_id,kind,dedupe_key,input_digest,payload_json,input_versions_json,state,max_attempts,run_after,created_at,updated_at)
@@ -102,10 +180,11 @@ class JobQueue:
     def enqueue(self, session, scope_id, *, kind, dedupe_key, payload, input_versions=None, max_attempts=3, run_after=None):
         with self.store.transaction():
             self.store._authorize(session, scope_id, 'write')
+            if kind in ('knowledge.evidence-source-review','knowledge.evidence-source-adjudicate'):fail('SOURCE_REVIEW_HISTORY_API_REQUIRED','Use the exact source review protocol rather than generic enqueue result replay.')
             self._maintenance_authority(session,scope_id,kind)
             return self._enqueue(scope_id, kind=kind, dedupe_key=dedupe_key, payload=payload,
                                  input_versions=[] if input_versions is None else input_versions,
-                                 max_attempts=max_attempts, run_after=run_after)
+                                 max_attempts=max_attempts, run_after=run_after,_session=session)
 
     @staticmethod
     def _decode(row):
@@ -119,6 +198,7 @@ class JobQueue:
         with self.store._lock:
             self.store._authorize(session, scope_id, 'read')
             result=self._read(scope_id, job_id)
+            if result['kind'] in ('knowledge.coalescence-evidence-assess','knowledge.evidence-source-review','knowledge.evidence-source-adjudicate'):fail('EXTENSION_ASSESSMENT_HISTORY_API_REQUIRED','Use source-review history so stopped or stale model text is not disclosed.')
             self._maintenance_authority(session,scope_id,result['kind'])
             return result
 
@@ -149,8 +229,14 @@ class JobQueue:
                 params += kinds
             query += ' ORDER BY run_after,created_at,id'
             for row in self.store.db.execute(query, params).fetchall():
+                if row['kind'] in ('knowledge.coalescence-input-review','knowledge.coalescence-assess','knowledge.evidence-source-adjudicate'):
+                    owner_payload=json.loads(row['payload_json'])
+                    if isinstance(owner_payload,dict) and isinstance(owner_payload.get('principal_id'),str) and owner_payload['principal_id'] and owner_payload['principal_id']!=session.principal_id:
+                        # Another caller must not retire valid actor-bound work
+                        # merely by scanning this shared queue.
+                        continue
                 self._maintenance_authority(session,scope_id,row['kind'])
-                if not self._input_current(scope_id,row['kind'],json.loads(row['payload_json']),json.loads(row['input_versions_json'])):
+                if not self._current_for_caller(session,scope_id,row['kind'],json.loads(row['payload_json']),json.loads(row['input_versions_json'])):
                     self.store.db.execute("UPDATE jobs SET state='superseded',lease_until=NULL,updated_at=? WHERE id=?", (now, row['id']))
                     continue
                 self.store.db.execute("UPDATE jobs SET state='running',attempts=attempts+1,fencing_token=fencing_token+1,lease_owner=?,lease_until=?,retry_digest=NULL,updated_at=? WHERE id=?", (session.principal_id, now+lease_seconds, now, row['id']))
@@ -198,7 +284,7 @@ class JobQueue:
                 return self._decode(row)
             self._running(row)
             now = self.store.clock()
-            if not self._input_current(scope_id,row['kind'],json.loads(row['payload_json']),json.loads(row['input_versions_json'])):
+            if not self._current_for_caller(session,scope_id,row['kind'],json.loads(row['payload_json']),json.loads(row['input_versions_json'])):
                 self.store.db.execute("UPDATE jobs SET state='superseded',lease_until=NULL,updated_at=? WHERE id=?", (now, job_id))
                 return self._read(scope_id, job_id)
             outcome = effect() if effect is not None else result
@@ -206,6 +292,10 @@ class JobQueue:
             # A callback may not consume its own lease or mutate its generation.
             fresh = self._owned(session, scope_id, job_id, fencing_token)
             self._running(fresh)
+            # Heartbeat may renew this same live lease. Task identity, input,
+            # retry budget and unpublished completion fields stay immutable.
+            if set(fresh.keys())!=set(row.keys()) or any(fresh[k]!=row[k] for k in row.keys() if k not in ('lease_until','updated_at')):
+                fail('JOB_CHANGED_DURING_COMPLETION','Local effect changed its own task identity or completion input.')
             self.store.db.execute("UPDATE jobs SET state='succeeded',result_json=?,completion_digest=?,lease_until=NULL,updated_at=? WHERE id=?", (encoded, fingerprint, now, job_id))
             return self._read(scope_id, job_id)
 
@@ -233,6 +323,7 @@ class JobQueue:
         with self.store.transaction():
             self.store._authorize(session, scope_id, 'write')
             row = self._read(scope_id, job_id)
+            if row['kind'] in ('knowledge.coalescence-evidence-assess','knowledge.evidence-source-review','knowledge.evidence-source-adjudicate'):fail('EXTENSION_ASSESSMENT_HISTORY_API_REQUIRED','Use the source-review task API for cancellation metadata.')
             self._maintenance_authority(session,scope_id,row['kind'])
             if row['state'] in ('succeeded', 'failed', 'superseded', 'cancelled'):
                 return row

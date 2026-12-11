@@ -1,3 +1,4 @@
+from test_schema_fixture import assert_current_schema
 from test_schema_fixture import without_forgetting_schema
 """Actual synthetic HTTPS MCP, complete pagination, owner ledgers and verification."""
 import copy,json,sqlite3,unittest
@@ -129,7 +130,7 @@ class GatewayTests(unittest.TestCase):
             unconfigured=PluginRegistry(upgraded).get(self.owner,unconfigured_scope,plugin_id='gateway');self.assertFalse(unconfigured['enabled']);self.assertEqual(unconfigured['revision'],0)
             # The original scope was explicitly enabled before backup; no upstream is invented.
             self.assertEqual(Gateway(upgraded).list(self.owner,self.scope)['items'],[])
-            self.assertEqual(upgraded.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()[0],'64')
+            assert_current_schema(self,upgraded)
         finally:upgraded.close()
 
     def test_request_and_configuration_history_survive_reopen_without_replaying_network(self):

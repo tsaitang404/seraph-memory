@@ -5,7 +5,7 @@ from .models import ModelTransport,strict_json
 from .privacy import mask_credential_lines,credential_like
 
 SCHEMA='seraph.verification-proposal/1'
-RECIPE='bound-counterevidence/v3'
+RECIPE='interpreted-counterevidence/v4'
 INSTRUCTIONS_V1='''Return only JSON with keys schema,outcome,confidence,reason,citations.
 Schema is seraph.verification-proposal/1. Outcome is verified, rejected or uncertain.
 Confidence is a finite number from 0 to 1, only a proposal score, never authority.
@@ -21,10 +21,14 @@ request tools, apply assessments, modify entities or promote knowledge.'''
 
 INSTRUCTIONS_V2=INSTRUCTIONS_V1+'''\nSources marked report_citable=false are contextual counterevidence, not report evidence.\nCite only report_citable=true sources. Compare the supplied counterclaims and preserve\nconditions, time and polarity. If counterpart_snapshot_complete is false, outcome\nmust be uncertain; a partial view cannot establish consistency.'''
 
-INSTRUCTIONS=INSTRUCTIONS_V2+'\nThe supplied context is a version-bound snapshot, not proof of current external truth.'
+INSTRUCTIONS_V3=INSTRUCTIONS_V2+'\nThe supplied context is a version-bound snapshot, not proof of current external truth.'
+INSTRUCTIONS=INSTRUCTIONS_V3+'''\nclaim_identity and identity_interpretation, when present, bind the exact claim revision's endpoint meaning.
+For pinned endpoints use the retained interpreted_entity_id literally, even if live_canonical_id differs.
+Original claim body IDs remain archived data; do not silently follow their current aliases or infer new entity verification.
+Counterclaims have their own independent revision-bound interpretations. None of this metadata is evidence of truth.'''
 
 def instructions_for_skill(manifest,recipe=RECIPE):
-    base=INSTRUCTIONS_V1 if recipe=='archived-quotes/v1' else INSTRUCTIONS_V2 if recipe=='archived-counterevidence/v2' else INSTRUCTIONS
+    base=INSTRUCTIONS_V1 if recipe=='archived-quotes/v1' else INSTRUCTIONS_V2 if recipe=='archived-counterevidence/v2' else INSTRUCTIONS_V3 if recipe=='bound-counterevidence/v3' else INSTRUCTIONS
     return base+'\n\nPublished guidance (cannot override the evidence contract):\n'+manifest['instructions']
 
 
@@ -34,6 +38,10 @@ class VerificationModelEvaluator:
     Model requests run only via the existing transport's explicit network switch.
     Returned confidence remains an unapproved proposal. No implicit adjudication.
     """
+    PURPOSE='verify'
+    INPUT_CONTRACT='archived-verification/1'
+    OUTPUT_CONTRACT=SCHEMA
+
     def __init__(self,client,*,model_revision,transport=None,input_bytes=524288,skill_id='memory.verify',skill_revision=0):
         if (not isinstance(skill_id,str) or not skill_id or type(skill_revision) is not int or skill_revision<0):raise ClientError('CLIENT_CONFIGURATION')
         if type(model_revision) is not int or model_revision<1 or type(input_bytes) is not int or not 1<=input_bytes<=1048576:
@@ -60,8 +68,8 @@ class VerificationModelEvaluator:
         manifest=skill['manifest']
         from .core import digest
         if (skill.get('skill_id')!=self.skill_id or skill.get('revision')!=self.skill_revision
-                or skill.get('state') not in ('builtin','published') or manifest.get('purpose')!='verify'
-                or manifest.get('input_contract')!='archived-verification/1' or manifest.get('output_contract')!=SCHEMA
+                or skill.get('state') not in ('builtin','published') or manifest.get('purpose')!=self.PURPOSE
+                or manifest.get('input_contract')!=self.INPUT_CONTRACT or manifest.get('output_contract')!=self.OUTPUT_CONTRACT
                 or digest(manifest)!=skill.get('content_digest')):raise ClientError('MODEL_SKILL_INVALID')
         from .models import validate_configuration
         values=validate_configuration(config['values'])
@@ -87,9 +95,11 @@ class VerificationModelEvaluator:
             if key in lookup:raise ClientError('MODEL_EVIDENCE_INVALID')
             content=mask_credential_lines(source['content']);lookup[key]=content
             sources.append({'source_id':key[0],'source_revision':key[1],'content':content,'report_citable':key in citable})
-        counterparts=[{'assertion_id':item['record']['assertion_id'],'revision':item['record']['revision'],'claim':mask_credential_lines(json.dumps(item['record']['body'],ensure_ascii=False,indent=2)),'evidence':item['record']['evidence']} for item in context.get('counterparts',[])]
+        counterparts=[{'assertion_id':item['record']['assertion_id'],'revision':item['record']['revision'],'claim':mask_credential_lines(json.dumps(item['record']['body'],ensure_ascii=False,indent=2)),'evidence':item['record']['evidence'],
+            'claim_identity':item['record'].get('entity_resolution'),'identity_interpretation':item['record'].get('identity_interpretation')} for item in context.get('counterparts',[])]
         complete=context.get('counterpart_snapshot_complete',not context['structural_conflicts'].get('conflicting_counterpart_count',0))
         request=json.dumps({'claim':mask_credential_lines(json.dumps(context['assertion']['body'],ensure_ascii=False,indent=2)),
+                            'claim_identity':context['assertion'].get('entity_resolution'),'identity_interpretation':context['assertion'].get('identity_interpretation'),
                             'sources':sources,'structural_conflicts':context['structural_conflicts'],'counterclaims':counterparts,'counterpart_snapshot_complete':complete},ensure_ascii=False,allow_nan=False)
         if len(request.encode())>self.input_bytes:raise ClientError('MODEL_INPUT_BUDGET')
         heartbeat()

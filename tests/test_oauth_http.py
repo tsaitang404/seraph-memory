@@ -86,6 +86,34 @@ class OAuthHTTPTests(OAuthFixture):
         status,_,_=self.http('GET','/oauth-management.mjs');self.assertEqual(status,200)
 
 
+    def test_read_delegation_lists_paginated_native_tools_and_revocation_stops_listing(self):
+        tokens=self.browser_flow();token=tokens['access_token'];cursor=None;names=[];first_cursor=None
+        before=self.store.db.total_changes
+        for _ in range(20):
+            status,body,_=self.rpc(token,{'jsonrpc':'2.0','id':'catalog','method':'tools/list',
+                'params':{} if cursor is None else {'cursor':cursor}},**{'MCP-Protocol-Version':'2025-11-25'})
+            self.assertEqual(status,200);value=json.loads(body);self.assertNotIn('error',value)
+            page=value['result'];self.assertLessEqual(len(page['tools']),50)
+            names.extend(tool['name'] for tool in page['tools']);cursor=page.get('nextCursor')
+            if first_cursor is None:first_cursor=cursor
+            if cursor is None:break
+        else:self.fail('OAuth native catalog pagination did not terminate')
+        self.assertIn('memory_search',names);self.assertNotIn('source_record',names)
+        self.assertNotIn('model_configuration_configure',names);self.assertEqual(len(names),len(set(names)))
+        status,body,_=self.rpc(token,{'jsonrpc':'2.0','id':'capabilities','method':'tools/call',
+            'params':{'name':'memory_capabilities','arguments':{'scope_id':self.scope}}})
+        self.assertEqual(status,200);result=json.loads(body)['result'];self.assertFalse(result['isError'])
+        capabilities=json.loads(result['content'][0]['text'])
+        grouped={t['name'] for group in capabilities['groups'].values() for t in group}
+        self.assertTrue(grouped<=set(names));self.assertNotIn('knowledge_assess',grouped)
+        self.assertTrue(capabilities['groups_filtered_by_scope_permissions'])
+        self.assertEqual(self.store.db.total_changes,before)
+        self.oauth.revoke({'client_id':self.client,'token':tokens['refresh_token']})
+        status,_,_=self.rpc(token,{'jsonrpc':'2.0','id':'revoked-list','method':'tools/list',
+            'params':{} if first_cursor is None else {'cursor':first_cursor}})
+        self.assertEqual(status,401)
+
+
 import unittest
 
 class ConcurrentShutdownTests(unittest.TestCase):

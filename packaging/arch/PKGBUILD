@@ -2,9 +2,9 @@
 # Standard makepkg recipe: no downloads, dependency installation or service hooks.
 pkgname=seraph-memory
 pkgver=0.3.0
-pkgrel=91
+pkgrel=92
 pkgdesc='Independent memory platform core and offline migration tools (preview)'
-arch=('any')
+arch=('x86_64')
 url='https://github.com/tsaitang404/seraph-memory'
 license=('MIT')
 _py_minor=$(/usr/bin/python -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
@@ -14,7 +14,12 @@ checkdepends=('nodejs' 'python-yaml' 'git' 'openssl')
 optdepends=('nodejs: generate optional Trilium backend script modules' 'git: native HTTPS Skill repository reads and explicitly approved publication')
 options=('!strip')
 source=("${pkgname}-${pkgver}-${pkgrel}.tar.gz")
-sha256sums=('5cd2d54ab1be2246bf955fa44a6dc9ef756daef47763e7df319ffd0f68d1be7e')
+sha256sums=('872847e4d41754920bf741858f0a137fa82779ca0ed367ce1f85d3ae4ac46bc1')
+
+build() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  /usr/bin/python scripts/build_numeric_kernel.py --output-dir build/native
+}
 
 check() {
   cd "${srcdir}/${pkgname}-${pkgver}"
@@ -29,6 +34,9 @@ package() {
   local _file
   for _file in seraph_platform/*.py seraph_platform/*.sql; do
     install -Dm644 "${_file}" "${pkgdir}/${_site}/${_file}"
+  done
+  for _file in build/native/_numeric_products*.so; do
+    install -Dm755 "${_file}" "${pkgdir}/${_site}/seraph_platform/${_file##*/}"
   done
   /usr/bin/python -m compileall -q --invalidation-mode checked-hash \
     -d "/${_site}/seraph_platform" "${pkgdir}/${_site}/seraph_platform"

@@ -16,6 +16,14 @@ const detail=id=>({record:{assertion_id:id,revision:1,current_revision:1,body:{k
  protected_content:false,held:false,review:{assertion_revision:1,status:'verified',confidence:.9,review_revision:1},
  acceptance:{revision:1,accepted_revision:1,status:'accepted'},evidence:[],history:[]});
 const text=n=>n.all().map(n=>n.textContent+' '+n.value).join(' ');
+test('relation editor rechecks and displays exact selected-version admission without writing',async()=>{
+ const data=detail('one');data.endpoint_dependencies={schema:'seraph.endpoint-review-dependencies/1',assertion_id:'one',assertion_revision:1,
+  metadata_only:true,applicable:true,bindings_checked:0,required_revisions:[],inactive_revisions:[],input_digest:'a'.repeat(64)};
+ const f=await fixture({knowledge_detail:()=>data});try{await f.open('one');assert.match(text(f.dialog),/本版本没有绑定的对象审核/);
+  assert.deepEqual(f.calls.find(c=>c.name==='knowledge_detail').args,{assertion_id:'one',assertion_revision:1});
+  assert.equal(f.calls.filter(c=>c.name==='knowledge_edit').length,0);
+ }finally{f.cleanup();}
+});
 async function fixture(extra={},mode='graph'){
  const view=new Node('main'),dialog=new Node('dialog'),calls=[],messages=[],previous=globalThis.document;
  globalThis.document={querySelector:selector=>selector==='#knowledge-dialog'?dialog:null};
@@ -87,7 +95,7 @@ test('missing endpoints or malformed catalogue never redirect a relation or crea
   const f=await fixture({knowledge_graph:()=>({...catalogue(),nodes})},'L2');try{await f.open('one');
    assert.equal(f.input('知识内容'),undefined);await f.form().events.submit({preventDefault(){}});
    assert.equal(f.calls.filter(c=>c.name==='knowledge_edit').length,0);
-   assert.ok(f.calls.every(c=>['knowledge_list','knowledge_detail','knowledge_graph'].includes(c.name)));
+   assert.ok(f.calls.every(c=>['knowledge_list','knowledge_detail','knowledge_graph','vector_index_status'].includes(c.name)));
   }finally{f.cleanup();}}
 });
 test('invalid save identity, layer or revision is not confirmed or refreshed',async()=>{
@@ -119,7 +127,7 @@ test('L2 save refreshes only its own list without promoting the knowledge',async
 test('typed property editing retains type and parses values without inventing an entity target',async()=>{
  const value={type:'boolean',value:false};const body={...detail('one').record.body,object_value:value};delete body.object_entity_id;
  const f=await fixture({knowledge_detail:()=>({...detail('one'),record:{...detail('one').record,body}})},'L2');
- try{await f.open('one');f.input('属性值（boolean）').value='true';await f.form().events.submit({preventDefault(){}});
+ try{await f.open('one');f.input('属性值').value='true';await f.form().events.submit({preventDefault(){}});
   const write=f.calls.find(c=>c.name==='knowledge_edit');assert.deepEqual(write.args.body.object_value,{type:'boolean',value:true});
   assert.equal(Object.hasOwn(write.args.body,'object_entity_id'),false);
  }finally{f.cleanup();}
@@ -149,5 +157,84 @@ test('a newer editor stays usable when an earlier confirmed save refresh finishe
   await f.form().events.submit({preventDefault(){}});
   assert.deepEqual(f.calls.filter(c=>c.name==='knowledge_edit').map(c=>c.args.assertion_id),['one','two']);
   assert.equal(f.messages.length,1);
+ }finally{f.cleanup();}
+});
+
+test('projected graph retains original endpoint and requires explicit new-version consent',async()=>{
+ const projected=()=>({...catalogue(),nodes:[{id:'canonical',name:'Canonical host',type:'host',tags:[],alias_entity_ids:['host']},catalogue().nodes[1]]});
+ const f=await fixture({knowledge_graph:projected});try{await f.open('one');
+  assert.equal(f.input('主体对象').value,'host');assert.ok(f.input('主体对象').children.some(n=>n.value==='host'));
+  assert.match(text(f.dialog),/原 ID host → 规范对象 Canonical host/);
+  const consent=f.input('我已核对原端点与规范对象，确认保存新版本');assert.ok(consent);assert.equal(Boolean(consent.checked),false);
+  await f.form().events.submit({preventDefault(){}});assert.equal(f.calls.filter(c=>c.name==='knowledge_edit').length,0);
+  assert.match(text(f.dialog),/请先核对原端点/);consent.checked=true;
+  await f.form().events.submit({preventDefault(){}});
+  const write=f.calls.find(c=>c.name==='knowledge_edit');assert.equal(write.args.body.subject_id,'host');assert.equal(write.args.body.object_entity_id,'service');assert.deepEqual(write.args.expected_entity_ids,{subject_id:'canonical',object_entity_id:'service'});assert.equal(write.args.expected_assertion_revision,1);
+ }finally{f.cleanup();}
+});
+test('ambiguous, duplicated or canonical-overlapping aliases never enable editing',async()=>{
+ const variants=[
+  [{id:'canonical',name:'Canonical',type:'host',tags:[],alias_entity_ids:['host','host']},catalogue().nodes[1]],
+  [{id:'canonical',name:'Canonical',type:'host',tags:[],alias_entity_ids:['host']},{id:'other',name:'Other',type:'host',tags:[],alias_entity_ids:['host']},catalogue().nodes[1]],
+  [{...catalogue().nodes[0],alias_entity_ids:['service']},catalogue().nodes[1]],
+  [{id:'canonical',name:'Canonical',type:'host',tags:[],alias_entity_ids:'host'},catalogue().nodes[1]],
+ ];
+ for(const nodes of variants){const f=await fixture({knowledge_graph:()=>({...catalogue(),nodes})});try{
+  await f.open('one');assert.equal(f.input('知识内容'),undefined);await f.form().events.submit({preventDefault(){}});
+  assert.equal(f.calls.filter(c=>c.name==='knowledge_edit').length,0);assert.match(text(f.dialog),/原 ID 对应关系不完整或有歧义/);
+ }finally{f.cleanup();}}
+});
+
+const retainedDetail=()=>({...detail('one'),identity_interpretation:{assertion_id:'one',assertion_revision:1,endpoints:{
+ subject_id:{stored_entity_id:'host',interpreted_entity_id:'original-host',pinned:true},
+ object_entity_id:{stored_entity_id:'service',interpreted_entity_id:'service',pinned:false},
+}}});
+test('text-only edits preserve retained meaning despite a later alias redirect without new identity consent',async()=>{
+ const f=await fixture({knowledge_detail:retainedDetail,knowledge_graph:()=>({...catalogue(),nodes:[
+  {id:'current-host',name:'Current host',type:'host',alias_entity_ids:['host']},catalogue().nodes[1],
+ ]})});try{
+  await f.open('one');assert.match(text(f.dialog),/主体保留含义：original-host/);
+  f.input('知识内容').value='Updated text';await f.form().events.submit({preventDefault(){}});
+  const write=f.calls.find(c=>c.name==='knowledge_edit');assert.ok(write);
+  assert.equal(write.args.body.subject_id,'host');assert.deepEqual(write.args.expected_entity_ids,{subject_id:'original-host',object_entity_id:'service'});
+ }finally{f.cleanup();}
+});
+test('explicit endpoint replacement uses current identity rather than the previous retained meaning',async()=>{
+ const f=await fixture({knowledge_detail:retainedDetail,knowledge_graph:()=>({...catalogue(),nodes:[
+  {...catalogue().nodes[0],current_canonical_id:'current-host'},
+  {id:'current-host',name:'Current host',type:'host'},catalogue().nodes[1],
+ ]})});try{
+  await f.open('one');f.input('主体对象').value='current-host';await f.form().events.submit({preventDefault(){}});
+  const write=f.calls.find(c=>c.name==='knowledge_edit');assert.equal(write.args.expected_entity_ids.subject_id,'current-host');
+ }finally{f.cleanup();}
+});
+test('retained metadata must match exact assertion, revision and stored endpoints before editing',async()=>{
+ for(const mutate of [d=>d.assertion_id='two',d=>d.assertion_revision=2,d=>d.endpoints.subject_id.stored_entity_id='other',d=>delete d.endpoints.object_entity_id]){
+  const d=retainedDetail();mutate(d.identity_interpretation);const f=await fixture({knowledge_detail:()=>d});try{
+   await f.open('one');assert.equal(f.input('知识内容'),undefined);assert.match(text(f.dialog),/保留含义与当前正文或版本不匹配/);
+   await f.form().events.submit({preventDefault(){}});assert.equal(f.calls.some(c=>c.name==='knowledge_edit'),false);
+  }finally{f.cleanup();}
+ }
+});
+test('L2 relation can become typed property with no retained entity field',async()=>{
+ const f=await fixture({},'L2');try{await f.open('one');const shape=f.input('对象形式');shape.value='property';shape.events.change();f.input('属性类型').value='number';f.input('属性类型').events.change();f.input('属性值').value='42';
+  assert.equal(f.input('目标对象').disabled,true);assert.equal(f.input('属性值').disabled,false);await f.form().events.submit({preventDefault(){}});
+  const write=f.calls.find(c=>c.name==='knowledge_edit');assert.deepEqual(write.args.body.object_value,{type:'number',value:42});assert.equal(Object.hasOwn(write.args.body,'object_entity_id'),false);assert.deepEqual(write.args.expected_entity_ids,{subject_id:'host'});
+ }finally{f.cleanup();}
+});
+test('L2 property can become existing entity without retaining typed value',async()=>{
+ const body={...detail('one').record.body,object_value:{type:'string',value:'old'}};delete body.object_entity_id;
+ const f=await fixture({knowledge_detail:()=>({...detail('one'),record:{...detail('one').record,body}})},'L2');try{await f.open('one');f.input('对象形式').value='entity';f.input('对象形式').events.change();f.input('目标对象').value='service';await f.form().events.submit({preventDefault(){}});
+  const write=f.calls.find(c=>c.name==='knowledge_edit');assert.equal(write.args.body.object_entity_id,'service');assert.equal(Object.hasOwn(write.args.body,'object_value'),false);assert.deepEqual(write.args.expected_entity_ids,{subject_id:'host',object_entity_id:'service'});
+ }finally{f.cleanup();}
+});
+test('invalid typed replacement never reaches a write command',async()=>{
+ for(const [type,value] of [['number','true'],['number','1e999'],['boolean','1'],['boolean','{}'],['json','{"n":1e999}'],['json','{']]){
+  const f=await fixture({},'L2');try{await f.open('one');f.input('对象形式').value='property';f.input('对象形式').events.change();f.input('属性类型').value=type;f.input('属性值').value=value;await f.form().events.submit({preventDefault(){}});assert.equal(f.calls.filter(c=>c.name==='knowledge_edit').length,0);assert.match(text(f.dialog),/属性值与所选类型不匹配/);
+  }finally{f.cleanup();}
+ }
+});
+test('switching object mode preserves drafts but submits only the selected shape',async()=>{
+ const f=await fixture({},'L2');try{await f.open('one');f.input('对象形式').value='property';f.input('对象形式').events.change();f.input('属性值').value='draft';f.input('对象形式').value='entity';f.input('对象形式').events.change();assert.equal(f.input('属性值').value,'draft');assert.equal(f.input('属性值').disabled,true);await f.form().events.submit({preventDefault(){}});const write=f.calls.find(c=>c.name==='knowledge_edit');assert.equal(write.args.body.object_entity_id,'service');assert.equal(Object.hasOwn(write.args.body,'object_value'),false);
  }finally{f.cleanup();}
 });

@@ -302,13 +302,30 @@ def rewrite(raw, document, *, entity_notes=None, note_entities=None):
     document = _validate(document)
     if document['entity_id'] != old.document['entity_id']:
         raise ClientError('TRILIUM_IDENTITY_OR_INPUT_INVALID')
+    return _rewrite_blocks(raw,old,document,entity_notes)
+
+
+def rewrite_identity(raw, document, *, expected_entity_id, entity_notes=None):
+    """Explicit reviewed identity rebind, retaining every opaque byte in place.
+
+    Ordinary rewrite still rejects identity changes. This helper grants neither
+    identity approval nor delivery permission; the host must pin those inputs.
+    """
+    old=decode(raw)
+    document=_validate(document)
+    if old.document['entity_id']!=expected_entity_id:
+        raise ClientError('TRILIUM_IDENTITY_OR_INPUT_INVALID')
+    return _rewrite_blocks(raw,old,document,entity_notes)
+
+
+def _rewrite_blocks(raw,old,document,entity_notes):
     if set(old.document['assertions'])-set(document['assertions']):
         raise ClientError('TRILIUM_BLOCK_REMOVAL_REQUIRES_REVIEW')
     parts,offset = [],0
     for block in old.blocks:
         parts.append(raw[offset:block['start']])
         if block['kind']=='entity':
-            changed = not _same(old.document['entity'],document['entity'])
+            changed = old.document['entity_id']!=document['entity_id'] or not _same(old.document['entity'],document['entity'])
             replacement = _entity_table(document) if changed else raw[block['start']:block['end']]
         else:
             key = block['id']
@@ -317,7 +334,10 @@ def rewrite(raw, document, *, entity_notes=None, note_entities=None):
         parts.append(replacement); offset = block['end']
     parts.append(raw[offset:])
     for key in sorted(set(document['assertions'])-set(old.document['assertions'])):
-        parts.append('<figure class="table">'+_assertion_table(key,document['assertions'][key],entity_notes or {})+'</figure>')
+        # Figure wrappers are opaque manual bytes to this codec. Inventing a
+        # new wrapper would change the manual-region fingerprint and prevent a
+        # pure managed-block addition from passing native CAS staging.
+        parts.append(_assertion_table(key,document['assertions'][key],entity_notes or {}))
     result = ''.join(parts)
     if len(result.encode())>4194304: _fail()
     return result

@@ -65,9 +65,11 @@ class TriliumConnections:
         if configured['revision']!=configuration_revision or not configured['values']['enabled']:
             fail('TRILIUM_CONNECTION_INACTIVE','Use the current enabled configuration.')
         values=configured['values']
-        current=mapping.get(session,scope_id,mapping_id=mapping_id)
-        if current['instance_id']!=instance_id or current['revision']!=expected_revision:
-            fail('REVISION_CONFLICT','Mapping changed.')
+        with self.store.transaction():
+            current=mapping.get(session,scope_id,mapping_id=mapping_id)
+            mapping._writable(scope_id,current,session=session,mapping_id=mapping_id)
+            if current['instance_id']!=instance_id or current['revision']!=expected_revision:
+                fail('REVISION_CONFLICT','Mapping changed.')
         client=TriliumConnector(values['endpoint'],instance_id,values['credential_ref'],resolver,timeout=values['timeout'])
         observed=client.observe(current['note_id'])
         with self.store.transaction():

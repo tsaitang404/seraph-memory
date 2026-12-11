@@ -94,7 +94,7 @@ class ForgettingPlanCompositionTests(unittest.TestCase):
     def test_cache_compression_and_restore_targets_are_composed_without_model_calls(self):
         import test_memory_cache as caches
         f=caches.CacheTests();f.setUp();self.addCleanup(f.doCleanups)
-        created=f.create();f.cache.run_one(f.agent,f.scope)
+        created=f.create();f.compress()
         f.cache.restore(f.agent,f.scope,created['cache_id'],target_revision=1,expected_revision=2,reason='Restore original fixture',operation_id='restore-plan')
         source=f.store.db.execute('SELECT source_id FROM memory_caches WHERE id=?',(created['cache_id'],)).fetchone()[0]
         calls=f.transport.calls;before=f.store.db.total_changes

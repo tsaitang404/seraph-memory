@@ -100,7 +100,7 @@ class OrdinaryMutationTrackingTests(unittest.TestCase):
             with closing(store.open_reader()) as reader,reader.transaction(read_only=True):
                 before=reader.db.total_changes
                 plan=OrdinaryMutationPlan.inspect(reader.db)
-                expected={row[1] for row in reader.db.execute('PRAGMA main.table_list') if row[0]=='main' and row[2]=='table' and not row[1].startswith('sqlite_') and row[1]!='read_mutation_events'}
+                expected={row[1] for row in reader.db.execute('PRAGMA main.table_list') if row[0]=='main' and row[2]=='table' and not row[1].startswith('sqlite_') and row[1] not in ('read_mutation_events','scope_mutation_epochs')}
                 self.assertEqual(set(plan.tables),expected);self.assertGreater(len(plan.tables),100)
                 self.assertTrue(plan.audit(reader.db)['ordinary_tracking_intact']);self.assertEqual(reader.db.total_changes,before)
 

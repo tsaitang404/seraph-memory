@@ -1,4 +1,5 @@
 """Withdrawal changes eligibility, never erases shared provenance or old receipts."""
+from test_schema_fixture import assert_current_schema
 from contextlib import closing
 from pathlib import Path
 import sqlite3,unittest
@@ -254,7 +255,7 @@ class WithdrawalTests(unittest.TestCase):
             before={n:sorted(repr(tuple(r)) for r in db.execute('SELECT * FROM "'+n+'"')) for n in names}
         inode=path.stat().st_ino
         with closing(PlatformStore(path)) as upgraded:
-            self.assertEqual(upgraded.SCHEMA_VERSION,'64');self.assertEqual(path.stat().st_ino,inode)
+            assert_current_schema(self,upgraded);self.assertEqual(path.stat().st_ino,inode)
             self.assertEqual({n:sorted(repr(tuple(r)) for r in upgraded.db.execute('SELECT * FROM "'+n+'"')) for n in names},before)
             self.assertEqual(upgraded.db.execute('SELECT count(*) FROM evidence_contribution_withdrawals').fetchone()[0],0)
             self.assertEqual(len(upgraded.get_assertion(f.admin,f.scope,key)['evidence']),1)

@@ -1,5 +1,6 @@
 import {renderLexicalMaintenance} from './lexical-maintenance-ui.mjs';
 import {renderPredicateSettings} from './predicate-settings.mjs';
+import {renderAdjustmentSettings} from './adjustment-settings.mjs';
 import {renderVerificationSummary} from './verification-ui.mjs';
 import {createUpstreamAuthorizationUI} from './upstream-authorization.mjs';
 import {createOAuthManagementUI} from './oauth-management.mjs';
@@ -15,6 +16,38 @@ export function modelValues(sections){
   value[purpose]={endpoint,model:s.model.trim(),auth:s.auth,credential_ref:ref,timeout:n('timeout'),...(purpose==='language'?{protocol:s.protocol,temperature:s.temperature.trim()===''?null:n('temperature'),max_output:n('max_output')}:{dimensions:n('dimensions'),batch_size:n('batch_size')})};
  }
  return value;
+}
+const appendKeys=['enabled','append_at','confirm_below'];
+export function evidenceAppendValues(value){
+ if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).sort().join('|')!==[...appendKeys].sort().join('|')||typeof value.enabled!=='boolean'||['append_at','confirm_below'].some(k=>typeof value[k]!=='number'||!Number.isFinite(value[k])||value[k]<0||value[k]>1)||value.confirm_below>value.append_at)throw Error('请核对完整的证据追加策略；0 ≤ 查实阈值 ≤ 追加阈值 ≤ 1。');
+ return {...value};
+}
+export async function renderEvidenceAppendSettings({view,call,element:e,button,active=()=>true,review,refresh,autoVerify}){
+ if(!active())return;
+ let data,previous;
+ try{
+  data=await call('evidence_append_policy_get');if(!active())return;
+  if(data?.schema!=='seraph.evidence-append-policy/1'||data.read_only!==true||!Number.isSafeInteger(data.revision)||data.revision<0)throw Error('Invalid policy');
+  previous=evidenceAppendValues(data.values);
+  if(data.revision===0&&(data.source_id!==null||data.reason!==null||previous.enabled!==false||previous.append_at!==.9||previous.confirm_below!==.65))throw Error('Invalid defaults');
+  if(data.revision>0&&(typeof data.source_id!=='string'||!data.source_id||typeof data.reason!=='string'||!data.reason.trim()))throw Error('Invalid saved policy');
+ }catch{
+  if(active()){const box=e('section',undefined,'card');box.append(e('h2','L2 自动追加证据'),e('p','证据追加策略读取失败，未使用默认值替代。请刷新或核对服务版本；其他设置仍可使用。'));view.append(box);}return;
+ }
+ const box=e('section',undefined,'card');view.append(box);
+ box.append(e('h2','L2 自动追加证据'),e('p',`策略第 ${data.revision} 版。默认关闭；开启后允许后台在原生校验全部通过时，为已有知识追加已验证来源。`),e('p','仍须来源核实、独立支持复核、当前知识评分、权限和采纳状态通过。模型自评分不能代替原生置信度；追加不会增加评分或自动晋升 L3。'));
+ box.append(e('p',autoVerify===true?'全局 Agent 查实已开启；本策略也开启时，未知或低置信度知识可进入既有查实队列。':'全局 Agent 查实未开启；本页保存不会替你开启，低置信度知识暂不自动派发。'));
+ box.append(e('p','查实只检查知识已有的有效证据，不把待审来源当作已接纳证据；新来源冲突仍需来源复核。保存不启动后台进程，不立即追加证据或调用模型。'));
+ const input=(label,value,type)=>{const l=e('label',label),n=e('input');n.type=type;n.setAttribute('aria-label',label);if(type==='checkbox'){n.checked=value;l.prepend(n);}else{n.value=value;l.append(n);if(type==='number')Object.assign(n,{min:0,max:1,step:.01});}box.append(l);return n;};
+ const enabled=input('启用自动追加已验证证据',previous.enabled,'checkbox'),append=input('证据追加阈值（0–1）',previous.append_at,'number'),confirm=input('证据追加前查实阈值（0–1）',previous.confirm_below,'number'),reason=input('证据追加策略修改原因','','text');
+ const renderValues=(parent,v)=>parent.append(e('p',`自动追加：${v.enabled?'开启':'关闭'}；原生置信度追加阈值：${v.append_at}；查实阈值：${v.confirm_below}。`));
+ box.append(button('检查证据追加策略变更',()=>{
+  if(!active())return;
+  if(!String(append.value).trim()||!String(confirm.value).trim())throw Error('请填写两个置信度阈值。');
+  const values=evidenceAppendValues({enabled:enabled.checked,append_at:Number(append.value),confirm_below:Number(confirm.value)});
+  if(!reason.value.trim())throw Error('请填写修改原因。');
+  review({title:'保存证据追加策略',description:'这是后台追加来源的明确授权。请核对原有和拟保存规则；关闭不撤销已完成追加，权限和其他策略不变。',tool:'evidence_append_policy_configure',values,previousValues:previous,renderValues,revision:data.revision,reason:reason.value,done:refresh});
+ }));
 }
 export function createSettingsUI({view,call,element:e,button,message,request,scopeId}){
  let generation=0;const dialogs=new Set();
@@ -53,8 +86,10 @@ export function createSettingsUI({view,call,element:e,button,message,request,sco
   const verifyPanel=panel('L2 置信度与 Agent 查实',`策略版本 ${automation.revision}。已评估知识低于阈值时进入待查实队列；不会把模型自评分当成已核实知识。`);view.append(verifyPanel);
   const auto=toggle(verifyPanel,'自动请求 Agent 查实',automation.values.auto_verify),below=field(verifyPanel,'查实阈值（0–1）',automation.values.verify_below,'number',{min:0,max:1,step:.01}),verifyReason=field(verifyPanel,'查实策略修改原因','');verifyPanel.append(guarded('检查查实策略变更',g,async()=>review({title:'保存查实策略',description:'调整已有查实队列的触发规则。知识修订和人工隔离仍保留。',tool:'automation_policy_configure',values:{auto_verify:auto.checked,verify_below:Number(below.value)},revision:automation.revision,reason:verifyReason.value,g,done:refresh})));
   await renderVerificationSummary({body:verifyPanel,call,element:e,button,active:()=>g===generation});if(g!==generation)return;
+  await renderEvidenceAppendSettings({view,call,element:e,button:(label,fn)=>guarded(label,g,fn),active:()=>g===generation,refresh,review:options=>review({...options,g}),autoVerify:automation.values.auto_verify});if(g!==generation)return;
   const promotionPanel=panel('L2 → L3 自动晋升',`策略版本 ${promotion.revision}。除阈值外，仍要求来源、实体身份、证据和有效期满足校验；迁移隔离及人工否决不会被绕过。`);view.append(promotionPanel);
   const enabled=toggle(promotionPanel,'启用自动晋升',promotion.values.enabled),confidence=field(promotionPanel,'最低晋升置信度（0–1）',promotion.values.min_confidence,'number',{min:0,max:1,step:.01}),sources=field(promotionPanel,'最低独立来源数',promotion.values.min_independent_sources,'number',{min:1,max:10,step:1}),structured=toggle(promotionPanel,'要求结构化实体关系',promotion.values.require_structured),promotionReason=field(promotionPanel,'晋升策略修改原因','');promotionPanel.append(guarded('检查晋升策略变更',g,async()=>review({title:'保存晋升策略',description:'保存后后台会重新评估空间内知识。降低阈值可能使更多合格候选晋升，请核对以下完整配置。',tool:'promotion_policy_configure',values:{enabled:enabled.checked,min_confidence:Number(confidence.value),min_independent_sources:Number(sources.value),require_structured:structured.checked},revision:promotion.revision,reason:promotionReason.value,g,done:refresh})));
+  await renderAdjustmentSettings({view,call,element:e,button:(label,fn)=>guarded(label,g,fn),active:()=>g===generation,refresh,review:options=>review({...options,g}),verificationThreshold:automation.values.verify_below,promotionThreshold:promotion.values.min_confidence});if(g!==generation)return;
   await renderPredicateSettings({view,call,element:e,button:(label,fn)=>guarded(label,g,fn),active:()=>g===generation,refresh,review:options=>review({...options,g}),modal:title=>{const target=gitModal(title);return {...target,active:()=>g===generation&&dialogs.has(target.d)};}});if(g!==generation)return;
   if(git)await gitPanel(git,g,refresh);else view.append(panel('Git Skill 仓库','Git 设置暂不可用；其他设置仍可使用，请核实插件状态。'));
   async function refresh(){if(g!==generation)return;deactivate();view.replaceChildren();await render();}

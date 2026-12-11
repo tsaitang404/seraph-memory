@@ -10,6 +10,34 @@ from .read_source_revision_changes import SourceRevisionObservation
 from .trust import EvidenceTrust
 
 
+class _ReviewHeads:
+    """Temporary bounded approval-head collector; never retained with a result certificate."""
+    def __init__(self,store,session,scope,trust,*,max_versions,max_edges,max_bytes):
+        from .endpoint_review_dependencies import has_bindings
+        self.store=store;self.session=session;self.scope=scope;self.trust=trust
+        self.active=has_bindings(store,scope);self.cache={};self.cost=512;self.edges=0
+        self.max_versions=max_versions;self.max_edges=max_edges;self.max_bytes=max_bytes
+
+    def add(self,source,revision,dependencies):
+        if not self.active:return True
+        from .endpoint_review_dependencies import check
+        assertions=self.store.db.execute('''SELECT DISTINCT assertion_id,assertion_revision FROM assertion_evidence
+            WHERE scope_id=? AND source_id=? AND source_revision=? LIMIT ?''',(self.scope,source,revision,self.max_versions+1)).fetchall()
+        if len(assertions)>self.max_versions:return False
+        for assertion in assertions:
+            key=tuple(assertion)
+            if key not in self.cache:
+                if len(self.cache)>=self.max_versions:return False
+                heads=set();report=check(self.store,self.session,self.scope,*key)
+                for ref in report['review_sources']:
+                    self.trust.lineage(self.scope,ref['source_id'],ref['source_revision'],_head_dependencies=heads)
+                heads=frozenset(heads);self.cache[key]=heads;self.edges+=len(heads)
+                self.cost+=sys.getsizeof(key)+sum(sys.getsizeof(k) for k in key)+sys.getsizeof(heads)+sum(sys.getsizeof(k) for k in heads)
+                if self.edges>self.max_edges or self.cost>self.max_bytes:return False
+            dependencies.update(self.cache[key])
+        return True
+
+
 @dataclass(frozen=True,slots=True)
 class SourceEvidenceImpact:
     evidence_versions: tuple
@@ -36,6 +64,7 @@ class SourceEvidenceDependencies:
         observation=SourceRevisionObservation.capture(store,session,scope_id)
         if observation is None:return None
         rows=[];cost=512;edges=0;trust=EvidenceTrust(store)
+        reviews=_ReviewHeads(store,session,scope_id,trust,max_versions=max_versions,max_edges=max_edges,max_bytes=max_bytes)
         cursor=store.db.execute('SELECT DISTINCT source_id,source_revision FROM assertion_evidence WHERE scope_id=? ORDER BY source_id,source_revision LIMIT ?',
                                 (scope_id,max_versions+1))
         try:
@@ -43,6 +72,9 @@ class SourceEvidenceDependencies:
                 if len(rows)>=max_versions or type(source) is not str or type(revision) is not int or revision<1:return None
                 dependencies=set()
                 trust.lineage(scope_id,source,revision,_head_dependencies=dependencies)
+                # Approval sources never become fact evidence: their head IDs
+                # select the original evidence pair for canonical revalidation.
+                if not reviews.add(source,revision,dependencies):return None
                 frozen=frozenset(dependencies);edges+=len(frozen)
                 row=(source,revision,frozen)
                 cost+=sys.getsizeof(row)+sys.getsizeof(source)+sys.getsizeof(revision)+sys.getsizeof(frozen)+8+sum(sys.getsizeof(key) for key in frozen)
@@ -73,12 +105,16 @@ class SourceEvidenceDependencies:
         changes=observation.changes_since(self.observation,session)
         if changes is None or type(self.rows) is not tuple or self.rows is not self._rows_anchor or len(self.rows)>max_versions:return None
         changed={source for source,_,_ in changes.revised};trust=EvidenceTrust(store)
+        reviews=_ReviewHeads(store,session,scope,trust,max_versions=max_versions,max_edges=max_edges,max_bytes=max_bytes)
         rows=[];cost=512;edges=0
         try:
             for original in self.rows:
                 source,revision,dependencies=original
                 if dependencies & changed:
                     current=set();trust.lineage(scope,source,revision,_head_dependencies=current)
+                    # Recompute both independent roles exactly: obsolete fact
+                    # parents may disappear, while live reviewer heads persist.
+                    if not reviews.add(source,revision,current):return None
                     dependencies=frozenset(current);row=(source,revision,dependencies)
                 else:row=original
                 edges+=len(dependencies)

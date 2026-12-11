@@ -1,3 +1,4 @@
+from test_schema_fixture import assert_current_schema
 from test_schema_fixture import without_forgetting_schema
 """Complete existing-reference activation, immutable Core revision and native grant pin."""
 import sqlite3,time,unittest
@@ -162,7 +163,7 @@ class ActivationTests(unittest.TestCase):
         db.execute('DROP TABLE gateway_authorization_bindings');without_forgetting_schema(db);db.execute("DELETE FROM platform_meta WHERE key='migration_43_digest'");db.execute("DELETE FROM platform_meta WHERE key='migration_42_digest'");db.execute("UPDATE platform_meta SET value='41' WHERE key='schema_version'");db.commit();db.close();inode=path.stat().st_ino
         reopened=PlatformStore(path)
         try:
-            self.assertEqual(path.stat().st_ino,inode);self.assertEqual(reopened.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()[0],'64')
+            self.assertEqual(path.stat().st_ino,inode);assert_current_schema(self,reopened)
             self.assertEqual(Gateway(reopened).get(self.owner,self.scope,upstream_id='existing'),self.gateway.get(self.owner,self.scope,upstream_id='existing'))
             self.assertEqual(reopened.db.execute('SELECT count(*) FROM gateway_authorization_bindings').fetchone()[0],0)
             self.assertEqual(reopened.db.execute('PRAGMA foreign_key_check').fetchall(),[])

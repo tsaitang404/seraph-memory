@@ -121,7 +121,18 @@ class ResidentSummary:
                 if exc.code not in STALE:raise
                 return {**result,'state':'stale','reason':'FIXED_KNOWLEDGE_UNAVAILABLE'}
             if digest(current)!=request['snapshot_digest']:return {**result,'state':'stale','reason':'FIXED_KNOWLEDGE_CHANGED'}
-            return {**result,'state':'ready','content':row['content'],'report':json.loads(row['report_json']),
+            report=json.loads(row['report_json'])
+            available={(r['assertion_id'],r['revision'],r['acceptance_revision']):r for r in self.pins.resolve(session,scope_id)['items']}
+            cited={}
+            for item in report['items']:
+                for evidence in item['evidence']:
+                    ref=evidence['knowledge_reference'];key=(ref['assertion_id'],ref['assertion_revision'],ref['acceptance_revision'])
+                    if key not in available:fail('RESIDENT_SUMMARY_INTEGRITY','Resident citation is not currently selected.')
+                    cited[key]=ref
+            if not cited:fail('RESIDENT_SUMMARY_INTEGRITY','Resident summary has no attributed knowledge.')
+            reviews=[{'knowledge_reference':ref,'entity_resolution':available[key]['entity_resolution']} for key,ref in cited.items() if available[key].get('requires_identity_review')]
+            if reviews:result.update(identity_reviews=reviews,requires_identity_review=True,needs_verification=True)
+            return {**result,'state':'ready','content':row['content'],'report':report,
                 'references':[claim['reference'] for claim in current['claims']],'model_revision':request['model_revision'],
                 'skill':{k:v for k,v in json.loads(request['skill_json']).items() if k in ('skill_id','revision','release_version','content_digest')}}
 

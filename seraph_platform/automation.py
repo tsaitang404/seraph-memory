@@ -57,6 +57,10 @@ class AutomationPolicy:
             state=review.get(session,scope_id,assertion_id)
             if not policy['values']['auto_verify']:
                 return {'action':'disabled','policy_revision':policy['revision'],'review':state}
+            if state['status']=='unassessed' and permission=='write':
+                from .initial_verification import enqueue as enqueue_initial
+                job=enqueue_initial(self.store,session,scope_id,assertion_id)
+                if job:return {'action':'initial_verify','policy_revision':policy['revision'],'verification_job_id':job['id'],'review':state}
             if state['status']!='verified' or state['confidence'] is None or state['confidence']>=policy['values']['verify_below']:
                 return {'action':'unchanged','policy_revision':policy['revision'],'review':state}
             operation=f"auto-verify:{scope_id}:{policy['revision']}:{assertion_id}:{state['assertion_revision']}:{state['review_revision']}"

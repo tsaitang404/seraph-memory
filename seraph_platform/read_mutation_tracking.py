@@ -7,6 +7,9 @@ before incremental reads.
 from dataclasses import dataclass
 
 _TABLE='read_mutation_events'
+# Native schema77 protects this monotonic control table separately. Its writes
+# carry no projection payload; the original business mutation is still tracked.
+_CONTROL_TABLE='scope_mutation_epochs'
 _PREFIX='read_mutation_track_'
 RETENTION_EVENTS=65536
 _GUARDS=('read_mutation_events_no_update','read_mutation_events_no_delete','read_mutation_events_no_replace','read_mutation_events_trim')
@@ -50,7 +53,7 @@ class OrdinaryMutationPlan:
     @classmethod
     def inspect(cls,db):
         inventory=tuple(tuple(row) for row in db.execute('PRAGMA main.table_list') if row[0]=='main')
-        tables=tuple(sorted(row[1] for row in inventory if row[2]=='table' and not row[1].startswith('sqlite_') and row[1]!=_TABLE))
+        tables=tuple(sorted(row[1] for row in inventory if row[2]=='table' and not row[1].startswith('sqlite_') and row[1] not in (_TABLE,_CONTROL_TABLE)))
         unsupported=tuple(sorted((row[1],row[2]) for row in inventory if row[2] in ('virtual','shadow') or row[1].startswith('sqlite_')))
         return cls(tables,unsupported,_base_schema(db))
 

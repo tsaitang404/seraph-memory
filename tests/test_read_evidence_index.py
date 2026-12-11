@@ -1,3 +1,20 @@
+from test_schema_fixture import SOURCE_REVIEW_HISTORY_OBJECTS,SCOPE_CURRENT_OBJECTS
+from test_schema_fixture import EVIDENCE_APPROVAL_LOOKUP_OBJECTS
+from test_schema_fixture import EVIDENCE_APPEND_SCAN_OBJECTS,EVIDENCE_APPEND_SCAN_TABLES
+from test_schema_fixture import COALESCENCE_EXTENSION_LOOKUP_OBJECTS
+from test_schema_fixture import COALESCENCE_EXTENSION_OBJECTS,COALESCENCE_EXTENSION_TABLES
+from test_schema_fixture import COALESCENCE_ADOPTION_STATE_OBJECTS,COALESCENCE_ADOPTION_STATE_TABLES
+from test_schema_fixture import COALESCENCE_ADOPTION_OBJECTS,COALESCENCE_ADOPTION_TABLES
+from test_schema_fixture import COALESCENCE_EVIDENCE_OBJECTS,COALESCENCE_EVIDENCE_TABLES
+from test_schema_fixture import ASSERTION_IDENTITY_OBJECTS
+from test_schema_fixture import PARENT_LINK_OBJECTS
+from test_schema_fixture import assert_current_schema,assert_empty_alias_table,ALIAS_OBJECTS,REFRESH_INDEX_OBJECTS
+from seraph_platform.scope_mutation_tracking import expected_objects as scope_objects
+from test_schema_fixture import INTERPRETATION_TABLES,INTERPRETATION_OBJECTS
+from test_schema_fixture import MAPPING_MULTIPLICITY_OBJECTS
+from test_schema_fixture import NOTE_SELECTION_TABLES,NOTE_SELECTION_OBJECTS
+from test_schema_fixture import EVIDENCE_IDENTITY_TABLES,EVIDENCE_IDENTITY_OBJECTS
+from test_schema_fixture import IDENTITY_REVIEW_TABLES,IDENTITY_REVIEW_OBJECTS
 """Native identity index certification, atomic migration and snapshot safety."""
 from contextlib import closing
 from pathlib import Path
@@ -5,7 +22,7 @@ import sqlite3,unittest
 from unittest.mock import patch
 from seraph_platform import PlatformStore,PlatformError
 from seraph_platform.read_evidence_index import ReadEvidenceIndex
-from test_schema_fixture import without_read_evidence_schema,READ_EVIDENCE_OBJECTS,READ_MUTATION_OBJECTS,REVIEW_LOOKUP_OBJECTS
+from test_schema_fixture import without_read_evidence_schema,READ_EVIDENCE_OBJECTS,READ_MUTATION_OBJECTS,REVIEW_LOOKUP_OBJECTS,REDIRECT_OBJECTS,REDIRECT_TABLES
 import test_retrieval as fixtures
 import test_evidence_withdrawals as withdrawals
 
@@ -27,7 +44,7 @@ class ReadEvidenceIndexTests(unittest.TestCase):
         self.assertEqual(self.read().source_id,self.source['source_id'])
         after=self.snapshot(f.store.db)
         for name in before:
-            if not name.startswith('read_evidence_') and name!='read_mutation_events':self.assertEqual(before[name],after[name],name)
+            if not name.startswith('read_evidence_') and name not in ('read_mutation_events','scope_mutation_epochs'):self.assertEqual(before[name],after[name],name)
         changes=f.store.db.total_changes;self.assertTrue(self.api.audit()['certified']);self.read()
         self.assertEqual(changes,f.store.db.total_changes)
 
@@ -135,11 +152,11 @@ class ReadEvidenceIndexTests(unittest.TestCase):
         with closing(sqlite3.connect(path)) as db:
             before=self.snapshot(db);names={r[0] for r in db.execute('SELECT name FROM sqlite_master')}
         with closing(PlatformStore(path)) as upgraded:
-            self.assertEqual(upgraded.SCHEMA_VERSION,'64');self.assertEqual(path.stat().st_ino,inode)
+            assert_current_schema(self,upgraded);assert_empty_alias_table(self,upgraded);self.assertEqual(path.stat().st_ino,inode)
             after=self.snapshot(upgraded.db)
             for name in before:
                 if name!='platform_meta':self.assertEqual(before[name],after[name],name)
-            self.assertEqual({r[0] for r in upgraded.db.execute('SELECT name FROM sqlite_master')}-names,READ_EVIDENCE_OBJECTS|READ_MUTATION_OBJECTS|REVIEW_LOOKUP_OBJECTS)
+            self.assertEqual({r[0] for r in upgraded.db.execute('SELECT name FROM sqlite_master')}-names,READ_EVIDENCE_OBJECTS|READ_MUTATION_OBJECTS|REVIEW_LOOKUP_OBJECTS|REDIRECT_OBJECTS|IDENTITY_REVIEW_OBJECTS|EVIDENCE_IDENTITY_OBJECTS|NOTE_SELECTION_OBJECTS|INTERPRETATION_OBJECTS|MAPPING_MULTIPLICITY_OBJECTS|{'endpoint_review_bindings','verification_resumption_events','verification_resumption_receipts'}|set(scope_objects())|ALIAS_OBJECTS|REFRESH_INDEX_OBJECTS|PARENT_LINK_OBJECTS|ASSERTION_IDENTITY_OBJECTS|COALESCENCE_EVIDENCE_OBJECTS|COALESCENCE_ADOPTION_OBJECTS|COALESCENCE_ADOPTION_STATE_OBJECTS|COALESCENCE_EXTENSION_OBJECTS|COALESCENCE_EXTENSION_LOOKUP_OBJECTS|EVIDENCE_APPEND_SCAN_OBJECTS|EVIDENCE_APPROVAL_LOOKUP_OBJECTS|SOURCE_REVIEW_HISTORY_OBJECTS|SCOPE_CURRENT_OBJECTS)
             self.assertEqual(upgraded.db.execute('PRAGMA foreign_key_check').fetchall(),[])
             self.assertEqual(upgraded.read_evidence_startup_status['state'],'unready')
 

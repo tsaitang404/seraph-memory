@@ -15,7 +15,7 @@ configuration_revision=..., capabilities=[...])` 固定当前身份、空间、�
 - `config()`：返回独立的非秘密配置副本，包括已有凭据引用；不返回凭据值。
 - `core(name, arguments)`：按白名单访问同一核心应用服务，身份和 scope 由宿主固定，
   禁止调用者注入。当前提供 published-only `skill.export`（repository.read）、
-  `entity.get` 与 `assertion.get`（graph.sync）。不提供任意工具名或写库捷径。
+  `entity.get`、`entity.resolve` 与 `assertion.get`（graph.sync）。不提供任意工具名或写库捷径。
 - `state_get/put/history`：按 scope + plugin_id + logical key 隔离运行状态；单键
   16 KiB，逻辑 key 128 字符，版本核对、幂等操作、历史分页和不可变修订。
 - `events(event_types, after_sequence, limit)`：显式事件白名单及对应能力检查；
@@ -76,3 +76,21 @@ Trilium 文件同步已增加[宿主代发和连接绑定凭据句柄](plugin-ne
 MCP 网关已增加[原生上游与合成验证管线](mcp-gateway-native.md)；透明聚合、OAuth
 和真实上游迁移仍为后续目标，CFMCP 和 Hermes 访问未调整。
 本阶段只做本地实现、合成验收和候选包，不安装或切换线上服务。
+
+
+## 规范身份与身份事件（Core65 开发源码）
+
+`core('entity.resolve', {'entity_id': original_id})` 在当前授权快照内返回规范身份、
+版本和路径，不改写原ID，不传递verified状态；仍需既有graph.sync能力与scope读取权限。
+`entity.get`继续返回所请求物理ID，调用者可显式选择是否再读取规范对象。
+
+`events(event_types=['entity.identity_changed'], ...)`同属graph.sync，增加
+identity_transition元数据：原source_id、精确redirect_revision、state、target_id及
+previous_target_id。它按outbox事件和不可变重定向历史精确关联，不返回原因、键或正文；
+release事件保留原目标，插件据此重新核对两侧。缺失对应历史时拒绝读取/推进处理。
+读取事件与解析身份不授予写入权限，不自动迁移插件状态。
+
+内置Trilium工作器优先级队列已识别该事件，按当前身份分量及事件历史目标查找映射，
+因此规范目标侧和release后旧目标侧也会被重新检查。映射处于身份复核暂停时，
+工作器在远端observe前返回TRILIUM_IDENTITY_REVIEW_REQUIRED，不误报unchanged。
+平台仍拒绝未经审查的插件状态参与实体合并；运行状态完整迁移与审核后恢复另行实现。

@@ -93,3 +93,71 @@ raise SystemExit(module.main())
             self.assertEqual(report['prewarmed_connections'],2);self.assertEqual(len(report['source_refresh_statistics']),2)
             self.assertEqual(report['independent_server_snapshot_checks'],12);self.assertEqual(report['server_snapshot_errors'],0)
             self.assertTrue(all(item['entries']==1 and item['accounted_bytes']<=item['max_bytes'] for item in report['source_refresh_statistics']))
+
+    def test_coalescing_requires_a_bounded_execution_queue(self):
+        with tempfile.TemporaryDirectory(dir=ROOT/'artifacts/retrieval-capacity') as folder:
+            output=Path(folder)/'invalid.json'
+            result=self.invoke(output,'--coalesce-pending-reads','--execution-slots','0')
+            self.assertEqual(result.returncode,2);self.assertFalse(output.exists())
+
+    def test_actual_group_provenance_accepts_safe_and_rejects_late_shared_members(self):
+        code='''import importlib.util,sys,inspect,textwrap
+from threading import Event,Lock
+from contextlib import contextmanager
+spec=importlib.util.spec_from_file_location('churn_probe',sys.argv[1]);module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+from seraph_platform.read_request_batches import PendingReadBatches
+if sys.argv[3]=='unsafe':
+ source=textwrap.dedent(inspect.getsource(PendingReadBatches._seal)).replace('self._drop_pending(group);','')
+ namespace=dict(PendingReadBatches._seal.__globals__);exec(compile(source,'<negative-control>','exec'),namespace)
+ PendingReadBatches._seal=namespace['_seal']
+observer=module.CoalescingReadObserver
+snapshot=observer.snapshot;joined=observer._joined
+reached=Event();arrived=Event();arrival_lock=Lock();arrivals=[0];entrants=[0];armed=[False]
+join_native=PendingReadBatches.join
+def join_gate(self,*args,**kwargs):
+ if not armed[0]:return join_native(self,*args,**kwargs)
+ with arrival_lock:
+  entrants[0]+=1;first=entrants[0]==1
+ if not first and not reached.wait(5):raise AssertionError('first snapshot never arrived')
+ return join_native(self,*args,**kwargs)
+PendingReadBatches.join=join_gate
+observe_native=observer.observe
+@contextmanager
+def observe_gate(self):
+ with observe_native(self):
+  armed[0]=True
+  try:yield self
+  finally:armed[0]=False
+observer.observe=observe_gate
+def snapshot_gate(self,*args,**kwargs):
+ snapshot(self,*args,**kwargs)
+ if not reached.is_set():
+  reached.set()
+  if not arrived.wait(5):raise AssertionError('late participant never arrived')
+def joined_gate(self,ticket):
+ joined(self,ticket)
+ with arrival_lock:
+  arrivals[0]+=1
+  if reached.is_set() and arrivals[0]>=4:arrived.set()
+observer.snapshot=snapshot_gate;observer._joined=joined_gate
+sys.argv=[sys.argv[1],'--output',sys.argv[2],'--rows','300','--entities','30','--readers','4','--requests','6','--updates','2','--interval-ms','20','--execution-slots','1','--coalesce-pending-reads']
+raise SystemExit(module.main())
+'''
+        with tempfile.TemporaryDirectory(dir=ROOT/'artifacts/retrieval-capacity') as folder:
+            for mode in ('safe','unsafe'):
+                with self.subTest(mode=mode):
+                    output=Path(folder)/(mode+'.json')
+                    result=subprocess.run([sys.executable,'-B','-c',code,str(SCRIPT),str(output),mode],cwd=ROOT,
+                        env={**os.environ,'PYTHONDONTWRITEBYTECODE':'1'},capture_output=True,text=True,timeout=60)
+                    self.assertEqual(result.returncode,0 if mode=='safe' else 1,result.stderr)
+                    report=json.loads(output.read_text());proof=report['coalescing_provenance']
+                    self.assertEqual(proof['requests_observed'],24);self.assertEqual(proof['response_checks'],24)
+                    self.assertEqual(proof['native_executions'],report['independent_server_snapshot_checks'])
+                    self.assertTrue(report['observer_unchanged']);self.assertEqual(report['reader_writes'],0)
+                    if mode=='safe':
+                        self.assertTrue(report['all_responses_match_native_snapshots']);self.assertEqual(proof['validation_errors'],0)
+                        self.assertGreaterEqual(proof['shared_recipients'],2)
+                        self.assertEqual(proof['response_stage_counts'],report['snapshot_stage_counts'])
+                    else:
+                        self.assertFalse(report['all_responses_match_native_snapshots'])
+                        self.assertGreater(proof['server_error_counts'].get('LATE_ADMISSION',0),0)

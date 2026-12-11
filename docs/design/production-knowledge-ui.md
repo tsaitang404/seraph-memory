@@ -303,3 +303,93 @@ Added the pure `prepare_body` / immutable `PreparedBody` component in `seraph_pl
 Thirty-three preparation/classifier/index tests passed (`prepared-read-body-final-tests.txt`). Coverage includes exact canonical bytes, distinct raw vs canonical fingerprints, unknown fields, mutable-decoding isolation, Unicode/escaped/control text, nested private qualifiers, invalid/nonfinite JSON, 1000 deterministic randomized comparisons with native privacy/normalization, and a native counterexample: equal candidate document text for two assertions, one credential-bearing in qualifiers, still requires canonical privacy exclusion. Initial 32-test log is retained; a quote syntax error in the added SQL test was corrected to use a bound parameter before rerunning the final 33-test set (the failed import log is also retained).
 
 This is a preparation contract for a later certified read-payload index, not an enabled cold-read engine or another knowledge store. No derived tables/schema were added, no body writes were performed by the helper, and it is not registered as an Agent tool. Future integration must bind scope/assertion/revision, complete coverage, the current preparation rules and the live snapshot; current source/review/acceptance/time/authorization gates remain mandatory. No cold-latency improvement is claimed by these tests: the actual 100000-row cold result remains about 3.14 seconds. Full regression from d7d20e5 predates this newly added component; these are targeted tests only. Defaults, package 88, production and Hermes remain unchanged.
+
+
+### 名称别名编辑入口：实施约束基线（首版结果见后节）
+
+当前实体弹窗已维护实体名称、类型、说明与标签，并有强身份别名拆分入口；它尚不维护Core79的非唯一名称别名。名称别名使用独立来源修订，与实体修订、标签修订、强身份键和重定向分开。下一阶段在现有实体弹窗增加“名称别名”入口，复用entity_aliases_get/set，不新建实体接口、数据源或插件。同名只作检索提示，页面明确不证明同一身份、不自动合并、不提高置信度，也不改L3采信。原有别名拆分继续维护其强身份语义，不与名称别名混用。
+
+独立弹窗按entity_id读取当前别名及其修订；读取失败、停用、身份/版本或返回形状不匹配时，不以空列表替代，更不能提交清空。保持页面generation、详情请求序号及弹窗归属三重围栏，迟到读取/写入不得覆盖另一个实体、scope或页面。名称逐行编辑以保留名称中的逗号，最多128项；输入规范化和候选唯一性仍由原生接口处理，不用浏览器自建另一套Unicode身份规则。清空已有列表须显式确认，原因必填，不允许凭据内容。
+
+保存只带准确实体ID、独立别名expected_revision、完整名称列表、原因和稳定operation_id。首个提交固定实际参数，禁用重复提交；结果未知时仅用原operation_id和同一参数恢复，不自动刷新基线或另起写操作。历史回执只证明原操作完成；成功后另读当前版本，分别呈现已保存且当前一致、原操作已完成但当前又变更、已保存但当前读取失败。不能将历史回执当作当前状态，也不能因刷新失败宣称原写入失败或自动重写。来源停用仍由原生历史可见性检查阻断。
+
+验收需覆盖：空基线/多名称/同名跨实体/Unicode等价/清空确认/128项容量；独立别名CAS冲突；实体、标签与强身份关系不变；读写迟到/切页/scope切换；写后响应丢失的准确恢复；历史回执遇到后续别名变化；成功写入后当前读取失败；来源停用和错误包不泄露旧名称；真实认证浏览器保存并刷新恢复。需补Node交互和原生MCP/浏览器证据。本节仅为已核对现有代码后的实施约束，不列为功能已完成。
+
+
+### 名称别名编辑入口首版本地验收（Core80增量）
+
+现有实体编辑弹窗已增加“名称别名”入口，复用entity_aliases_get/set和独立CAS。每行一个名称，保留名称内逗号；修改原因必填，清空已有列表须确认。它维护非唯一检索名称，不改变实体、标签、强身份键、重定向、关系或知识采信。读取失败或返回身份/版本不匹配不会创建空白编辑基线。
+
+客户端固定首次实际提交的参数和operation_id，重复提交共用在途请求；未知结果仅允许原参数重试，变更内容须重新读取。回执按原版本和旧列表校验，另读当前头区分一致、已有后续修改和当前读取失败；已确认写入不因后读失败而再发写入。关闭、切页、切换空间或打开别的实体后，迟到结果不能改写新窗口，也不再发第二次读取。错误仅显示安全代码/中文说明，不透出原始上游异常。
+
+首次真实浏览器保存成功，但当前状态被误报不可用：原生来源读取与首次回执的JSON对象字段顺序不同。修复为递归字段内容相等判断，仍保留数组顺序及身份/修订/旧列表校验；新增顺序差异回归。两个失败日志保留。最终691项Node测试、相关6模块86项Python测试以及1条真实认证浏览器流程通过；浏览器验证保存中文与带逗号名称、刷新后恢复，原生对照实体、强键、关系修订、重定向和采信表无变化。截图已人工检查，日志与源码摘要见`artifacts/retrieval-capacity/entity-name-alias-local-acceptance.json`。
+
+前节“尚未维护”的描述为实施前盘点，本节取代其当前状态。原有Core80全量5018项结果早于本界面增量，本次未重跑整套Python；不据此宣称旧包升级、真实模型、生产容量或原型全部完成。未封包、提交推送、安装或部署，线上与Hermes未变。
+
+
+### 对象人工自动调整锁入口
+
+实体编辑和知识详情已复用原生锁接口提供独立修订的锁定/明确解除、原因、当前状态读取与稳定参数恢复。当前锁只约束已实现的自动调整执行，不是全部处理冻结；UI说明查实、置信度评估、索引和晋升各自策略继续生效。验收及具体边界见`automatic-adjustments.md`末节与`artifacts/retrieval-capacity/knowledge-lock-ui-local-acceptance.json`。本地712项Node、110项相关Python及认证浏览器流程通过，未据此更新线上或封包。
+
+
+### 自动调整提案规划观察
+
+L2、实体和知识详情已有只读提案任务入口，支持状态、分页、稳定目标过滤及独立输入资格/历史提案显示。规划完成不是知识执行完成；来源保护或未知格式不展示保存patch。当前未汇总独立复核、实际执行或扫描任务，后续继续补齐。721项Node、87项相关Python及三个入口的认证浏览器流程通过，详情与范围见`automatic-adjustments.md`末节及`artifacts/retrieval-capacity/adjustment-task-ui-local-acceptance.json`，未封包或部署。
+
+
+### 本地对象形式编辑补充
+
+原生知识编辑器允许在关联既有实体和属性值之间切换。属性支持文本、数字、布尔值和 JSON；切换保留各自草稿，提交仅包含当前对象形式。数字与 JSON 拒绝非有限数值，类型错误在提交前提示。仍通过既有 knowledge_edit 的身份、版本、依据与权限校验保存。
+
+本地验收记录：`artifacts/retrieval-capacity/manual-shape-editor-local-acceptance.json`。810 项前端测试、44 项相关原生编辑/MCP 输出测试、两种已认证只读页面验收及两种 L2 浏览器实际保存/整页刷新回读验收通过。合成场景验证关系转布尔属性、属性转既有实体，错误类型和空实体在写入前拦截；相同知识 ID 的第 3 版回读正确，第 2 版正文、实体表、采信表保持不变，新版未借用旧置信度。另有 L3 原生接口往返转换、采信 CAS 拒绝及歧义对象全事务回滚测试。L3 浏览器保存路径未在本次新增场景中覆盖；未做完整冻结回归、封包或部署，不构成上线验收。
+
+
+### 混合调整历史
+
+知识候选历史列表支持第 2 版混合任务，单独读取原生混合事务回执，分开显示实体正文、标签/别名独立修订与待查实候选。整批保留不显示部分效果；后续查实与 L3 存储核验仍独立读取。旧格式继续使用原展示。818 项前端测试、89 项相关后端回归及混合提交/保留/旧格式三种已认证只读浏览器场景通过，查看前后全库与假模型计数不变；未封包或部署。完整证据见 `artifacts/retrieval-capacity/adjustment-mixed-history-local-acceptance.json`。
+
+
+### Core91：L2 待审来源复核页面（本地开发）
+
+L2 总览复用原知识对话框增加“待审来源与证据复核”。按准确游标分页读取登记，明确历史登记不是当前有效状态；逐条读取当前路由、活动支持、来源可用性和模型观察。来源不可用时隐藏原文及观察；反驳、不足、失效或缺少评估不开放批准入口。原文、引文、原因均用文本节点显示，读取准确来源版本，不回退最新版。
+
+当前支持的人工流程分为准确准备、显式批准、单独确认追加。准备摘要绑定知识/来源/修订/任务/采纳；界面校验完整相关身份和回执标记，调用既有原生事务，不新增采用规则。批准及追加分别使用独立且稳定 operation_id；含糊响应原样重试，改变首次原因则阻止继续。追加成功仅表示原生回执已保存，必须重新读取才显示当前活动支持；不增加评分、独立支持计数或 L3 采信。页面离开阻止晚响应及旧写回调。
+
+新增 7 项前端测试：读写分离、文本处理、两次确认、含糊批准/追加的原样重试、错配回执、来源暂停/反驳/失效和导航竞态。全套前端 816 项通过。实际认证生产页面资源在隔离环回 HTTPS 中完成准确原文读取、未勾选拒绝、批准、另一次确认追加、当前活动支持回读；与相关原生接口回归共 12 项通过（23.059 秒），原生评分前后一致。已实际查看 artifacts/evidence-review-verified.png。首轮验收脚本多写一个括号导致导入失败，修正后运行；未涉及运行时修复或门禁放宽。日志 evidence-review-renderer-native-final.log，回执 evidence-review-ui-acceptance.json。
+
+这是本地流程入口，尚无已批准但未追加记录的分页续办入口，刷新后不能自动恢复当前两步表单；批准审计已由原生数据库保存，不代表已追加。列表也尚未支持服务端按知识筛选。待审来源冲突专用 Agent 派发、全平台容量及新候选包/上线仍待完成；未打包、部署、推送、调用真实模型或改动 Hermes。
+
+
+### Core92：持久批准发现与刷新后续办（本地开发）
+
+复用既有不可变原生批准声明，不增加批准表或新的身份。migration_v92 只增加按 workspace、准确 scope/extension、批准者和操作 ID 排序的 JSON 部分索引；完整原生声明、输入指纹、当前准备和授权仍是裁决依据。发现页至多25条，准确双字段游标，读取前检查单条及整页字节预算；缺失或异形索引拒绝使用，不退回整表扫描。版本升级不能在运行时默默补索引。
+
+新增只读 Agent 工具 evidence_review_approval_list/get，纳入权限目录及封闭输出合同。列表只返回原批准身份，不把它当作当前有效批准。准确读取重验原声明、当前准备、原批准者权限、当前来源支持和原采纳管理员；停用时隐藏摘要，不返回原批准原因或来源正文。eligible_for_apply 还需真正提交时通过凭据上限和原生写门禁，不借用批准者身份。已追加来源显示当前活动支持，输入变化/停用/失权均不可续办。
+
+网页从具体来源进入“批准记录与续办”，刷新后重新读取平台原批准，不再创建一份批准。核对当前状态后仍须新的追加原因和明确勾选；同一页含糊写入继续沿用原请求身份。未把浏览器存储当作批准权威，也不把历史回执称为当前状态。
+
+专项与相关原生/MCP/浏览器回归72项通过（68.341秒）；实际认证HTTPS页面完成批准后整页刷新、发现原批准、重验并追加，重新读取为活动支持，原生评分保持不变。另有来源停止摘要遮蔽、原批准者权限撤销、只读MCP、两字段分页、带非空91数据的92升级与异形索引拒绝测试。前端新增3项续办测试，全套819项通过；已实际查看 artifacts/evidence-approval-recovery-verified.png。初轮回归误写了不存在的测试模块名，34项实际测试通过但整组为失败；已用准确模块名完成上述72项，不掩盖初轮日志。
+
+未封包、部署、推送、改变线上/Hermes或调用真实模型。高容量全平台验收、待审来源冲突的专用Agent派发和其他剩余原型要求仍未完成；此页尚未提供服务端按知识筛选或失效批准批量治理。
+
+### Core93：来源历史定位与补偿容量边界（本地开发）
+
+migration_v93 为来源复核请求事件增加按 scope、准确 extension 和 sequence 定位的部分索引。历史读取保留原有游标与固定事件上界，只扫描匹配请求；读取时检查索引结构，缺失或异形时拒绝查询，不在读取过程中修复。升级遇到同名未托管索引也拒绝覆盖。此版本尚未封包，最后封存包仍为 Core64 / 0.3.0-91。
+
+补偿读取先检查回执字节长度，再获取和解析正文。多作者依赖仍阻断原采纳者替其他作者撤回；只有其他作者已自行暂停其原生采纳时，原采纳者才可继续补偿，过程中不写其他作者状态。专项覆盖超限、来源报告者损坏、只读失败与事务回滚。
+
+可复跑合成探针 scripts/benchmark_source_compensation.py 使用实际原生准备、核实、提交和候选流程创建依赖，仅模型传输为合成实现。带一万条无关事件的四代依赖案例，历史查询由旧扫描的101页、10060条事件变为1页、1条匹配请求。旧测量与新测量运行条件不同，不据此直接宣称耗时同比提升。
+
+容量仍未达成：隔离旧版十六代案例涉及17个知识版本，预览重建107254条SQL，中位约3.63秒，执行159899条SQL、约5秒（均含追踪开销）。本次索引只消除了历史扫描，未解决深层原生证明重复重建。后续应在准确事务快照与授权边界内减少重复验证，不能通过截断证据或放宽预算绕过。以上均为本地合成测量，不代表生产SLO、真实模型效果或全平台容量通过。
+
+后续专项定位（同为本地未封包增量）：八代依赖的预览中，完整知识读取与证据回调约占九成时间。审核元数据读取不需要正文或活动证据，现改为在原事务内核对读取权限、知识身份和所选版本存在性，再直接读取审核记录。没有跨调用缓存，也不改变证据回调的撤回/回滚隔离。专项新增测试验证不加载正文证据、只读且撤销读取权限即拒绝。
+
+八代原生合成案例，预览SQL由32318降至17712，执行由48027降至18815；结果仍通过准确活动证据、原文保留、只读及外键检查。前测带额外cProfile，后测未带，故不比较耗时增幅。审核、原生根传播及补偿执行共30项回归通过（83.411秒）。深链证据回调仍有重复重建，本项是减少不必要的知识读取，不代表容量目标完成。证据见 artifacts/retrieval-capacity/source-review-metadata-acceptance.json。
+
+探针新增 `--profile-preview artifacts/…pstats`，只分析预览，不包含原生测试数据构造、补偿执行或回执读取。分析文件和报告必须使用工作区 artifacts 内不同的新路径，独占写入，拒绝覆盖已有证据。八代复测仍为17712条预览SQL，原生数据保留与准确活动证据检查全部通过；pstats回读确认没有native_descendant造数函数。3种CLI拒绝场景也核实没有覆盖或生成旁路文件。
+
+优化后的专项剖析显示：9次完整知识读取约占0.457/0.549秒，35次证据回调重建仍是主耗时（带追踪，不是生产延迟）。直接跨回调共享现有Reader会把其行数/字节预算变成多个调用共享预算，且需处理同事务写入、保存点回滚及schema变化，现阶段没有采用。后续方案必须明确“验证结果复用”和每次完整验证预算的区别，补齐失效与权限隔离证明后再修改运行时；不得因缓存命中跳过原本应拒绝的不完整证据。
+
+后续实现采用更小范围：仅在一次递归state验证中复用贡献原始行与版本正文原始行；最外层调用finally立即清空，失败同样清空，不跨SQLite回调。每次逻辑row/body访问仍计行预算，正文仍重新解析并计完整字节预算，不复用授权结果或扩大预算。与禁用原始行复用的对照读取，状态和预算一致；超限仍失败且无临时行遗留。
+
+八代案例预览SQL17712→14798、执行18815→15901。十六代独立复测：17个目标版本、预览46382条SQL，中位1606.933毫秒（三次、含追踪）；执行48261条SQL、1583.779毫秒（一次）。原始知识正文、物理证据边、准确活动证据、只读预览及外键均核实。初轮35项中新增测试误要求无重复行的单代身份案例必须减少查询，导致1项失败，其余34项通过；修正为不增加查询后41项回归通过，与补偿/边界15项合计56项不同用例通过。失败日志保留，不计为整组通过。本轮仍未封包、部署、推送或改动Hermes，整体容量未完成。

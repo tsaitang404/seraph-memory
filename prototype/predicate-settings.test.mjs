@@ -27,3 +27,11 @@ test('a failed save retries the exact reviewed operation and does not switch to 
 test('actual stale settings review cannot save after navigation',async()=>{const h=settings();await h.ui.render();h.field('关系规则修改原因').value='Explicit reason';await h.find('检查关系规则变更').click();const confirm=h.find('确认保存');h.ui.clear();const before=h.calls.length;await confirm.click();assert.equal(h.calls.length,before);});
 
 test('known version conflict preserves the draft, prevents blind retry, and requires explicit reload',async()=>{const h=settings({predicate_policy_configure:async()=>{throw Error('REVISION_CONFLICT');}});await h.ui.render();h.field('关系规则修改原因').value='Draft must remain';await h.find('检查关系规则变更').click();const confirm=h.find('确认保存');await confirm.click();assert.ok(texts(h.view).includes('本次没有覆盖'));assert.equal(h.field('关系规则修改原因').value,'Draft must remain');assert.equal(h.find('确认保存'),undefined);const before=h.calls.length;await confirm.click();assert.equal(h.calls.length,before);assert.ok(h.find('放弃未保存表单并重新读取设置'));});
+
+test('actual automatic adjustment settings review freezes the complete CAS write',async()=>{
+ const p={schema:'seraph.adjustment-policy/1',revision:3,source_id:'policy',reason:'Existing',read_only:true,values:{enabled:true,skill_id:'memory.adjust'}};
+ const h=settings({adjustment_policy_get:()=>structuredClone(p),adjustment_policy_configure:()=>({revision:4})});await h.ui.render();
+ h.field('自动追加名称别名').checked=false;h.field('自动调整策略修改原因').value='Explicit adjustment reason';await h.find('检查自动调整策略变更').click();
+ assert.ok(h.find('原有规则'));assert.ok(h.find('拟保存规则'));const confirm=h.find('确认保存');await confirm.click();await confirm.click();
+ const writes=h.calls.filter(c=>c.name==='adjustment_policy_configure');assert.equal(writes.length,1);assert.equal(writes[0].args.expected_revision,3);assert.equal(writes[0].args.values.execution.auto_aliases,false);assert.equal(writes[0].args.values.execution.auto_tags,true);assert.ok(writes[0].args.operation_id);
+});

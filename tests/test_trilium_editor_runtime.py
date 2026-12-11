@@ -1,5 +1,6 @@
 """Explicit installed CKEditor renderer roundtrip, no existing Trilium data."""
 import json
+import copy
 import os
 from pathlib import Path
 import subprocess
@@ -7,7 +8,7 @@ import tempfile
 import unittest
 import uuid
 
-from seraph_platform.trilium_html import compose, decode
+from seraph_platform.trilium_html import compose, decode, rewrite
 from seraph_platform.client import ClientError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @unittest.skipUnless(os.environ.get('SERAPH_TRILIUM_EDITOR') == '1', 'Explicit renderer test required')
 class InstalledEditorTests(unittest.TestCase):
-    def _roundtrip(self, trailing_newline=False):
+    def _roundtrip(self, trailing_newline=False, append_assertion=False):
         entity, target, assertion = (str(uuid.uuid4()) for _ in range(3))
         document = {'schema': 'seraph.trilium/1', 'entity_id': entity,
             'entity': {'name': ' Synthetic  & <host> ', 'type_key': 'host', 'description': '中文\n第二行'+ ('\n\t \xa0  \n' if trailing_newline else '')},
@@ -30,7 +31,11 @@ class InstalledEditorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=scratch) as folder:
             state = Path(folder).resolve()
             source = state/'input.html'
-            source.write_text(compose(document, manual_html=manual))
+            raw=compose(document, manual_html=manual)
+            if append_assertion:
+                baseline=copy.deepcopy(document);baseline['assertions']={}
+                raw=rewrite(compose(baseline,manual_html=manual),document)
+            source.write_text(raw)
             source.chmod(0o600)
             environment = dict(os.environ, XDG_CONFIG_HOME=str(state/'config'),
                 XDG_CACHE_HOME=str(state/'cache'), XDG_DATA_HOME=str(state/'share'), TMPDIR=str(state))
@@ -53,6 +58,9 @@ class InstalledEditorTests(unittest.TestCase):
 
     def test_trailing_newline_is_preserved_without_unmarked_filler(self):
         self._roundtrip(trailing_newline=True)
+
+    def test_appended_bare_managed_table_survives_real_editor_serialization(self):
+        self._roundtrip(append_assertion=True)
 
 
 if __name__ == '__main__':

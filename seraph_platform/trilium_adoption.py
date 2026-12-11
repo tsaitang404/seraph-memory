@@ -21,6 +21,10 @@ class TriliumAdoption:
     def _authority(self,session,scope):
         self.store._admin(session);self.store._authorize(session,scope,'write')
 
+    def _context(self):
+        with self.store._lock:
+            if self.store.db.in_transaction:fail('TRILIUM_ADOPTION_CONTEXT','Perform host observations outside caller transactions.')
+
     def _read_gate(self):
         if not self.read_enabled:fail('TRILIUM_HOST_READ_DISABLED','Host observations are disabled.')
 
@@ -57,6 +61,7 @@ class TriliumAdoption:
                                                 lambda:fail('OPERATION_STATE_CHANGED','Receipt changed.'))
 
     def stage(self,session,scope_id,*,instance_id,entity_id,note_id,configuration_revision,reason,operation_id):
+        self._context()
         instance_id=text(instance_id,'instance_id');entity_id=text(entity_id,'entity_id');note_id=text(note_id,'note_id')
         revision(configuration_revision);reason=text(reason,'reason',1500);operation_id=self._operation(operation_id)
         if credential_like(reason):fail('CREDENTIAL_CONTENT','Do not store credentials in reasons.')
@@ -64,6 +69,7 @@ class TriliumAdoption:
                      configuration_revision=configuration_revision,reason=reason)
         def inputs():
             self._authority(session,scope_id)
+            self.mapping._writable(scope_id,{'entity_id':entity_id,'instance_id':instance_id},session=session)
             self._existing(session,scope_id,instance_id,entity_id,note_id)
             if self.store.db.execute('SELECT 1 FROM trilium_adoptions a WHERE scope_id=? AND instance_id=? AND (entity_id=? OR note_id=?) AND NOT EXISTS (SELECT 1 FROM trilium_adoption_cancellations c WHERE c.adoption_id=a.id)',
                     (scope_id,instance_id,entity_id,note_id)).fetchone():
@@ -110,6 +116,7 @@ class TriliumAdoption:
 
     def _guard(self,session,scope,adoption):
         self._authority(session,scope)
+        self.mapping._writable(scope,adoption,session=session)
         if self.store.db.execute('SELECT 1 FROM trilium_adoption_cancellations WHERE adoption_id=?',(adoption['id'],)).fetchone():
             fail('TRILIUM_ADOPTION_CANCELLED','This unattempted intent was cancelled; review its replacement.')
         self._existing(session,scope,adoption['instance_id'],adoption['entity_id'],adoption['note_id'])
@@ -121,7 +128,28 @@ class TriliumAdoption:
             fail('TRILIUM_ADOPTION_STALE','Knowledge changed after adoption was staged.')
         return config
 
+    def status(self,session,scope_id,*,adoption_id):
+        """Administrator metadata only; get remains the explicit full archive read."""
+        adoption_id=text(adoption_id,'adoption_id')
+        with self.store.transaction(read_only=True):
+            self.store._admin(session);self.store._authorize(session,scope_id,'read')
+            size=self.store.db.execute('SELECT length(CAST(expected_content AS BLOB))+length(CAST(target_content AS BLOB)) FROM trilium_adoptions WHERE id=? AND scope_id=?',(adoption_id,scope_id)).fetchone()
+            if size is None:fail('NOT_FOUND','Adoption intent unavailable.')
+            if size[0]>900000:fail('TRILIUM_ADOPTION_INTEGRITY','The complete adoption archive exceeds its native contract.')
+            intent=dict(self.store.db.execute('''SELECT instance_id,entity_id,note_id,configuration_revision,content_digest,
+                expected_content,target_content,created_at FROM trilium_adoptions WHERE id=? AND scope_id=?''',(adoption_id,scope_id)).fetchone())
+            if digest([intent['expected_content'],intent['target_content']])!=intent['content_digest']:fail('TRILIUM_ADOPTION_INTEGRITY','Adoption content changed.')
+            confirmed=self.store.db.execute('SELECT mapping_id FROM trilium_adoption_confirmations WHERE adoption_id=? AND scope_id=?',(adoption_id,scope_id)).fetchone()
+            cancelled=self.store.db.execute('SELECT 1 FROM trilium_adoption_cancellations WHERE adoption_id=? AND scope_id=?',(adoption_id,scope_id)).fetchone()
+            attempted=self.store.db.execute('SELECT 1 FROM trilium_adoption_attempts WHERE adoption_id=? AND scope_id=?',(adoption_id,scope_id)).fetchone()
+            state='confirmed' if confirmed else 'cancelled' if cancelled else 'attempted' if attempted else 'staged'
+            return dict(adoption_id=adoption_id,instance_id=intent['instance_id'],entity_id=intent['entity_id'],note_id=intent['note_id'],
+                configuration_revision=intent['configuration_revision'],content_digest=intent['content_digest'],state=state,
+                mapping_id=confirmed['mapping_id'] if confirmed else None,created_at=intent['created_at'],
+                historical_confirmation=bool(confirmed),remote_observation_performed=False,authorization_granted=False)
+
     def confirm(self,session,scope_id,*,adoption_id,operation_id):
+        self._context()
         operation_id=self._operation(operation_id)
         payload={'adoption_id':adoption_id}
         with self.store.transaction():
@@ -146,6 +174,7 @@ class TriliumAdoption:
         return self.store._command(session,scope_id,'admin',operation_id,'trilium.adoption_confirm',payload,action)
 
     def send(self,session,scope_id,*,adoption_id,operation_id):
+        self._context()
         operation_id=self._operation(operation_id)
         if not self.write_enabled:fail('TRILIUM_DELIVERY_DISABLED','Host adoption delivery is disabled.')
         self._read_gate()

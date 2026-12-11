@@ -39,10 +39,18 @@ class TriliumMapping:
             self._plan(document,document,document,'')
             # Transport echoes must not invalidate their own CAS confirmation.
             watermark = self.store.db.execute("""SELECT COALESCE(MAX(o.sequence),0) FROM outbox o WHERE o.scope_id=?
-                AND o.aggregate_type NOT IN ('profile_preset','profile_file','profile_selection','profile_delivery','skill_git','forgetting_request','context_pins','resident_summary','resident_policy') AND o.event_type NOT IN ('legacy.http_received','vector.indexed') AND NOT(o.event_type='source.recorded' AND EXISTS
-                (SELECT 1 FROM sources s WHERE s.id=o.aggregate_id AND s.scope_id=o.scope_id AND s.system IN ('trilium.notification/1','platform.entity-tags/1','platform.graph-view/1','platform.cache-processing/1','platform.cache-lineage/1')))""",(scope_id,)).fetchone()[0]
-            return {'document':document,'version':{'entity_revision':entity['current_revision'],
+                AND o.aggregate_type NOT IN ('profile_preset','profile_file','profile_selection','profile_delivery','skill_git','forgetting_request','context_pins','resident_summary','resident_policy') AND o.event_type NOT IN ('legacy.http_received','vector.indexed','knowledge.adjustment_planned','knowledge.adjustment_assessed') AND NOT(o.event_type='source.recorded' AND EXISTS
+                (SELECT 1 FROM sources s WHERE s.id=o.aggregate_id AND s.scope_id=o.scope_id AND s.system IN ('trilium.notification/1','platform.entity-tags/1','platform.entity-aliases/1','platform.graph-view/1','platform.cache-processing/1','platform.cache-lineage/1','platform.cache-compression-policy/1','platform.adjustment-policy/1','platform.knowledge-lock/1','platform.cache-append-spans/1','platform.reviewed-evidence-spans/1')))""",(scope_id,)).fetchone()[0]
+            result={'document':document,'version':{'entity_revision':entity['current_revision'],
                 'watermark':watermark,'document_hash':digest(document)}}
+            from .trilium_identity import identity_status
+            identity=identity_status(self.store,scope_id,entity_id,session=session);resolution=identity['resolution']
+            if resolution['path']:
+                result['version']['entity_identity_path']=resolution['path']
+            if identity['blocked']:result.update(entity_resolution=resolution,requires_identity_review=True,sync_write_blocked=True,identity_component_size=identity['component_size'])
+            if 'admission' in identity:result.update(sync_identity_admission=identity['admission'],sync_write_blocked=identity['blocked'])
+            if 'sync_suspension' in identity:result['sync_suspension']=identity['sync_suspension']
+            return result
 
     def _plan(self, base, platform, note, manual):
         try:
@@ -59,6 +67,10 @@ class TriliumMapping:
         if binding['entity_ids'] != [row['entity_id']]:
             fail('TRILIUM_MAPPING_STALE','Imported identity disposition changed or is ambiguous.')
         return row
+
+    def _writable(self,scope,row,*,session=None,mapping_id=None):
+        from .trilium_identity import writable_identity
+        return writable_identity(self.store,scope,row['entity_id'],row['instance_id'],session=session,mapping_id=mapping_id)
 
     def _append(self, session, scope, mapping_id, rev, document, remote, manual, operation):
         self.store.db.execute('INSERT INTO trilium_sync_baselines VALUES (?,?,?,?,?,?,?,?,?)',
@@ -97,6 +109,7 @@ class TriliumMapping:
         payload = dict(instance_id=instance_id,entity_id=entity_id,note_id=note_id,note_document=note_document,
                        manual_html=manual_html,remote_revision=remote_revision)
         def action():
+            self._writable(scope_id,{'entity_id':entity_id,'instance_id':instance_id},session=session)
             binding = self.legacy.note_targets(session,scope_id,instance_id=instance_id,note_id=note_id)
             if binding['entity_ids'] != [entity_id]:
                 fail('TRILIUM_MAPPING_UNRESOLVED','Use one existing, unambiguous imported identity.')
@@ -121,8 +134,14 @@ class TriliumMapping:
             row = self._get(session,scope_id,mapping_id)
             baseline = self.store.db.execute('SELECT * FROM trilium_sync_baselines WHERE mapping_id=? AND revision=?',
                                             (mapping_id,row['revision'])).fetchone()
-            return {**dict(row),'baseline':json.loads(baseline['document_json']),
+            result={**dict(row),'baseline':json.loads(baseline['document_json']),
                     'remote_revision':baseline['remote_revision'],'manual_hash':baseline['manual_hash']}
+            from .trilium_identity import identity_status
+            identity=identity_status(self.store,scope_id,row['entity_id'],session=session,instance=row['instance_id'],mapping_id=mapping_id);resolution=identity['resolution']
+            if identity['blocked']:result.update(entity_resolution=resolution,requires_identity_review=True,sync_write_blocked=True,identity_component_size=identity['component_size'])
+            if 'admission' in identity:result.update(sync_identity_admission=identity['admission'],sync_write_blocked=identity['blocked'])
+            if 'sync_suspension' in identity:result['sync_suspension']=identity['sync_suspension']
+            return result
 
     def prepare(self, session, scope_id, *, mapping_id, expected_revision, note_document,
                 manual_html, remote_revision, operation_id):
@@ -132,6 +151,7 @@ class TriliumMapping:
                        manual_html=manual_html,remote_revision=remote_revision)
         def action():
             row = self.get(session,scope_id,mapping_id=mapping_id)
+            self._writable(scope_id,row,session=session,mapping_id=row['id'])
             if row['revision'] != expected_revision:
                 fail('REVISION_CONFLICT','Mapping baseline changed.')
             snapshot = self.snapshot(session,scope_id,row['entity_id'])
@@ -150,6 +170,7 @@ class TriliumMapping:
             if prepared is None:
                 fail('NOT_FOUND','Trilium plan is unavailable.')
             row = self._get(session,scope_id,prepared['mapping_id'])
+            self._writable(scope_id,row,session=session,mapping_id=row['id'])
             if row['revision'] != expected_revision or prepared['mapping_revision'] != expected_revision:
                 fail('REVISION_CONFLICT','Mapping baseline changed.')
             snapshot = self.snapshot(session,scope_id,row['entity_id'])
@@ -159,9 +180,12 @@ class TriliumMapping:
             note = json.loads(prepared['note_document_json'])
             if result['status'] != 'unchanged' or digest(note) != digest(snapshot['document']):
                 fail('TRILIUM_NOT_CONVERGED','Confirm equal documents; a plan is not a completed synchronization.')
+            from .trilium_note_role_steps import begin_step,finish_step
+            role_context=begin_step(self.store,session,scope_id,row['id'])
             manual_source = self._manual_source(session,scope_id,row,prepared,operation_id)
             self._append(session,scope_id,row['id'],expected_revision+1,note,
                          prepared['remote_revision'],prepared['manual_html'],operation_id)
+            finish_step(self.store,session,scope_id,role_context,kind='trilium.acknowledge',payload={'plan_id':plan_id,'expected_revision':expected_revision},operation_id=operation_id)
             return {'mapping_id':row['id'],'revision':expected_revision+1,'manual_source_id':manual_source}
         return self.store._command(session,scope_id,'admin',operation_id,'trilium.acknowledge',
                                    {'plan_id':plan_id,'expected_revision':expected_revision},action)
@@ -178,6 +202,7 @@ class TriliumMapping:
             fail('TRILIUM_HTML_INVALID','Supply a bounded complete UTF-8 HTML observation.')
         def action():
             row = self._get(session,scope_id,mapping_id)
+            self._writable(scope_id,row,session=session,mapping_id=row['id'])
             if row['revision'] != expected_revision:
                 fail('REVISION_CONFLICT','Mapping baseline changed.')
             # Links resolve only through current exact imported note identities in
@@ -236,6 +261,7 @@ class TriliumMapping:
             if prepared is None:
                 fail('NOT_FOUND','Trilium plan is unavailable.')
             row = self._get(session,scope_id,prepared['mapping_id'])
+            self._writable(scope_id,row,session=session,mapping_id=row['id'])
             if row['revision'] != expected_revision or prepared['mapping_revision'] != expected_revision:
                 fail('REVISION_CONFLICT','Mapping baseline changed.')
             if prepared['remote_revision'] != expected_remote_revision:
@@ -246,6 +272,8 @@ class TriliumMapping:
             proposal = json.loads(prepared['plan_json'])
             if proposal['status'] != 'proposal' or proposal['direction'] != 'pull' or proposal['push_required']:
                 fail('TRILIUM_PULL_REVIEW_REQUIRED','Only conflict-free note-only corrections can apply.')
+            from .trilium_note_role_steps import begin_step,finish_step
+            role_context=begin_step(self.store,session,scope_id,row['id'])
             target = proposal['merged']
             current = snapshot['document']
             if set(target['assertions']) != set(current['assertions']):
@@ -299,7 +327,10 @@ class TriliumMapping:
             manual_source = self._manual_source(session,scope_id,row,prepared,operation_id)
             self._append(session,scope_id,row['id'],expected_revision+1,target,prepared['remote_revision'],
                          prepared['manual_html'],operation_id)
-            return {'mapping_id':row['id'],'revision':expected_revision+1,'source_id':source['source_id'],
+            role_outcome=finish_step(self.store,session,scope_id,role_context,kind='trilium.apply_pull',payload=dict(plan_id=plan_id,expected_revision=expected_revision,expected_remote_revision=expected_remote_revision,reason=reason),operation_id=operation_id)
+            result={'mapping_id':row['id'],'revision':expected_revision+1,'source_id':source['source_id'],
                     'manual_source_id':manual_source,'assertions_revised':[key for key,*_ in changes],'applied':True}
+            if role_outcome is not None:result['note_role_continuation']=role_outcome
+            return result
         return self.store._command(session,scope_id,'accept',operation_id,'trilium.apply_pull',
             dict(plan_id=plan_id,expected_revision=expected_revision,expected_remote_revision=expected_remote_revision,reason=reason),action)

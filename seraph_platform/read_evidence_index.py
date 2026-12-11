@@ -5,15 +5,19 @@ from .core import fail,PlatformError,revision
 from .read_evidence_metadata import EvidenceMetadata,prepare_evidence_metadata
 
 COLUMNS=('scope_id','assertion_id','assertion_revision','edge_count','source_id','source_revision')
-_VIEW='CREATE VIEW active_assertion_evidence AS'+Path(__file__).with_name('migration_v59.sql').read_text().split('CREATE VIEW active_assertion_evidence AS',1)[1]
+_VIEW='CREATE VIEW active_assertion_evidence AS'+Path(__file__).with_name('migration_v86.sql').read_text().split('CREATE VIEW active_assertion_evidence AS',1)[1].split(';',1)[0]
 _VIEW=_VIEW.strip().removesuffix(';')
 
 
 def tracking_triggers():
-    for table in ('assertion_revisions','assertion_evidence','evidence_contributions','evidence_contribution_withdrawals'):
+    for table in ('assertion_revisions','assertion_evidence','evidence_contributions','evidence_contribution_withdrawals','evidence_identity_derivations','evidence_identity_roots','evidence_identity_seals','evidence_coalescence_derivations','evidence_coalescence_roots','evidence_coalescence_seals','operations'):
         for operation in ('INSERT','UPDATE','DELETE'):
             name='read_evidence_track_'+table+'_'+operation.lower()
-            yield name,f'''CREATE TRIGGER {name} AFTER {operation} ON {table} BEGIN
+            condition=''
+            if table=='operations':
+                refs=('NEW',) if operation=='INSERT' else ('OLD',) if operation=='DELETE' else ('OLD','NEW')
+                condition=' WHEN '+' OR '.join(f"(json_valid({r}.result_json) AND json_extract({r}.result_json,'$.schema') IN ('seraph.evidence-identity-registration/1','seraph.evidence-coalescence-registration/1'))" for r in refs)
+            yield name,f'''CREATE TRIGGER {name} AFTER {operation} ON {table}{condition} BEGIN
  UPDATE read_evidence_generation SET generation=generation+1 WHERE id=1;
  UPDATE read_evidence_meta SET state='building' WHERE id=1;
 END'''
@@ -29,6 +33,9 @@ class ReadEvidenceIndex:
     def __init__(self,store):self.store=store;self.db=store.db
 
     def _tracking_intact(self):
+        from .evidence_coalescence import verify_schema
+        try:verify_schema(self.store,code='READ_EVIDENCE_TRACKING')
+        except PlatformError:return False
         actual=dict(self.db.execute("SELECT name,sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'read_evidence_%'"))
         view=self.db.execute("SELECT sql FROM sqlite_master WHERE type='view' AND name='active_assertion_evidence'").fetchone()
         return actual==dict(tracking_triggers()) and view is not None and view[0]==_VIEW

@@ -28,14 +28,14 @@ def restore_edges(store,scope,budget):
                 if len(row['content'])>4000:raise ValueError()
                 metadata=json.loads(row['content'],object_pairs_hook=_metadata_object)
                 if not isinstance(metadata,dict) or set(metadata) not in ({'parent_source_id','parent_source_revision'},{'parent_source_id','parent_source_revision','kind'}):raise ValueError()
-                if 'kind' in metadata and metadata['kind'] not in ('original','summary'):raise ValueError()
+                if 'kind' in metadata and metadata['kind'] not in ('original','summary','append'):raise ValueError()
                 parent=(metadata['parent_source_id'],metadata['parent_source_revision'])
                 if not isinstance(parent[0],str) or not 1<=len(parent[0])<=200 or type(parent[1]) is not int or parent[1]<1:raise ValueError()
                 if not store.db.execute('SELECT 1 FROM source_revisions WHERE scope_id=? AND source_id=? AND revision=?',(scope,*parent)).fetchone():raise ValueError()
             except (ValueError,TypeError,RecursionError):
                 invalid=True;continue
             child=keys[row['external_id']]
-            reverse.setdefault(parent,[]).append({'child':child[0],'version':child[1],'kind':'l1_restore'})
+            reverse.setdefault(parent,[]).append({'child':child[0],'version':child[1],'kind':'l1_append' if metadata.get('kind')=='append' else 'l1_restore'})
     for edges in reverse.values():edges.sort(key=lambda r:(r['child'],r['version']))
     return reverse,{'cache_revisions_scanned':min(len(candidates),budget),'scan_limit':budget,
         'scan_limited':limited,'invalid_metadata':invalid,'metadata_semantics':'current_controlled_restore_metadata'}

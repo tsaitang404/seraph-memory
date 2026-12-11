@@ -1,4 +1,11 @@
+from test_schema_fixture import POST_84_TABLES
+from test_schema_fixture import assert_current_schema,assert_empty_alias_table,ALIAS_TABLES
+from test_schema_fixture import INTERPRETATION_TABLES,INTERPRETATION_OBJECTS
+from test_schema_fixture import NOTE_SELECTION_TABLES,NOTE_SELECTION_OBJECTS
+from test_schema_fixture import EVIDENCE_IDENTITY_TABLES,EVIDENCE_IDENTITY_OBJECTS
+from test_schema_fixture import IDENTITY_REVIEW_TABLES,IDENTITY_REVIEW_OBJECTS
 """Native derived read metadata: complete audit, fail-closed state, no recall."""
+from test_schema_fixture import REDIRECT_TABLES
 from contextlib import closing
 from pathlib import Path
 import sqlite3,unittest
@@ -118,10 +125,10 @@ class ReadPayloadIndexTests(unittest.TestCase):
         path=self.historical60();inode=path.stat().st_ino
         with closing(sqlite3.connect(path)) as db:before=self.snapshot(db)
         with closing(PlatformStore(path)) as upgraded:
-            self.assertEqual(upgraded.SCHEMA_VERSION,'64');self.assertEqual(path.stat().st_ino,inode)
+            assert_current_schema(self,upgraded);assert_empty_alias_table(self,upgraded);self.assertEqual(path.stat().st_ino,inode)
             after=self.snapshot(upgraded.db)
             self.assertEqual({name:after[name] for name in before if name!='platform_meta'},{name:rows for name,rows in before.items() if name!='platform_meta'})
-            self.assertEqual(set(after)-set(before),{'read_payload_meta','read_body_payloads','read_evidence_meta','read_evidence_generation','read_evidence_payloads','read_mutation_events'})
+            self.assertEqual(set(after)-set(before),{'read_payload_meta','read_body_payloads','read_evidence_meta','read_evidence_generation','read_evidence_payloads','read_mutation_events'}|REDIRECT_TABLES|IDENTITY_REVIEW_TABLES|EVIDENCE_IDENTITY_TABLES|NOTE_SELECTION_TABLES|INTERPRETATION_TABLES|{'scope_mutation_epochs'}|ALIAS_TABLES|POST_84_TABLES)
             self.assertEqual(upgraded.db.execute('PRAGMA foreign_key_check').fetchall(),[])
             self.assertEqual(upgraded.read_payload_startup_status['state'],'unready')
 

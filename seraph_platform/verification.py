@@ -28,13 +28,26 @@ class Verification:
     def evidence_status(self,session,scope_id,job_id):
         """Live evidence status is separate from stored task/receipt dictionaries."""
         with self.store.transaction(read_only=True):
-            job=self._job(session,scope_id,job_id);binding=None
+            job=self._job(session,scope_id,job_id);binding=None;endpoint_binding=None
             if isinstance(job['payload'],dict) and 'evidence_epoch' in job['payload']:
                 from .evidence_tasks import epoch,target_revision
                 version=target_revision(job['kind'],job['payload'])
                 binding={'schema':'seraph.evidence-task-binding/1','bound_epoch':job['payload']['evidence_epoch'],
                     'current_epoch':None if version is None else epoch(self.store,scope_id,job['payload'].get('assertion_id'),version)}
-            return {'schema':'seraph.verification-evidence-status/1','job':job,'evidence_binding':binding,'read_only':True}
+            if isinstance(job['payload'],dict) and 'endpoint_review_digest' in job['payload']:
+                from .evidence_tasks import review_digest,target_revision
+                version=target_revision(job['kind'],job['payload'])
+                endpoint_binding={'schema':'seraph.endpoint-review-task-binding/1','bound_digest':job['payload']['endpoint_review_digest'],
+                    'current_digest':None if version is None else review_digest(self.store,scope_id,job['payload'].get('assertion_id'),version)}
+            from .evidence_confirmation import status as confirmation_status
+            confirmation=confirmation_status(self.store,scope_id,job['payload'])
+            result={'schema':'seraph.verification-evidence-status/1','job':job,'evidence_binding':binding,
+                'endpoint_review_binding':endpoint_binding,'read_only':True}
+            if confirmation is not None:result['confirmation_binding']=confirmation
+            from .verification_resume_proof import resumptions
+            proofs=resumptions(self.store,scope_id,job)
+            if proofs:result['resumption_proofs']=proofs
+            return result
 
     def summary(self, session, scope_id):
         """Stored queue counts only; never infer executor health from a lease."""
@@ -87,7 +100,7 @@ class Verification:
                 payload=json.loads(row['payload_json'])
                 items.append({**{key:row[key] for key in ('id','kind','state','attempts','created_at','updated_at')},
                     'assertion_id':payload.get('assertion_id'),'assertion_revision':payload.get('assertion_revision'),
-                    'review_revision':payload.get('review_revision'),'trigger':'structural_conflict/v1' if payload.get('trigger')=='structural_conflict/v1' else 'review_request'})
+                    'review_revision':payload.get('review_revision'),'trigger':payload['trigger'] if payload.get('trigger') in ('structural_conflict/v1','initial_extraction_review/v1','pending_evidence_confirmation/v1') else 'review_request'})
             return {'items':items,'has_more':len(rows)>limit,'next_after':rows[limit-1]['id'] if len(rows)>limit else None,
                     'ordering':'id_ascending','current_inputs_checked':False}
 
@@ -103,9 +116,13 @@ class Verification:
                      and review['review_revision']==payload['review_revision']
                      and self.queue._input_current(scope_id,job['kind'],payload,job['input_versions']))
             structural=PromotionConflicts(self.store).check(session,scope_id,record)
+            from .retrieval_identity import identity_epoch,annotate_page
+            has_identity=identity_epoch(self.store,scope_id) is not None
+            if has_identity:record=annotate_page(self.store,scope_id,[record],session=session)[0]
             counterparts=[];used=0;complete=structural['complete'] and not structural['truncated']
             for item in structural['conflicts']:
                 counterpart={'reason':item['reason'],'record':self.store.get_assertion(session,scope_id,item['assertion_id'],item['assertion_revision'])}
+                if has_identity:counterpart['record']=annotate_page(self.store,scope_id,[counterpart['record']],session=session)[0]
                 used+=len(encode(counterpart).encode())
                 if used>524288:complete=False;break
                 counterparts.append(counterpart)
@@ -262,14 +279,22 @@ class Verification:
                         assertion_revision=payload['assertion_revision'],expected_review_revision=payload['review_revision'],
                         status='needs_review' if outcome=='uncertain' else outcome,confidence=confidence,evidence=evidence,reason=reason,
                         operation_id=f'verification:{job_id}:{fencing_token}')
+                    from .automatic_review_binding import bind
+                    bind(self.store,session,scope_id,job,result['review'],submission)
                     result['applied']=True
                 else:
                     inputs=list(job['input_versions'])
                     bound={(ref['type'],ref['id']) for ref in inputs}
                     inputs += [{'type':'source','id':r['source_id'],'revision':r['source_revision']} for r in evidence if ('source',r['source_id']) not in bound]
+                    if self.store.db.execute('SELECT 1 FROM jobs WHERE scope_id=? AND kind=? AND dedupe_key=?',(scope_id,'knowledge.adjudicate',f'adjudicate:{job_id}:{digest(submission)}')).fetchone():
+                        fail('MAPPING_INTEGRITY','An occupied adjudication task cannot be adopted as a new report followup.')
                     followup=self.queue._enqueue(scope_id,kind='knowledge.adjudicate',dedupe_key=f'adjudicate:{job_id}:{digest(submission)}',
                         payload={**payload,'report_job_id':job_id,'proposal':submission,'reporter_id':session.principal_id},input_versions=inputs)
                     result['adjudication_job_id']=followup['id']
+                    from .verification_followup_binding import bind as bind_followup
+                    bind_followup(self.store,session,scope_id,job,followup)
+                from .verification_report_binding import bind as bind_report
+                bind_report(self.store,session,scope_id,job,result)
                 self.store._event(scope_id,'verification',job_id,fencing_token,'verification.reported',f'verification:{job_id}:{fencing_token}')
                 return result
             return self.queue.complete(session,scope_id,job_id,fencing_token,result=submission,effect=effect)

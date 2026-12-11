@@ -50,13 +50,13 @@ class L2RevalidationTests(unittest.TestCase):
             windows=[];self.assertEqual(len(self.equivalent(ids,_time_windows=windows)),1);self.assertTrue(windows)
             now[0]+=1;self.assertEqual(self.equivalent(ids),[])
 
-    def test_validation_requires_read_transaction_bounded_tuple_and_l2(self):
+    def test_validation_requires_read_transaction_bounded_tuple_and_supported_layer(self):
         with self.assertRaises(ValueError):self.records(tuple(self.items))
         with self.reader.transaction(read_only=True):
             for ids in ([self.items[0]],(self.items[0],self.items[0]),('',),(None,),('x'*801,)):
                 with self.assertRaises(ValueError):self.records(ids)
             with self.assertRaises(ValueError):self.records(tuple(self.items),_assertion_id=self.items[0])
-            with self.assertRaises(ValueError):self.api._eligible(self.f.agent,self.f.scope,'L3',None,['memory'],_assertion_ids=tuple(self.items))
+            with self.assertRaises(ValueError):self.api._eligible(self.f.agent,self.f.scope,'L1',None,['memory'],_assertion_ids=tuple(self.items))
         with self.f.store.transaction(read_only=True),self.assertRaises(ValueError):
             Retrieval(self.f.store)._eligible(self.f.agent,self.f.scope,'L2',None,['memory'],_assertion_ids=tuple(self.items))
 

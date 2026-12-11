@@ -8,7 +8,36 @@ from .queue import JobQueue
 
 
 class EvidenceTrust:
-    def __init__(self,store):self.store=store
+    def __init__(self,store):
+        self.store=store
+        self._presence_snapshot=None
+        self._presence={}
+
+    def _scope_has_rows(self,table,scope):
+        """Only absence facts, bounded to one unchanged managed read snapshot.
+
+        A populated optional table never certifies a source: native exact-row
+        lookups and all provenance checks still run. Writers and unmanaged
+        transactions always use the original lookups.
+        """
+        if table not in ('forgetting_source_blocks','session_snapshot_parts',
+                         'trilium_sync_sources','l1_archives','cache_compressions',
+                         'source_attestations','legacy_fact_withdrawal_sources',
+                         'legacy_fact_superseded_sources','legacy_http_revisions',
+                         'migration_review_holds'):
+            raise ValueError('Unknown optional lineage table.')
+        snapshot=self.store._read_authority
+        if snapshot is None or not snapshot.valid(self.store):
+            self._presence_snapshot=None;self._presence.clear()
+            return True
+        if self._presence_snapshot is not snapshot:
+            self._presence_snapshot=snapshot;self._presence.clear()
+        key=(table,scope)
+        if key not in self._presence:
+            exists=self.store.db.execute('SELECT 1 FROM '+table+' WHERE scope_id=? LIMIT 1',(scope,)).fetchone() is not None
+            if len(self._presence)<64:self._presence[key]=exists
+            return exists
+        return self._presence[key]
 
     def _head(self,kind,scope,key):
         table,heads,column=('source_attestations','source_attestation_heads','source_id') if kind=='source' else ('identity_attestations','identity_attestation_heads','entity_id')
@@ -17,15 +46,20 @@ class EvidenceTrust:
     def source_get(self,session,scope_id,source_id):
         with self.store.transaction():
             self.store._authorize(session,scope_id,'read')
-            row=self.store.db.execute('SELECT current_revision FROM sources WHERE id=? AND scope_id=?',(source_id,scope_id)).fetchone()
-            if not row:fail('NOT_FOUND','Source is unavailable.')
-            head=self._head('source',scope_id,source_id)
-            result={'source_id':source_id,'current_source_revision':row[0],'attestation_revision':head['revision'] if head else 0,'status':'unverified'}
-            if head:
-                result.update(source_revision=head['source_revision'],status=head['status'] if head['source_revision']==row[0] else 'stale',origin_family=head['origin_family'],origin_ref=head['origin_ref'],parents=json.loads(head['parents_json']))
-            lineage=self.lineage(scope_id,source_id,row[0])
-            result['lineage']={'roots':sorted(lineage['roots']),'families':sorted(lineage['families']),'model_derived':lineage['derived'],'invalid_ancestor':lineage['invalid_ancestor']}
-            return result
+            return self._source_get_in_snapshot(scope_id,source_id)
+
+    def _source_get_in_snapshot(self,scope_id,source_id):
+        if not self.store.db.in_transaction or self.store._transaction_token is None:
+            fail('INTERPRETATION_CONTEXT','Read source state in an authorized managed snapshot.')
+        row=self.store.db.execute('SELECT current_revision FROM sources WHERE id=? AND scope_id=?',(source_id,scope_id)).fetchone()
+        if not row:fail('NOT_FOUND','Source is unavailable.')
+        head=self._head('source',scope_id,source_id)
+        result={'source_id':source_id,'current_source_revision':row[0],'attestation_revision':head['revision'] if head else 0,'status':'unverified'}
+        if head:
+            result.update(source_revision=head['source_revision'],status=head['status'] if head['source_revision']==row[0] else 'stale',origin_family=head['origin_family'],origin_ref=head['origin_ref'],parents=json.loads(head['parents_json']))
+        lineage=self.lineage(scope_id,source_id,row[0])
+        result['lineage']={'roots':sorted(lineage['roots']),'families':sorted(lineage['families']),'model_derived':lineage['derived'],'invalid_ancestor':lineage['invalid_ancestor']}
+        return result
 
     def source_attest(self,session,scope_id,source_id,*,source_revision,expected_attestation_revision,status,origin_family,origin_ref,reason,operation_id,parents=None):
         revision(source_revision);revision(expected_attestation_revision,zero=True)
@@ -119,8 +153,9 @@ class EvidenceTrust:
             return self.identity_get(session,scope_id,entity_id)
         return self.store._command(session,scope_id,'accept',operation_id,'entity.identity_attest',payload,action)
 
-    def lineage(self,scope,source_id,source_revision,*,_head_dependencies=None):
+    def lineage(self,scope,source_id,source_revision,*,_head_dependencies=None,_version_dependencies=None):
         if _head_dependencies is not None and type(_head_dependencies) is not set:raise ValueError('Use a source-head dependency set.')
+        if _version_dependencies is not None and type(_version_dependencies) is not set:raise ValueError('Use a source-version dependency set.')
         visited=set();active=set();memo={}
         def visit(key,depth):
             sid,ver=key
@@ -130,40 +165,41 @@ class EvidenceTrust:
             if depth>40 or len(visited)>1000:fail('PROVENANCE_LIMIT','Source provenance exceeds review limits.')
             active.add(key);visited.add(key)
             if _head_dependencies is not None:_head_dependencies.add(sid)
+            if _version_dependencies is not None:_version_dependencies.add(key)
             source=self.store.db.execute('SELECT system,current_revision FROM sources WHERE id=? AND scope_id=?',(sid,scope)).fetchone()
             if not source:fail('NOT_FOUND','Provenance source is unavailable.')
             roots={sid};derived=False;families=set();invalid=source['system'] not in ('memory.l1/1','memory.archive/1') and source['current_revision']!=ver
             from .source_blocks import blocked
-            invalid=invalid or blocked(self.store,scope,sid,ver)
-            snapshot=self.store.db.execute('SELECT s.principal_id,s.external_key FROM session_snapshot_parts p JOIN session_snapshots s ON s.id=p.snapshot_id WHERE p.scope_id=? AND p.source_id=?',(scope,sid)).fetchone()
+            invalid=invalid or (self._scope_has_rows('forgetting_source_blocks',scope) and blocked(self.store,scope,sid,ver))
+            snapshot=self.store.db.execute('SELECT s.principal_id,s.external_key FROM session_snapshot_parts p JOIN session_snapshots s ON s.id=p.snapshot_id WHERE p.scope_id=? AND p.source_id=?',(scope,sid)).fetchone() if self._scope_has_rows('session_snapshot_parts',scope) else None
             if snapshot:
                 roots={'agent-session:'+digest([scope,snapshot['principal_id'],snapshot['external_key']])}
-            trilium=self.store.db.execute('SELECT m.instance_id,m.note_id FROM trilium_sync_sources p JOIN trilium_sync_maps m ON m.id=p.mapping_id WHERE p.scope_id=? AND p.source_id=?',(scope,sid)).fetchone()
+            trilium=self.store.db.execute('SELECT m.instance_id,m.note_id FROM trilium_sync_sources p JOIN trilium_sync_maps m ON m.id=p.mapping_id WHERE p.scope_id=? AND p.source_id=?',(scope,sid)).fetchone() if self._scope_has_rows('trilium_sync_sources',scope) else None
             if trilium:
                 roots={'trilium-note:'+digest([scope,trilium['instance_id'],trilium['note_id']])}
-            archived=self.store.db.execute('SELECT source_id,source_revision FROM l1_archives WHERE archived_source_id=? AND scope_id=?',(sid,scope)).fetchone()
+            archived=self.store.db.execute('SELECT source_id,source_revision FROM l1_archives WHERE archived_source_id=? AND scope_id=?',(sid,scope)).fetchone() if self._scope_has_rows('l1_archives',scope) else None
             if archived:roots,derived,invalid,families=visit((archived[0],archived[1]),depth+1)
-            compressed=self.store.db.execute('SELECT c.archived_source_id FROM cache_compressions c JOIN memory_caches m ON m.id=c.cache_id AND m.scope_id=c.scope_id WHERE m.source_id=? AND c.scope_id=? AND c.to_source_revision=?',(sid,scope,ver)).fetchone()
+            compressed=self.store.db.execute('SELECT c.archived_source_id FROM cache_compressions c JOIN memory_caches m ON m.id=c.cache_id AND m.scope_id=c.scope_id WHERE m.source_id=? AND c.scope_id=? AND c.to_source_revision=?',(sid,scope,ver)).fetchone() if self._scope_has_rows('cache_compressions',scope) else None
             if compressed:
                 roots,_,invalid,families=visit((compressed[0],1),depth+1);derived=True
             from .cache_lineage import lookup
             restored=lookup(self.store,scope,sid,ver,_head_dependencies=_head_dependencies)
             if restored:
-                roots,parent_derived,invalid,families=visit((restored['parent_source_id'],restored['parent_source_revision']),depth+1);derived=derived or parent_derived or restored.get('kind')!='original'
+                roots,parent_derived,invalid,families=visit((restored['parent_source_id'],restored['parent_source_revision']),depth+1);derived=derived or parent_derived or restored.get('kind') not in ('original','append')
             if source['system']=='legacy.record/1':
                 batch=self.store.db.execute('SELECT instance_id FROM import_batches WHERE scope_id=?',(scope,)).fetchone()
                 if batch:roots={'legacy-instance:'+batch[0]}
-            head=self.store.db.execute('SELECT parents_json,status,origin_family FROM source_attestations WHERE scope_id=? AND source_id=? AND source_revision=? ORDER BY revision DESC LIMIT 1',(scope,sid,ver)).fetchone()
+            head=self.store.db.execute('SELECT parents_json,status,origin_family FROM source_attestations WHERE scope_id=? AND source_id=? AND source_revision=? ORDER BY revision DESC LIMIT 1',(scope,sid,ver)).fetchone() if self._scope_has_rows('source_attestations',scope) else None
             if head:
                 families.add(head['origin_family'])
                 invalid=invalid or head['status'] in ('disputed','retracted')
                 for parent in json.loads(head[0]):
                     other,was_derived,parent_invalid,parent_families=visit((parent['source_id'],parent['source_revision']),depth+1)
                     roots|=other;families|=parent_families;derived=derived or was_derived;invalid=invalid or parent_invalid
-            invalid=invalid or bool(self.store.db.execute('SELECT 1 FROM legacy_fact_withdrawal_sources WHERE scope_id=? AND source_id=?',(scope,sid)).fetchone())
-            invalid=invalid or bool(self.store.db.execute('SELECT 1 FROM legacy_fact_superseded_sources WHERE scope_id=? AND source_id=?',(scope,sid)).fetchone())
+            invalid=invalid or (self._scope_has_rows('legacy_fact_withdrawal_sources',scope) and bool(self.store.db.execute('SELECT 1 FROM legacy_fact_withdrawal_sources WHERE scope_id=? AND source_id=?',(scope,sid)).fetchone()))
+            invalid=invalid or (self._scope_has_rows('legacy_fact_superseded_sources',scope) and bool(self.store.db.execute('SELECT 1 FROM legacy_fact_superseded_sources WHERE scope_id=? AND source_id=?',(scope,sid)).fetchone()))
             ingress=self.store.db.execute('''SELECT r.* FROM legacy_http_revisions r
-                WHERE r.scope_id=? AND r.source_id=? AND r.source_revision=? ORDER BY r.revision DESC LIMIT 1''',(scope,sid,ver)).fetchone()
+                WHERE r.scope_id=? AND r.source_id=? AND r.source_revision=? ORDER BY r.revision DESC LIMIT 1''',(scope,sid,ver)).fetchone() if self._scope_has_rows('legacy_http_revisions',scope) else None
             if ingress:
                 latest=self.store.db.execute('''SELECT r.source_revision FROM legacy_http_heads h JOIN legacy_http_revisions r
                     ON r.scope_id=h.scope_id AND r.instance_id=h.instance_id AND r.note_id=h.note_id AND r.revision=h.revision
@@ -174,10 +210,10 @@ class EvidenceTrust:
                     _,parent_derived,parent_invalid,parent_families=visit((ingress['parent_source_id'],ingress['parent_source_revision']),depth+1)
                     derived=derived or parent_derived;invalid=invalid or parent_invalid;families|=parent_families
             from .migration_quarantine import source_held
-            invalid=invalid or source_held(self.store,scope,sid)
+            invalid=invalid or (self._scope_has_rows('migration_review_holds',scope) and source_held(self.store,scope,sid))
             # Labels and personal viewport geometry are UI metadata, not evidence.
             # This propagates through archives and explicit provenance parents too.
-            invalid=invalid or source['system'] in ('platform.entity-tags/1','platform.graph-view/1','platform.cache-processing/1','platform.cache-lineage/1')
+            invalid=invalid or source['system'] in ('platform.evidence-append-policy/1','platform.entity-tags/1','platform.entity-aliases/1','platform.graph-view/1','platform.cache-processing/1','platform.cache-lineage/1','platform.cache-compression-policy/1','platform.adjustment-policy/1','platform.knowledge-lock/1','platform.cache-append-spans/1','platform.reviewed-evidence-spans/1')
             active.remove(key)
             memo[key]=(frozenset(roots),derived,invalid,frozenset(families))
             return roots,derived,invalid,families

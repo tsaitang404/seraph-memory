@@ -1,4 +1,11 @@
+from test_schema_fixture import POST_84_TABLES
+from test_schema_fixture import assert_current_schema,assert_empty_alias_table,ALIAS_TABLES
+from test_schema_fixture import INTERPRETATION_TABLES,INTERPRETATION_OBJECTS
+from test_schema_fixture import NOTE_SELECTION_TABLES,NOTE_SELECTION_OBJECTS
+from test_schema_fixture import EVIDENCE_IDENTITY_TABLES,EVIDENCE_IDENTITY_OBJECTS
+from test_schema_fixture import IDENTITY_REVIEW_TABLES,IDENTITY_REVIEW_OBJECTS
 """Nonempty policy export/restore and atomic migration from a synthetic Core52 copy."""
+from test_schema_fixture import REDIRECT_TABLES
 import unittest,sqlite3,hashlib
 from pathlib import Path
 from unittest.mock import patch
@@ -53,7 +60,7 @@ class ResidentPolicyRestoreTests(unittest.TestCase):
         finally:db.close()
         upgraded=PlatformStore(path)
         try:
-            self.assertEqual(upgraded.SCHEMA_VERSION,'64');self.assertEqual(path.stat().st_ino,inode)
+            assert_current_schema(self,upgraded);assert_empty_alias_table(self,upgraded);self.assertEqual(path.stat().st_ino,inode)
             self.assertEqual(upgraded.db.execute('SELECT count(*) FROM resident_summaries').fetchone()[0],1)
             self.assertEqual(ResidentPolicy(upgraded).get(f.agent,f.scope)['revision'],0)
             self.assertEqual(upgraded.db.execute('PRAGMA foreign_key_check').fetchall(),[])
@@ -61,4 +68,4 @@ class ResidentPolicyRestoreTests(unittest.TestCase):
         finally:upgraded.close()
         after=rows();self.assertEqual({k:after[k] for k in before},before)
         from test_schema_fixture import LEXICAL_TABLES,LEXICAL_POLICY_TABLES
-        self.assertEqual(set(after)-set(before),{'resident_policy_heads','resident_policy_revisions'}|LEXICAL_TABLES|LEXICAL_POLICY_TABLES|{'evidence_contributions','evidence_producer_bindings','evidence_contribution_withdrawals','read_payload_meta','read_body_payloads','read_evidence_meta','read_evidence_generation','read_evidence_payloads','read_mutation_events'})
+        self.assertEqual(set(after)-set(before),{'resident_policy_heads','resident_policy_revisions'}|LEXICAL_TABLES|LEXICAL_POLICY_TABLES|{'evidence_contributions','evidence_producer_bindings','evidence_contribution_withdrawals','read_payload_meta','read_body_payloads','read_evidence_meta','read_evidence_generation','read_evidence_payloads','read_mutation_events'}|REDIRECT_TABLES|IDENTITY_REVIEW_TABLES|EVIDENCE_IDENTITY_TABLES|NOTE_SELECTION_TABLES|INTERPRETATION_TABLES|{'scope_mutation_epochs'}|ALIAS_TABLES|POST_84_TABLES)

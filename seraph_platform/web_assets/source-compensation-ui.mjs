@@ -1,0 +1,53 @@
+/* Exact native compensation, separate from an unconsumed decision cancellation. */
+const key=v=>typeof v==='string'&&v.length>0,sha=v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v),count=v=>Number.isSafeInteger(v)&&v>=0,rev=v=>count(v)&&v>0,pair=t=>JSON.stringify([t.assertion_id,t.assertion_revision]),unique=(a,f)=>new Set(a.map(f)).size===a.length;
+const review=t=>t&&key(t.assertion_id)&&rev(t.assertion_revision)&&rev(t.current_assertion_revision)&&t.review?.assertion_id===t.assertion_id&&t.review.assertion_revision===t.assertion_revision&&count(t.review.review_revision)&&count(t.review.selected_review_revision)&&t.review.current_assertion_revision===t.current_assertion_revision&&['unassessed','needs_review','verified','rejected'].includes(t.review.status)&&(t.review.confidence===null||typeof t.review.confidence==='number'&&Number.isFinite(t.review.confidence)&&t.review.confidence>=0&&t.review.confidence<=1)&&(t.acceptance===null||rev(t.acceptance?.accepted_revision)&&rev(t.acceptance.revision)&&['accepted','disputed','retracted'].includes(t.acceptance.status))&&t.accepted_version_affected===Boolean(t.acceptance?.status==='accepted'&&t.acceptance.accepted_revision===t.assertion_revision);
+const blockerNames={SOURCE_USE_BLOCKED:'来源当前不可用',MIGRATION_REVIEW_REQUIRED:'需要先完成迁移审核',TARGET_WITHDRAWN:'相关知识已经撤回',ADOPTION_OWNER_REQUIRED:'相关采纳记录需要其原作者处理'};
+function receiptValid(r,same,digest){return same(r)&&r.schema==='seraph.source-compensation-receipt/1'&&r.adjudication_digest===digest&&key(r.contribution_id)&&sha(r.plan_digest)&&r.root_withdrawn===true&&r.confidence_reassessment_required===true&&r.physical_edges_deleted===0&&r.model_called===false&&r.current_recheck_required===true&&count(r.fenced_jobs)&&Array.isArray(r.holds)&&r.holds.length>0&&r.holds.length<=1001&&unique(r.holds,pair)&&r.holds.every(h=>key(h.assertion_id)&&rev(h.assertion_revision)&&key(h.feedback_id)&&rev(h.review_revision)&&h.status==='needs_review'&&h.confidence===null&&(h.verification_job_id===null||key(h.verification_job_id))&&typeof h.historical_reconciliation_required==='boolean')&&Array.isArray(r.acceptance_disputed)&&r.acceptance_disputed.length<=1001&&unique(r.acceptance_disputed,h=>h.assertion_id)&&r.acceptance_disputed.every(a=>key(a.assertion_id)&&rev(a.accepted_revision)&&rev(a.acceptance_revision)&&a.status==='disputed')&&Array.isArray(r.adoptions_paused)&&r.adoptions_paused.length<=1000&&unique(r.adoptions_paused,a=>a.adoption_id)&&r.adoptions_paused.every(a=>key(a.adoption_id)&&rev(a.revision)&&a.state==='paused');}
+function planValid(p,same,digest){
+ if(!same(p)||p.schema!=='seraph.source-compensation-execution-preview/1'||p.adjudication_digest!==digest||![p.attribution_digest,p.preview_digest].every(sha)||!key(p.contribution_id)||p.read_only!==true||p.withdrawal_authorized!==false||p.model_called!==false||p.physical_edges_deleted!==0||!Array.isArray(p.blockers)||!unique(p.blockers,v=>v)||!p.blockers.every(b=>Object.hasOwn(blockerNames,b))||typeof p.executable!=='boolean'||p.executable!==(p.blockers.length===0)||!Array.isArray(p.targets)||!p.targets.length||p.targets.length>1001||!unique(p.targets,pair)||!p.targets.every(review))return false;
+ const i=p.impact;if(i?.schema!=='seraph.evidence-inheritance-impact/1'||i.scope_id!==p.scope_id||i.contribution_id!==p.contribution_id||!sha(i.impact_digest)||!count(i.derived_contributions)||i.scan_complete!==true||i.read_only!==true||i.runtime_reads_activated!==true||i.source_eligibility_checked!==false||i.physical_edges_deleted!==0||!Array.isArray(i.edges)||!i.edges.length||i.edges.length>1001||!unique(i.edges,e=>JSON.stringify([pair(e),e.source_id,e.source_revision])))return false;
+ if(!i.edges.every(e=>key(e.assertion_id)&&rev(e.assertion_revision)&&key(e.source_id)&&rev(e.source_revision)&&count(e.active_original_roots_before)&&count(e.active_original_roots_after)&&e.active_original_roots_after<=e.active_original_roots_before&&e.edge_active_before===(e.active_original_roots_before>0)&&e.edge_active_after===(e.active_original_roots_after>0)&&(e.remaining_attribution_known===null||typeof e.remaining_attribution_known==='boolean')))return false;
+ const affected=i.edges.filter(e=>e.active_original_roots_before>e.active_original_roots_after);if(affected.length!==p.targets.length||!affected.every(e=>p.targets.some(t=>pair(t)===pair(e))))return false;
+ return Array.isArray(p.adoptions)&&p.adoptions.length>0&&p.adoptions.length<=1000&&unique(p.adoptions,a=>a.adoption_id)&&p.adoptions.every(a=>key(a.adoption_id)&&key(a.principal_id)&&sha(a.native_digest)&&count(a.lifecycle?.revision)&&a.lifecycle.history_count===a.lifecycle.revision&&['active','paused'].includes(a.lifecycle.state)&&(a.lifecycle.state==='active'?sha(a.lifecycle.semantic_digest):a.lifecycle.semantic_digest===null));
+}
+function matchesPlan(r,p){
+ if(r.contribution_id!==p.contribution_id||r.plan_digest!==p.preview_digest||r.holds.length!==p.targets.length)return false;
+ for(const t of p.targets){const h=r.holds.find(h=>pair(h)===pair(t));if(!h||h.historical_reconciliation_required!==(t.assertion_revision!==t.current_assertion_revision)||(h.verification_job_id!==null)!==(t.assertion_revision===t.current_assertion_revision))return false;}
+ const accepted=p.targets.filter(t=>t.accepted_version_affected);if(r.acceptance_disputed.length!==new Set(accepted.map(t=>t.assertion_id)).size||!r.acceptance_disputed.every(a=>accepted.some(t=>t.assertion_id===a.assertion_id&&t.acceptance.accepted_revision===a.accepted_revision&&t.acceptance.revision+1===a.acceptance_revision)))return false;
+ const active=p.adoptions.filter(a=>a.lifecycle.state==='active');return r.adoptions_paused.length===active.length&&r.adoptions_paused.every(a=>active.some(x=>x.adoption_id===a.adoption_id&&x.lifecycle.revision+1===a.revision));
+}
+export async function renderSourceCompensation({body,call,element:e,button,active,scopeId,extensionId,jobId,adjudicationDigest,onBack,allowPreview=true,onKnowledgeChanged=()=>{},openKnowledge}){
+ let serial=0,busy=false,pending=null,done=false;const live=t=>active()&&t===serial,same=v=>v&&v.scope_id===scopeId&&v.extension_id===extensionId&&v.source_review_job_id===jobId;
+ function back(t){return button('返回当前来源复核',()=>{if(live(t))return onBack();});}
+ function historical(t,r){
+  body.replaceChildren(e('h3','已保存的补偿回执'),e('p','以下为执行当时的结果，当前评分、接受状态和任务尚未重新核对。原报告、正文、物理证据与历史保留。'),e('p',`当时暂停 ${r.holds.length} 个知识版本、${r.adoptions_paused.length} 条采纳记录；暂停 ${r.acceptance_disputed.length} 个 L3 接受版本。`));
+  for(const h of r.holds){body.append(e('p',`知识 ${h.assertion_id} · 第 ${h.assertion_revision} 版：当时转为待查实${h.historical_reconciliation_required?'，保留历史重对账':'，已登记当前版本查实任务'}。`));if(typeof openKnowledge==='function')body.append(button('查看这个知识版本',()=>{if(live(t))return openKnowledge(h.assertion_id,h.assertion_revision);}));}
+  body.append(back(t),button('重新读取补偿回执',()=>{if(live(t)&&!busy)return load();}));
+ }
+ async function load(){
+  if(!active()||busy)return;const t=++serial;body.replaceChildren(e('p','正在读取已保存的补偿记录。'));let saved;
+  try{saved=await call('evidence_source_compensation_get',{source_review_job_id:jobId});if(!live(t))return;
+   if(saved!==null){if(saved?.schema!=='seraph.source-compensation-status/1'||saved.scope_id!==scopeId||saved.source_review_job_id!==jobId||!sha(saved.record_digest)||saved.read_only!==true||saved.current_state_checked!==false||saved.model_called!==false||!receiptValid(saved.receipt,same,adjudicationDigest))throw Error('Invalid saved compensation');done=true;historical(t,saved.receipt);return;}
+  }catch{if(live(t))body.replaceChildren(e('p','补偿记录未能核实；没有按“尚未补偿”继续提交。'),button('重新读取补偿回执',load),back(t));return;}
+  if(pending){body.replaceChildren(e('h3','上次补偿提交尚待核对'),e('p','尚未查到完成回执；保留首次确认内容，只能原样重试。'),back(t));const status=e('p');body.append(status,button('原样重试补偿',()=>submit(t,status)),button('重新读取补偿回执',load));return;}
+  if(!allowPreview){body.replaceChildren(e('p','尚无已保存的补偿回执。这不表示来源未被采用；请由原采纳管理员核对。'),back(t));return;}
+  body.replaceChildren(e('p','正在核对补偿撤回的完整影响。'));
+  try{const p=await call('evidence_source_compensation_preview',{source_review_job_id:jobId});if(!live(t))return;if(!planValid(p,same,adjudicationDigest))throw Error('Invalid complete compensation plan');
+   body.replaceChildren(e('h3','补偿撤回影响预览'),e('p','这次操作会撤回准确贡献、暂停受影响知识与采纳、使旧任务失效，并撤回原裁决。受影响评分需要重新核实，相关 L3 接受状态会暂停；独立后续版本和物理历史保留。'),e('p',`影响 ${p.targets.length} 个知识版本，涉及 ${p.adoptions.length} 条采纳记录。`),back(t));
+   for(const target of p.targets){const row=e('article',undefined,'card');row.append(e('p',`知识 ${target.assertion_id} · 第 ${target.assertion_revision} 版${target.assertion_revision===target.current_assertion_revision?'（当前版本）':'（历史版本）'}`),e('p',target.accepted_version_affected?'此版本对应的 L3 接受状态将暂停。':'不会因此暂停其他版本的 L3 接受状态。'));const edge=p.impact.edges.find(e=>pair(e)===pair(target));row.append(e('p',edge.edge_active_after?'这条来源仍有其他活动支持；此次只撤回准确贡献。':'这条来源在此版本中将不再提供活动支持。'));if(typeof openKnowledge==='function')row.append(button('查看这个知识版本',()=>{if(live(t))return openKnowledge(target.assertion_id,target.assertion_revision);}));body.append(row);}
+   if(!p.executable){body.append(e('p',p.blockers.map(k=>blockerNames[k]).join('；')+'。未开放本次提交。'));return;}
+   const reason=e('textarea');reason.setAttribute('aria-label','补偿撤回原因');const check=e('input');check.type='checkbox';const consent=e('label','我已核对所有影响版本，确认补偿撤回并暂停相关知识');consent.prepend(check);const status=e('p');body.append(e('label','补偿撤回原因（请勿填写凭据）'),reason,consent,status);
+   body.append(button('确认补偿撤回',async()=>{
+    if(!live(t)||busy||done)return;if(!check.checked||!reason.value.trim()){status.textContent='请填写原因并明确确认全部影响。';return;}
+    if(pending&&pending.args.reason!==reason.value){status.textContent='请保留首次原因原样重试，或读取原回执。';return;}
+    pending??={plan:p,args:{source_review_job_id:jobId,expected_digest:p.preview_digest,reason:reason.value,operation_id:crypto.randomUUID(),confirm_compensate:true}};reason.disabled=true;check.disabled=true;return submit(t,status);
+   }),button('重新读取补偿回执',()=>{if(live(t)&&!busy)return load();}));
+  }catch{if(live(t))body.replaceChildren(e('p','完整补偿影响未能核实，可能权限不足、来源或知识已变化；没有执行部分撤回。'),button('重新读取补偿回执',load),back(t));}
+ }
+ async function submit(t,status){
+  if(!live(t)||busy||done||!pending)return;busy=true;
+  try{const r=await call('evidence_source_compensate',pending.args);if(!live(t))return;if(!receiptValid(r,same,adjudicationDigest)||!matchesPlan(r,pending.plan))throw Error('Compensation receipt differs from confirmed plan');done=true;body.replaceChildren(e('h3','补偿撤回回执已保存'),e('p','提交已完成。当前知识状态仍需重新读取；原裁决及物理历史保留。'),back(t),button('读取已保存的补偿回执',load));onKnowledgeChanged();}
+  catch{if(live(t))status.textContent='补偿提交结果尚未核实。可原样重试或读取原回执；不会自动重试或创建替代操作。';}finally{busy=false;}
+ }
+ await load();
+}

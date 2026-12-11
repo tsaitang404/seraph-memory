@@ -1,4 +1,5 @@
 """Evidence changes fence current leases and schedule one new exact-context task."""
+from test_schema_fixture import assert_current_schema
 from contextlib import closing
 from pathlib import Path
 import json,sqlite3,unittest
@@ -210,7 +211,9 @@ class EvidenceTaskTests(unittest.TestCase):
     def test_old_opaque_payloads_return_unbound_read_only_status_without_guessing(self):
         from seraph_platform.verification import Verification
         f=self.f;api=Verification(f.store)
+        from seraph_platform.evidence_confirmation import inputs_current
         for i,payload in enumerate((None,42,'evidence_epoch',[])):
+            self.assertTrue(inputs_current(f.store,f.scope,payload))  # Not a confirmation-bound task.
             job=self.queue.enqueue(f.admin,f.scope,kind='knowledge.verify',dedupe_key=f'opaque-{i}',payload=payload)
             before=f.store.db.total_changes;status=api.evidence_status(f.admin,f.scope,job['id'])
             self.assertTrue(status['read_only']);self.assertIsNone(status['evidence_binding']);self.assertEqual(status['job']['payload'],payload)
@@ -224,7 +227,7 @@ class EvidenceTaskTests(unittest.TestCase):
             before={n:sorted(repr(tuple(r)) for r in db.execute('SELECT * FROM "'+n+'"')) for n in tables}
         inode=path.stat().st_ino
         with closing(PlatformStore(path)) as upgraded:
-            self.assertEqual(upgraded.SCHEMA_VERSION,'64');self.assertEqual(path.stat().st_ino,inode)
+            assert_current_schema(self,upgraded);self.assertEqual(path.stat().st_ino,inode)
             self.assertEqual({n:sorted(repr(tuple(r)) for r in upgraded.db.execute('SELECT * FROM "'+n+'"')) for n in tables},before)
             self.assertEqual(upgraded.db.execute('PRAGMA foreign_key_check').fetchall(),[])
         with closing(sqlite3.connect(path)) as db:db.execute('DROP INDEX evidence_task_epoch');db.commit()

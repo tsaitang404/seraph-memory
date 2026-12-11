@@ -1,3 +1,4 @@
+from test_schema_fixture import assert_current_schema
 from test_schema_fixture import without_context_pins_schema
 """Audited correction of dismissals, without silently undoing evidence links."""
 import sqlite3,unittest
@@ -84,7 +85,7 @@ class ExtractionReopenTests(unittest.TestCase):
         finally:db.close()
         upgraded=PlatformStore(path)
         try:
-            self.assertEqual(upgraded.SCHEMA_VERSION,'64')
+            assert_current_schema(self,upgraded)
             self.assertEqual(upgraded.db.execute('SELECT count(*) FROM extraction_review_resolutions').fetchone()[0],1)
             self.assertEqual(upgraded.db.execute('SELECT count(*) FROM extraction_review_events').fetchone()[0],0)
         finally:upgraded.close()

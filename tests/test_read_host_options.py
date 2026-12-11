@@ -12,10 +12,46 @@ import test_platform_service as fixtures
 
 
 class ReadHostOptionsTests(unittest.TestCase):
+    def test_missing_native_module_and_account_action_fail_before_data_access(self):
+        for module,base in ((service,['--database','missing','--credentials','missing']),
+                            (web_server,['serve','--database','missing']),
+                            (web_server,['user-add','--database','missing','--username','admin'])):
+            with self.subTest(entry=module.__name__,base=base),redirect_stderr(StringIO()):
+                with patch('seraph_platform.numeric_kernel.import_module',side_effect=ImportError('Synthetic missing extension')),\
+                     patch('seraph_platform.core.PlatformStore',side_effect=AssertionError('No database access')),\
+                     patch.object(web_server,'PlatformStore',side_effect=AssertionError('No account/database access')):
+                    with self.assertRaises(SystemExit) as error:module.main(base+['--enable-native-numeric'])
+                self.assertEqual(error.exception.code,2)
+
+    def test_both_entries_forward_only_explicit_native_host_option(self):
+        from seraph_platform.numeric_kernel import NativeNumericKernel
+        f=fixtures.ServiceTests();f.setUp();self.addCleanup(f.doCleanups);f.stop()
+        for module,factory,base in (
+            (service,'local_server',['--database',str(Path(f.temp.name)/'db'),'--credentials','unused']),
+            (web_server,'website',['serve','--database',str(Path(f.temp.name)/'db'),
+                 '--accounts',str(Path(f.temp.name)/'accounts.db'),'--origin','https://seraph.example'])):
+            for enabled in (False,True):
+                seen=[]
+                def inspect(host,*args,**kwargs):
+                    seen.append(True)
+                    if enabled:self.assertIs(type(host.vectors.numeric_kernel),NativeNumericKernel)
+                    else:self.assertIsNone(host.vectors.numeric_kernel)
+                    self.assertIsNone(host.vectors.numeric_facts)
+                    self.assertFalse(host.staged_semantic_reads)
+                    self.assertIsNone(host.read_pool)
+                    return SimpleNamespace(server_close=lambda:None)
+                with self.subTest(entry=module.__name__,enabled=enabled),\
+                     patch.object(NativeNumericKernel,'__init__',return_value=None) as load,\
+                     patch.object(module,factory,side_effect=inspect),\
+                     patch.object(module,'_serve_until_signal'),\
+                     patch.object(service,'load_credentials',return_value=f.service.credentials):
+                    self.assertIn(module.main(base+(['--enable-native-numeric'] if enabled else [])),(None,0))
+                    self.assertEqual(load.call_count,int(enabled))
+                self.assertEqual(seen,[True])
     def test_invalid_combinations_fail_before_database_or_account_access(self):
         for module,base in ((service,['--database','missing','--credentials','missing']),
                             (web_server,['serve','--database','missing'])):
-            for flags in (['--enable-prepared-bodies'],['--enable-l2-source-refresh'],
+            for flags in (['--enable-prepared-bodies'],['--enable-l2-source-refresh'],['--enable-staged-semantic-reads'],
                           ['--read-connections','1','--enable-l2-source-refresh','--enable-lexical-index']):
                 with self.subTest(entry=module.__name__,flags=flags),redirect_stderr(StringIO()):
                     with patch('seraph_platform.core.PlatformStore',side_effect=AssertionError('No database access')),patch.object(web_server,'PlatformStore',side_effect=AssertionError('No database access')):
@@ -38,6 +74,7 @@ class ReadHostOptionsTests(unittest.TestCase):
                 def inspect_host(host,*args,**kwargs):
                     seen.append(True)
                     self.assertEqual(host.prepared_bodies,enabled);self.assertEqual(host.l2_source_refresh,enabled)
+                    self.assertEqual(host.staged_semantic_reads,enabled)
                     actual=host.call(credential,'memory_search',arguments)
                     self.assertEqual(actual,expected)
                     if enabled:
@@ -50,7 +87,7 @@ class ReadHostOptionsTests(unittest.TestCase):
                         self.assertEqual(reader.db.total_changes,0)
                     else:self.assertIsNone(host.read_pool)
                     return SimpleNamespace(server_close=lambda:host.read_pool.close() if host.read_pool else None)
-                flags=['--read-connections','1','--enable-prepared-bodies','--enable-l2-source-refresh'] if enabled else []
+                flags=['--read-connections','1','--enable-prepared-bodies','--enable-l2-source-refresh','--enable-staged-semantic-reads'] if enabled else []
                 with self.subTest(entry=module.__name__,enabled=enabled),patch.object(module,factory,side_effect=inspect_host),patch.object(module,'_serve_until_signal'),patch.object(service,'load_credentials',return_value=f.service.credentials):
                     self.assertIn(module.main(base+flags),(None,0))
                 self.assertEqual(seen,[True])

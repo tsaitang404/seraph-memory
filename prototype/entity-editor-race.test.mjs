@@ -19,10 +19,11 @@ async function fixture(overrides={}){
   if(name==='knowledge_graph')return {nodes:['one','two'].map(id=>({id,name:'Entity '+id,type:'host',tags:[]})),edges:[],accepted_relationships:0};
   if(name==='graph_view_get')return {revision:0,value:null};if(name==='entity_get')return entity(args.entity_id);if(name==='graph_tags_get')return tags(args.entity_id);
   if(name==='graph_entity_edit')return {entity:{...entity(args.entity_id),revision:2,current_revision:2},tags:tags(args.entity_id)};
+  if(name==='entity_aliases_get')return {entity_id:args.entity_id,revision:0,aliases:[]};
   throw Error('Unexpected '+name);
  };
  const element=(tag,value)=>new Node(tag,value),button=(label,fn)=>{const n=element('button',label);n.events.click=fn;return n;};
- const ui=createKnowledgeUI({view,call,element,button,message:value=>messages.push(value),navigate(){}});await ui.renderGraph();
+ const ui=createKnowledgeUI({view,call,element,button,message:value=>messages.push(value),scopeId:'scope-one',navigate(){}});await ui.renderGraph();
  return {ui,view,dialog,calls,messages,
   open(id){const stage=view.all().find(n=>n.innerHTML?.includes('knowledge-graph'));return stage.events.click({target:{closest:()=>({dataset:{action:'edit-entity',id}})}});},
   close(){dialog.close();},form(){return dialog.all().find(n=>n.tag==='form');},
@@ -105,4 +106,58 @@ test('confirmed entity save remains distinct from a failed graph refresh',async(
   assert.equal(f.dialog.open,false);assert.equal(f.calls.filter(c=>c.name==='graph_entity_edit').length,1);
   assert.equal(f.messages.length,1);assert.match(f.messages[0],/修改已保存，视图刷新失败/);assert.doesNotMatch(f.messages[0],/Private refresh details/);
  }finally{f.cleanup();}
+});
+
+const aliasNames='名称别名（每行一个，最多 128 个）';
+const clickAliases=f=>f.dialog.all().find(n=>n.tag==='button'&&n.textContent==='名称别名').events.click();
+const aliasRow=name=>({normalized_alias:name.toLowerCase(),display_alias:name});
+test('native name aliases open independently and preserve comma-containing names',async()=>{
+ let saved=false;const f=await fixture({entity_aliases_get:()=>({entity_id:'one',revision:saved?1:0,aliases:saved?[aliasRow('Name, with comma')]:[]}),entity_aliases_set:a=>{saved=true;return {entity_id:'one',revision:1,aliases:[aliasRow(a.aliases[0])],previous_revision:0,previous_aliases:[],changed:true};}});
+ try{await f.open('one');await clickAliases(f);f.input(aliasNames).value='Name, with comma';f.input('修改原因').value='Reviewed';await f.form().events.submit({preventDefault(){}});
+  assert.equal(f.dialog.open,false);assert.match(f.messages[0],/当前版本已核对/);
+  const writes=f.calls.filter(c=>c.name==='entity_aliases_set');assert.equal(writes.length,1);assert.deepEqual(writes[0].args.aliases,['Name, with comma']);assert.equal(writes[0].args.expected_revision,0);
+  assert.equal(f.calls.filter(c=>c.name==='graph_entity_edit').length,0);
+ }finally{f.cleanup();}
+});
+test('name alias read failures hide details and do not expose a clearing form',async()=>{
+ const f=await fixture({entity_aliases_get:()=>{throw Error('Private alias data');}});
+ try{await f.open('one');await clickAliases(f);assert.match(text(f.dialog),/名称别名读取失败/);assert.doesNotMatch(text(f.dialog),/Private alias/);assert.equal(f.input(aliasNames),undefined);assert.equal(f.calls.filter(c=>c.name==='entity_aliases_set').length,0);}finally{f.cleanup();}
+});
+test('late alias read cannot replace another entity editor',async()=>{
+ const p=deferred(),f=await fixture({entity_aliases_get:()=>p.promise});
+ try{await f.open('one');const old=clickAliases(f);await f.open('two');p.resolve({entity_id:'one',revision:1,aliases:[aliasRow('Old private name')]});await old;
+  assert.match(text(f.dialog),/Entity two/);assert.doesNotMatch(text(f.dialog),/Old private name/);
+ }finally{f.cleanup();}
+});
+test('closing or deactivating a loaded alias editor blocks submission',async()=>{
+ for(const mode of ['close','deactivate']){const f=await fixture();try{await f.open('one');await clickAliases(f);const form=f.form();f.input(aliasNames).value='Name';f.input('修改原因').value='Reviewed';mode==='close'?f.close():f.ui.deactivate();await form.events.submit({preventDefault(){}});assert.equal(f.calls.filter(c=>c.name==='entity_aliases_set').length,0);}finally{f.cleanup();}}
+});
+test('late alias write does not reread or alter a newer editor',async()=>{
+ const p=deferred(),f=await fixture({entity_aliases_set:()=>p.promise});
+ try{await f.open('one');await clickAliases(f);f.input(aliasNames).value='Name';f.input('修改原因').value='Reviewed';const saving=f.form().events.submit({preventDefault(){}});await f.open('two');p.resolve({entity_id:'one',revision:1,aliases:[aliasRow('Name')],previous_revision:0,previous_aliases:[],changed:true});await saving;
+  assert.match(text(f.dialog),/Entity two/);assert.equal(f.messages.length,0);assert.equal(f.calls.filter(c=>c.name==='entity_aliases_get').length,1);
+ }finally{f.cleanup();}
+});
+test('clear checkbox and independent revision reach only alias write',async()=>{
+ let saved=false;const f=await fixture({entity_aliases_get:()=>({entity_id:'one',revision:saved?4:3,aliases:saved?[]:[aliasRow('Old')]}),entity_aliases_set:()=>{saved=true;return {entity_id:'one',revision:4,aliases:[],previous_revision:3,previous_aliases:[aliasRow('Old')],changed:true};}});
+ try{await f.open('one');await clickAliases(f);f.input(aliasNames).value='';f.input('修改原因').value='Clear reviewed names';await f.form().events.submit({preventDefault(){}});assert.equal(f.calls.filter(c=>c.name==='entity_aliases_set').length,0);assert.match(text(f.dialog),/请勾选确认/);
+  f.input('确认清空全部现有名称别名').checked=true;await f.form().events.submit({preventDefault(){}});assert.equal(f.calls.find(c=>c.name==='entity_aliases_set').args.expected_revision,3);assert.equal(f.dialog.open,false);
+ }finally{f.cleanup();}
+});
+
+const lockPacket=(revision=0,locked=false)=>({schema:'seraph.knowledge-lock/1',scope_id:'scope-one',target_kind:'entity',target_id:'one',revision,locked,source_id:revision?'lock-source':null,reason:revision?'Human hold':null,read_only:true});
+const openLock=f=>f.dialog.all().find(n=>n.tag==='button'&&n.textContent==='自动修改锁').events.click();
+test('entity lock editor uses independent metadata and never edits the entity',async()=>{
+ let saved=false;const f=await fixture({knowledge_lock_get:()=>lockPacket(saved?1:0,saved),knowledge_lock_set:()=>{saved=true;return {...lockPacket(1,true),read_only:false,lock_recorded:true,knowledge_changed:false,model_called:false};}});
+ try{await f.open('one');await openLock(f);f.input('禁止自动修改此对象').checked=true;f.input('锁修改原因').value='Human hold';await f.form().events.submit({preventDefault(){}});
+  assert.equal(f.dialog.open,false);assert.match(f.messages[0],/当前已锁定/);assert.equal(f.calls.filter(c=>c.name==='graph_entity_edit').length,0);assert.equal(f.calls.find(c=>c.name==='knowledge_lock_set').args.target_id,'one');
+ }finally{f.cleanup();}
+});
+test('failed or wrong-scope lock reads cannot render an unlocked control',async()=>{
+ for(const read of [()=>{throw Error('Private lock details');},()=>({...lockPacket(),scope_id:'other'})]){
+  const f=await fixture({knowledge_lock_get:read});try{await f.open('one');await openLock(f);assert.match(text(f.dialog),/当前锁读取失败/);assert.doesNotMatch(text(f.dialog),/Private lock/);assert.equal(f.input('禁止自动修改此对象'),undefined);}finally{f.cleanup();}
+ }
+});
+test('late lock responses cannot replace a different entity editor',async()=>{
+ const p=deferred(),f=await fixture({knowledge_lock_get:()=>p.promise});try{await f.open('one');const old=openLock(f);await f.open('two');p.resolve(lockPacket());await old;assert.match(text(f.dialog),/Entity two/);assert.equal(f.input('禁止自动修改此对象'),undefined);}finally{f.cleanup();}
 });

@@ -17,7 +17,7 @@ class TriliumPushDelivery:
         self.store,self.resolver,self.enabled=store,resolver,enabled
         self.intents=TriliumWriteIntents(store)
 
-    def _guard(self,session,scope,intent_id):
+    def _admit(self,session,scope,intent_id,*,allow_stale_knowledge=False):
         self.store._admin(session);self.store._authorize(session,scope,'write')
         intent=self.intents.get(session,scope,intent_id=intent_id)
         config=TriliumConnections(self.store).get(session,scope,instance_id=intent['instance_id'])
@@ -27,12 +27,18 @@ class TriliumPushDelivery:
         if self.host_guard is not None:self.host_guard(session,scope,intent,config)
         mapping=TriliumMapping(self.store)
         current=mapping.get(session,scope,mapping_id=intent['mapping_id'])
+        mapping._writable(scope,current,session=session,mapping_id=current['id'])
         if current['revision']!=intent['mapping_revision']:fail('REVISION_CONFLICT','Mapping changed.')
-        if digest(mapping.snapshot(session,scope,current['entity_id'])['version'])!=digest(json.loads(intent['platform_version_json'])):
+        knowledge_current=digest(mapping.snapshot(session,scope,current['entity_id'])['version'])==digest(json.loads(intent['platform_version_json']))
+        if not knowledge_current and not allow_stale_knowledge:
             fail('TRILIUM_INTENT_STALE','Knowledge changed.')
         values=config['values']
         client=TriliumConnector(values['endpoint'],intent['instance_id'],values['credential_ref'],self.resolver,
-            timeout=values['timeout'],allow_writes=True)
+            timeout=values['timeout'],allow_writes=not allow_stale_knowledge)
+        return intent,client,knowledge_current
+
+    def _guard(self,session,scope,intent_id):
+        intent,client,_=self._admit(session,scope,intent_id)
         return intent,client
 
     def reconcile(self,session,scope_id,*,attempt_id,error_code=None,before_commit=None):
@@ -40,22 +46,30 @@ class TriliumPushDelivery:
             self.store._admin(session);self.store._authorize(session,scope_id,'write')
             attempt=self.store.db.execute('SELECT * FROM trilium_push_attempts WHERE id=? AND scope_id=?',(attempt_id,scope_id)).fetchone()
             if attempt is None:fail('NOT_FOUND','Attempt unavailable.')
-            intent,client=self._guard(session,scope_id,attempt['intent_id'])
+            # Existing authority, destination, mapping and source-stop guards
+            # remain strict. Only stale knowledge permits read-only diagnosis.
+            intent,client,_=self._admit(session,scope_id,attempt['intent_id'],allow_stale_knowledge=True)
         observation=client.observe(intent['note_id'])
         state=self.intents.classify_observation(session,scope_id,intent_id=intent['id'],observation=observation)['state']
         # Error codes are host-owned, never arbitrary remote exception strings.
         if error_code not in (None,'TRILIUM_TRANSPORT_ERROR','TRILIUM_NOTE_CHANGED','TRILIUM_REMOTE_ERROR',
                 'TRILIUM_RESPONSE_INVALID','TRILIUM_AUTHENTICATION','TRILIUM_FORBIDDEN','TRILIUM_REMOTE_WRITES_DISABLED'):
             error_code='TRILIUM_REQUEST_FAILED'
-        payload=dict(attempt_id=attempt_id,observation=asdict(observation),state=state,error_code=error_code)
-        def action():
-            if before_commit is not None:before_commit()
-            self._guard(session,scope_id,intent['id'])
-            rev=self.store.db.execute('SELECT COALESCE(MAX(revision),0)+1 FROM trilium_push_observations WHERE attempt_id=?',(attempt_id,)).fetchone()[0]
-            self.store.db.execute('INSERT INTO trilium_push_observations VALUES (?,?,?,?,?,?,?,?)',
-                (attempt_id,rev,scope_id,state,encode(asdict(observation)),error_code,session.principal_id,self.store.clock()))
-            return {'attempt_id':attempt_id,'revision':rev,'state':state}
-        return self.store._command(session,scope_id,'admin','trilium-reconcile:'+digest(payload),'trilium.reconcile_push',payload,action)
+        with self.store.transaction():
+            _,_,knowledge_current=self._admit(session,scope_id,intent['id'],allow_stale_knowledge=True)
+            # Current knowledge state is part of the observation receipt input:
+            # replaying the same remote bytes must not replay an obsolete True.
+            payload=dict(attempt_id=attempt_id,observation=asdict(observation),state=state,error_code=error_code,knowledge_current=knowledge_current)
+            def action():
+                if before_commit is not None:before_commit()
+                _,_,current=self._admit(session,scope_id,intent['id'],allow_stale_knowledge=True)
+                if current!=knowledge_current:fail('REVISION_CONFLICT','Knowledge changed during observation commit.')
+                rev=self.store.db.execute('SELECT COALESCE(MAX(revision),0)+1 FROM trilium_push_observations WHERE attempt_id=?',(attempt_id,)).fetchone()[0]
+                self.store.db.execute('INSERT INTO trilium_push_observations VALUES (?,?,?,?,?,?,?,?)',
+                    (attempt_id,rev,scope_id,state,encode(asdict(observation)),error_code,session.principal_id,self.store.clock()))
+                return {'attempt_id':attempt_id,'revision':rev,'state':state,'knowledge_current':knowledge_current,
+                        'baseline_advanced':False,'requires_review':not knowledge_current or state!='target_present'}
+            return self.store._command(session,scope_id,'admin','trilium-reconcile:'+digest(payload),'trilium.reconcile_push',payload,action)
 
     def send(self,session,scope_id,*,intent_id,operation_id,barrier=None):
         if not self.enabled:fail('TRILIUM_DELIVERY_DISABLED','Host delivery is disabled.')
@@ -105,6 +119,6 @@ class TriliumPushDelivery:
                 expected_content=intent['expected_content'],content=intent['target_content'],before_write=revalidate)
             except ClientError as exc:error=exc.code
         result=self.reconcile(session,scope_id,attempt_id=attempt['attempt_id'],error_code=error,before_commit=barrier)
-        if result['state']=='target_present':
+        if result['state']=='target_present' and result.get('knowledge_current',True):
             return self.intents.confirm(session,scope_id,intent_id=intent_id,operation_id=confirmation,resolver=self.resolver,before_commit=barrier)
         return result

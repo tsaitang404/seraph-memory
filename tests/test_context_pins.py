@@ -1,4 +1,5 @@
 """Caller-private fixed L3 versions; synthetic data, no model or host effects."""
+from test_schema_fixture import assert_current_schema
 import sqlite3
 from pathlib import Path
 from unittest.mock import patch
@@ -119,7 +120,7 @@ class PinTests(RetrievalTests):
         finally:db.close()
         reopened=PlatformStore(path)
         try:
-            self.assertEqual(reopened.SCHEMA_VERSION,'64')
+            assert_current_schema(self,reopened)
             self.assertEqual(reopened.db.execute('SELECT count(*) FROM assertions').fetchone()[0],1)
             self.assertEqual(reopened.db.execute('SELECT count(*) FROM context_pin_heads').fetchone()[0],0)
         finally:reopened.close()

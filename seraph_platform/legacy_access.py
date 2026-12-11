@@ -39,12 +39,22 @@ class LegacyAccess:
             for ref in refs:
                 if ref['entity_id']:
                     record = self.store.get_entity(session, scope_id, ref['entity_id'])
-                    targets.append({'part':ref['part'], 'kind':'entity', 'id':ref['entity_id'], 'revision':record['current_revision']})
+                    target={'part':ref['part'], 'kind':'entity', 'id':ref['entity_id'], 'revision':record['current_revision']}
+                    from .entity_redirects import EntityRedirects
+                    resolution=EntityRedirects(self.store)._resolve_in_snapshot(scope_id,ref['entity_id'])
+                    if resolution['redirected']:
+                        target.update(canonical_id=resolution['canonical_id'],canonical_revision=resolution['canonical_revision'],entity_resolution=resolution,requires_identity_review=True)
+                    targets.append(target)
                 elif ref['assertion_id']:
                     record = self.store.get_assertion(session, scope_id, ref['assertion_id'])
                     acceptance = self.store.db.execute('SELECT status FROM acceptances WHERE assertion_id=? AND scope_id=?', (ref['assertion_id'],scope_id)).fetchone()
-                    targets.append({'part':ref['part'], 'kind':'assertion', 'id':ref['assertion_id'],
-                                    'revision':record['current_revision'], 'acceptance_status':acceptance['status'] if acceptance else 'candidate'})
+                    target={'part':ref['part'], 'kind':'assertion', 'id':ref['assertion_id'],
+                            'revision':record['current_revision'], 'acceptance_status':acceptance['status'] if acceptance else 'candidate'}
+                    from .retrieval_identity import annotate_page
+                    annotated=annotate_page(self.store,scope_id,[record],session=session)[0]
+                    if annotated.get('requires_identity_review'):
+                        target.update(entity_resolution=annotated['entity_resolution'],requires_identity_review=True)
+                    targets.append(target)
                 else:
                     fail('MAPPING_INTEGRITY', 'Runtime identity mapping has no native target.')
             return {'instance_id':instance_id,'kind':kind,'legacy_id':legacy_id,'targets':targets,
@@ -59,6 +69,15 @@ class LegacyAccess:
             effective = DecisionExecutor(self.store).note_bindings(session, batch['id'], note_id)
             suppressed = effective['action'] in ('historical','retract','quarantined')
             assertions = [] if suppressed else [r[0] for r in self.store.db.execute("SELECT assertion_id FROM trilium_bindings WHERE batch_id=? AND scope_id=? AND note_id=? AND target_kind='assertion' ORDER BY assertion_id", (batch['id'], scope_id, note_id))]
-            return {'instance_id':instance_id,'note_id':note_id,'disposition':effective['action'],
+            result={'instance_id':instance_id,'note_id':note_id,'disposition':effective['action'],
                     'event_id':effective['event_id'],'entity_ids':effective['entity_ids'],
                     'assertion_ids':assertions,'identity_only':True,'retrieval_approved':False}
+
+            from .retrieval_identity import entity_reviews
+            reviews=entity_reviews(self.store,scope_id,effective['entity_ids'])
+            if reviews:result.update(entity_identity_reviews=reviews,requires_identity_review=True)
+            from .retrieval_identity import annotate_page
+            rows=annotate_page(self.store,scope_id,[self.store.get_assertion(session,scope_id,key) for key in assertions],session=session)
+            assertion_reviews=[{'assertion_id':row['assertion_id'],'revision':row['revision'],'entity_resolution':row['entity_resolution']} for row in rows if row.get('requires_identity_review')]
+            if assertion_reviews:result.update(assertion_identity_reviews=assertion_reviews,requires_identity_review=True)
+            return result

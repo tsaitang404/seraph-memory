@@ -1,4 +1,5 @@
 """Nonempty generated draft remains private and gated through protected restoration."""
+from test_schema_fixture import assert_current_schema
 import unittest,sqlite3
 from pathlib import Path
 from unittest.mock import patch
@@ -47,7 +48,7 @@ class ResidentRestoreTests(unittest.TestCase):
         finally:db.close()
         upgraded=PlatformStore(path)
         try:
-            self.assertEqual(upgraded.SCHEMA_VERSION,'64')
+            assert_current_schema(self,upgraded)
             self.assertEqual(upgraded.db.execute('SELECT count(*) FROM context_pin_heads').fetchone()[0],1)
             self.assertEqual(upgraded.db.execute('SELECT count(*) FROM resident_summaries').fetchone()[0],0)
         finally:upgraded.close()

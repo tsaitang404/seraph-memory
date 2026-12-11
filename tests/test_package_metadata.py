@@ -1,8 +1,13 @@
 """Reject inconsistent release documentation before a source archive is written."""
 import unittest
-from scripts.build_arch_package import validate_schema_documentation
+from scripts.build_arch_package import validate_schema_documentation,package_architecture
 
 class PackageMetadataTests(unittest.TestCase):
+    def test_native_architecture_is_explicit_and_legacy_any_stays_readable(self):
+        self.assertEqual(package_architecture("arch=('x86_64')",'x86_64'),'x86_64')
+        self.assertEqual(package_architecture("arch=('any')",'aarch64'),'any')
+        for recipe,machine in [("arch=('x86_64')",'aarch64'),('missing','x86_64')]:
+            with self.assertRaises(SystemExit):package_architecture(recipe,machine)
     def test_current_documentation(self):
         from pathlib import Path
         root=Path(__file__).resolve().parents[1]

@@ -9,7 +9,7 @@ def error(request_id, code, message):
     return {'jsonrpc':'2.0','id':request_id,'error':{'code':code,'message':message}}
 
 
-def dispatch(service, credential, message):
+def dispatch(service, credential, message, *, protocol_version='2025-03-26'):
     if not isinstance(message, dict) or message.get('jsonrpc') != '2.0':
         return error(None, -32600, 'Invalid Request')
     request_id = message.get('id')
@@ -21,6 +21,7 @@ def dispatch(service, credential, message):
     if 'id' not in message:
         # Notifications never execute tools, even when a caller uses a request method.
         return None
+    if protocol_version not in VERSIONS:return error(request_id,-32600,'Unsupported protocol version')
     params = message.get('params', {})
     if not isinstance(params, dict): return error(request_id,-32602,'Invalid params')
     if method == 'initialize':
@@ -38,6 +39,9 @@ def dispatch(service, credential, message):
         if set(params)-{'_meta','cursor'} or 'cursor' in params and not isinstance(params['cursor'],str):return error(request_id,-32602,'Invalid listing params')
         try:result=service.mcp_descriptors(credential,cursor=params.get('cursor'))
         except PlatformError as exc:return error(request_id,-32602,exc.code)
+        if protocol_version=='2025-03-26':
+            from .tool_outputs import OUTPUTS
+            result=dict(result,tools=[{k:v for k,v in tool.items() if k!='outputSchema' or tool['name'] not in OUTPUTS} for tool in result['tools']])
     elif method == 'tools/call':
         if set(params) - {'name','arguments','_meta'} or not isinstance(params.get('name'),str) or not isinstance(params.get('arguments',{}),dict):
             return error(request_id,-32602,'Invalid tool call params')
@@ -51,6 +55,9 @@ def dispatch(service, credential, message):
         try:
             value = service.call(credential, params['name'], params.get('arguments',{}))
             result = {'content':[{'type':'text','text':encode(value)}],'isError':False}
+            from .tool_outputs import OUTPUTS
+            if protocol_version in ('2025-06-18','2025-11-25') and params['name'] in OUTPUTS:
+                result['structuredContent']=value
         except TokenScopeError:raise
         except PlatformError as exc:
             result = {'content':[{'type':'text','text':exc.code}],'isError':True}

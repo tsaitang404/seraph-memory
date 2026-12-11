@@ -347,3 +347,268 @@ artifacts/retrieval-capacity/verification-queue-ages-receipt.json。
 日志、截图及预览脚本摘要绑定
 artifacts/retrieval-capacity/queue-age-ui-receipt.json。
 未重新打包、安装或部署，线上与Hermes不变，整体目标仍未完成。
+
+
+### Core76：端点审核变化后的宿主报告恢复（本地验证中）
+
+新增VerificationConsumer.reconcile_input_change，保留reconcile_evidence_change作为同一恢复路径的兼容入口。两者只调用既有verification_evidence_status，不自动重试verification_report或重新领取/评估任务。原证据epoch严格递增的证明继续有效；新增独立端点审核证明：同一任务ID、knowledge.verify、superseded终态、显式result=null与lease_until=null、整数租约代次不小于本地待提交代次且小于2^63、正确绑定schema、64位小写十六进制旧/当前摘要、旧摘要匹配存储任务payload且新旧不同，全部满足才允许退休本地待提交报告。只读快照外壳同样严格校验schema/read_only=true/job字典。不存在审核绑定的旧任务不补绑，不把失败、取消、运行中、不同任务、未知/相同摘要或不完整证明视为成功。
+
+恢复只复用原VerificationDelivery的四字段superseded回执和原有私有日志事务；不引入第二份日志或新载荷格式，不向已确认未应用的提案赋予评分/采信权限。确认后原有报告payload按既有日志规则清空，远端任务/评估/来源历史保留；下一次显式执行可领取新任务。跨进程日志重开及本地ack已提交但响应丢失的精确重放均已验证，不重复发送报告或模型调用。
+
+既有PipelineWorker待报告门禁自动复用扩展后的兼容恢复入口。独立宿主run/run-once在碰到待提交状态时，可仅做一次相同的只读输入变更核验；只有可靠superseded结果才解除待提交，否则仍停止/退出3，不自动重发、放弃或猜测写入。新增显式命令：
+
+```sh
+python -m seraph_platform.verification_host --config /absolute/private/host.json reconcile-input-change
+```
+
+该命令不需要且拒绝--enable-model-network；遵守既有私有配置/日志锁和目标绑定校验。reconcile-report继续核对精确原报告终态，retry-report仍仅显式重发原请求，abandon-report仍需明确本地放弃确认；不把审核输入变化冒充报告已保存。无证明统一返回NO_INPUT_SUPERSESSION_PROOF，本地待提交数据保留。新增11项合成测试走真实认证loopback HTTP、原生审核失效及任务围栏、持久日志和真实CLI进程；覆盖重开/重复收尾/新代次、PipelineWorker无其他写入、宿主循环无模型重跑、运行中拒绝、摘要/外壳/租约/任务身份等负例及本地确认响应丢失。73项相关检查通过，完整回归执行中；无真实模型、外部服务或线上/Hermes变更。
+
+
+最终验收：73项相关检查通过；完整3712项，3678通过、34按原条件跳过，零失败/错误；四组退出0，新增11项全部纳入，分配/启动ID多重集合一致，837份冻结源码未变。前端未变，未重复JS/浏览器。回执：artifacts/retrieval-capacity/core76-endpoint-review-consumer-recovery-full/acceptance-receipt.json。仍为未封存Core76/schema76，未打包、推送、部署或改动线上/Hermes。待继续：真实隔离解除流程额外集成验收、同步失效传播及完整身份写入；不将本次只读待报告恢复视为整体目标完成。
+
+## 保留已有知识解释的别名分区工具
+
+entity_split_alias_preview 省略 targets 时仅盘点原对象完整别名组件，返回 normalized_targets 和成员版本。逐一提交 decisions，使用 release_alias 或 retain_redirect_edge；对子别名随父对象的规范身份变化逐项核对。随后为每个 canonical_interpretation_changes=true 的知识版本提交 preserve_current_interpretation，按返回 body_fingerprint 和 acceptance_head_revision 填写精确 guard。身份审核使用 identity_review.review_template 匹配的现有、独立核实来源；复制模板本身不是审核。含笔记、未知引用、可恢复任务和暂未实现的其他意图继续阻塞。
+
+entity_split_alias_apply 接收完整公开 plan_digest、normalized_targets、decisions、knowledge_dispositions、decision_source_id/revision、reason、稳定 operation_id 及 confirm_release=true。它只解除审核的身份边，已有知识含义、评分、证据、键归属及 L3 接受版保持。知识分发另用既有 entity_split_preview/apply，并补独立端点和目标支持，不能凭新身份继承知识。
+
+未知交付先调用 entity_split_alias_get；entity_split_alias_list 按 next_after 完整分页。两者提供经过完整原生核验的历史投影，不授予当前撤销资格。撤销先用 entity_split_alias_compensation_preview，执行仅传同一新鲜公开 plan_digest、原操作者/操作 ID、原因及 confirm_compensation=true 给 entity_split_alias_compensate。后续工作、来源或身份变化会阻止旧撤销；当前全库原生变更围栏也会保守阻止其他范围变更后的旧计划。get/list 不写第二份回执，不影响原生检查点。所有工具可见性不替代实时管理员 read/write/accept 权限，没有真实模型或远端同步副作用。
+
+完整分区的受影响版本为零时，显式提交 knowledge_dispositions=[]，继续完成独立身份审核；省略或 null 不授予空范围执行资格。允许没有知识、仅有不受影响事实或已经固定解释的历史；不得创建占位知识来绕过这个条件。preserved_versions=0 仅说明没有新增解释锚，既有知识、证据、评分和 L3 继续保留。私有 identity-only 子准备不是新的知识批准或补偿授权，Agent 仍只使用公开别名分区的预览、执行、历史及撤销工具。
+
+
+## 首次提取查实的真实消费者与同代终态恢复
+
+新增test_initial_verification_consumer.py，以原生L1事件/分发/成功提取建立unassessed候选及首次查实任务，使用实际认证环回HTTP、现有PlatformClient、VerificationConsumer及可注入VerificationModelEvaluator。合成模型引用准确归档原文与来源版本，保存模型配置和上下文元数据；报告仍applied=false、原知识仍unassessed且无L3接受，不用模型自评分冒充正式审核。策略在评估期间暂停时，原生报告返回superseded且不创建裁决/审核。
+
+消费者reconcile_evidence_change补识别initial_extraction_review/v1的同代原生终态：准确job ID、knowledge.verify、superseded、result=null、lease_until=null、与本地报告准确相同且为正整数的fencing_token，并核对初审payload的版本字段及准确断言input_versions。这个证明只表示该租约代数报告未被应用，不推断具体失效原因、不授予事实可信度。别的任务种类、其他租约代数、未结束状态、非空结果、缺少/不符版本绑定均不能靠此分支清理；原有证据epoch/端点审核证明仍按原规则独立判断。
+
+实际HTTP交付测试先模拟报告发送前失败，关闭并重开同一VerificationDelivery日志，确认准确原报告恢复。策略关闭但租约尚未过期时worker继续blocked且日志不清；到期后原生领取检查把同代任务变成superseded，再由worker只读查询终态并确认本地4字段superseded回执。该恢复步骤远端数据库导出前后相同、不启动流水线/模型、不重新发送报告，合成评估总计1次；交付日志receipt按既有规则保留。
+
+首轮initial-consumer-reproduction.log与initial-consumer-final.log的夹具没有推进租约时间，实际观察到仍running，不能用该失败冒充“远端已终态”的证据。补齐准确到期与原生领取步骤后验证同代终态；原失败日志保留。新增5项消费者专项及初审/普通消费者/组合调度/证据代数61项通过（initial-consumer-guarded-final.log）；重开与未到期等待断言补强后，扩大至模型/宿主/CLI/MCP任务合同共110项通过，0跳过/失败/错误、29.210秒，日志artifacts/retrieval-capacity/initial-consumer-reopen-final.log。集合有重叠，不相加。
+
+无新工具、数据库表、凭据或权限对象；schema保持77，未连接真实模型或外部服务。此前4544项完整冻结回执只覆盖更早源码，本增量未重跑全套、封包、提交/推送、安装或部署；线上与Hermes访问不变。整体原型目标继续进行。
+
+
+## 显式特权裁决消费者及宿主模式（本地增量）
+
+补齐提案之后的可执行裁决环节。VerificationConsumer默认STAGE=verify/APPLY_ASSESSMENT=false不变；新增AdjudicationConsumer显式领取knowledge.adjudicate，API在领取前要求现有scope的accept+work权限。它重新读取原生当前上下文和准确来源，经现有可注入模型/Skill适配器重新提案，不能直接复制首轮结论。模型仍只返回候选结构；显式裁决宿主负责请求apply_assessment=true，最终由KnowledgeReview及既有策略、来源/身份/独立性/冲突闸门决定审核和晋升，不新增权限或给来源加核实标记。
+
+宿主配置增加可选stage，省略或verify保持原模式；明确adjudicate才选用裁决消费者。两种模式使用不同、显式配置的私有delivery_path；没有自动发现或创建新凭据。原有--enable-model-network、固定模型/Skill修订、私有文件和真实journal inode锁仍生效。check输出stage与accept_permission_verified=false，元数据预检不冒充工作或采信权限验证；实际claim才核验权限，缺accept时不发送模型请求。该模式也可通过既有--verification-config显式接入PipelineWorker，按同scope检查，默认不会启动额外裁决宿主。
+
+新增AdjudicationDelivery，使用adjudication-report/v1；原VerificationDelivery保持verification-report/v1。两种journal不能混用，payload分别强制apply_assessment=true/false，普通消费者不接收特权journal；裁决journal拒绝uncertain载荷。沿用原有FULL事务、准确原请求、摘要和回执清除规则，不复制第二套账本实现。特权成功回执除准确submission外，还核对kind、目标知识/版本、增长的审核head、合法审核状态/置信度；畸形回执保留待交付报告，明确原样重试，不重跑模型或重复审核。
+
+为了避免不确定提案反复生成新审核/新任务，自动裁决的uncertain返回ADJUDICATION_UNCERTAIN，确定结果低于当前verify_below则返回ADJUDICATION_CONFIDENCE_LOW；均在原裁决任务的既有退避/3次尝试预算内重试，耗尽后failed等待处理，不应用知识审核、不创建新循环。读取后的策略仍可能并发变化，原生提交按既有实时策略处理，不能把宿主读到的阈值冒充提交时锁定的规则；人工显式工具仍保留原本能力。
+
+证据epoch/端点审核变化的原生终态证明按消费者自己的stage检查，裁决不会借用verify任务。初审链的同代终态还要求原report_job_id；不接受其他租约代数的同代证明。裁决发送前失败后，实质证据变化可由已有只读status查询和原生代数证明确认未应用，再清理本地意图；不发送旧报告、不继续模型或改远端知识。响应丢失及journal重开则原样重试原任务，已应用审核不生成第二版。
+
+新增15项（consumer11、host4）覆盖默认不领取裁决、权限先于模型、显式审核且不凭单源晋升、响应丢失/重开、模式隔离、三次不确定预算、低置信度保留、畸形回执、材料证据变化恢复、确定否定不改来源/实体、真实CLI+本地模型HTTP、未授权零模型请求、非法stage和只读预检。99项裁决/宿主/消费者/CLI/MCP/策略/证据代数相关回归通过，日志adjudication-recovery-final.log；之后加强uncertainjournal约束的43项通过（adjudication-journal-final.log），再补预检和否定结果断言后39项通过（adjudication-preflight-final.log），均0跳过/失败/错误。集合有重叠不相加。初次基类回归发现旧注入journal无新模式属性，已用默认False兼容并保留原adjudication-base-regression.log；未掩盖失败。
+
+全部日志在artifacts/retrieval-capacity。真实模型/生产质量、完整独立Agent业务和容量目标仍未证明。schema仍77、无新工具/外部凭据或权限对象；此前4544项冻结回执不覆盖本增量，未另跑全套、封包、提交/推送、安装、部署或修改线上/Hermes。整体原型目标继续进行。
+
+
+## 查实/裁决页面的原因、预算与历史报告边界
+
+verification-ui按原verification_list的trigger区分新提取候选首次查实、首次链路后续裁决、结构冲突和普通反馈请求；入队说明明确“不生成评分”。cancelled完整本地化为已取消。查看保存报告显示当前保存状态和attempts/max_attempts，ADJUDICATION_UNCERTAIN、ADJUDICATION_CONFIDENCE_LOW、评估失败和输入变化使用固定中文说明，不回显未知错误字符串；failed且准确达到max_attempts才标记预算耗尽，不把最后一次尝试或成功任务泛称耗尽。
+
+报告展示核对准确job ID、kind、目标知识ID/版本、列表可用的审核版本及合法次数/状态、显式result字段。缺失、标量或数组结果不能伪装成“没有报告”。已保存结果还须是succeeded、applied布尔、合法outcome/有限0..1评分和理由，存在apply_assessment时必须与applied相同；存在引用时校验准确source_id/正版本。applied=true还核对相同目标/版本、增长的审核head及合法审核状态/置信度，畸形结果不展示为确认审核。展示说明标为“保存记录”，明确不代表当前知识仍核实，也不等于L3采信。已有详情请求代数与关闭/筛选后的晚到丢弃保持，仍只有读取工具，没有新增领取、重试或应用按钮。
+
+新增5项Node检查覆盖初审/后续裁决标签、预算3/3与原因、取消和未知私密错误、历史已应用说明、错误任务/版本/状态/计数/报告/引用拒绝；相关16项通过后，全部58个前端测试文件共649项通过，0跳过/失败/取消，日志artifacts/retrieval-capacity/verification-status-node-full.log。
+
+新增显式test_verification_status_renderer.py：用真实原生提取/查实/三次不确定裁决形成failed任务，通过实际WebAccounts、环回HTTPS和生产页面资源登录查看。原生知识数据库导出前后一致，页面实际显示首次查实链路、尝试3/3、不确定未应用及预算耗尽。浏览器验收1项通过（verification-status-renderer-complete.log，3.138秒），verification-status-verified-final.png已实际打开核对。初轮夹具误用不存在的admin字段，修为既有owner身份后才完成浏览器验收，verification-status-renderer.log保留；不是生产授权故障。初次成功截图/日志亦保留，不覆盖成最终证据。
+
+本轮只改本地页面及测试，没有新API、写权限或配置对象；没有调用真实模型、真实账号或线上服务。此前4544项Python完整冻结回执不覆盖本轮，未另跑Python全套、封包、提交/推送、安装或部署；线上及Hermes访问未变，整体原型继续实现。
+
+
+## 失败查实/裁决任务的显式预算恢复
+
+新增verification_resume，绑定VerificationResume.apply。仅现有read/write/work/accept身份可调用，要求confirm_resume=true、准确job_id、expected_fencing_token、原始expected_input_digest、非秘密理由及稳定operation_id。默认追加3次预算，可明确追加1～10次，原生累计max_attempts上限100；保留原本未使用的预算，不把additional_attempts误当成新的总剩余次数。普通工作Agent没有此工具，默认消费者/自动扫描不调用它。
+
+只允许knowledge.verify/knowledge.adjudicate的failed任务；拒绝活跃、已成功、取消或失效任务，以及任何非空result/completion_digest或仍有lease_until的状态。原知识、审核head、来源/evidence epoch、端点审核及已固定策略必须仍有效；发生变化须核对当前知识，不能用预算恢复绕过输入闸门。不能重置source/model版本，也不为失败另建替代任务。
+
+同事务把原任务改为queued、设置run_after为当前时刻、max_attempts追加明确额度，attempts不变，fencing_token加1并清空lease owner/lease与旧retry指纹。原payload/input_versions/input_digest和task ID保持；input_digest仍代表最初入队请求，批准后的预算变化单独保存在不可变operation回执，而不篡改原始入队身份。该回执记录原错误码、retry digest、updated_at、旧/新预算和租约代数，后续任务运行不会覆盖这次失败的审计依据。旧执行者不能沿用原fence重试。
+
+写verification.resumed事件和verification.resume原生操作回执。相同准确操作请求重放历史预算回执，不再次加额；同operation_id改预算被拒。新操作仍需当前failed状态及准确fence，两个并发确认仅一个成功。回执state=queued是该次操作的历史结果，后来任务可能已运行或完成，必须另读verification_get，不能从旧回执推断当前状态。恢复本身不调用模型、不应用审核、不改变知识或权限。
+
+工具提供闭合输出合同与request一致性检查，加入原生普通写前提交闸门和准确native receipt校验；正常形状但错误预算结果也导致任务/回执/事件一起回滚。现静态目录305项、输出合同89份、普通事务写闸门41项，scheduler独立1项，schema仍77。新增权限是新工具的声明要求，不修改任何既有身份/令牌/线上授权。
+
+新增16项（test_verification_resume.py 12、test_mcp_verification_resume.py 4），覆盖同ID/计数/原始指纹、恢复后同任务执行、历史回执重放、成功/活跃拒绝、原租约围栏、完整四项权限、确认/秘密理由/非法额度、政策/材料证据/审核变化、100上限、不同操作预算、并发只加一次、合同错误原子回滚、真实MCP两协议一致与闭合结果拒绝。16项加裁决/宿主/初审/组合调度/目录/能力相关105项通过（artifacts/retrieval-capacity/verification-resume-boundaries.log，56.998秒），随后审计字段/成功任务边界补强最终16项通过（verification-resume-terminal-final.log，10.667秒），均无跳过/失败/错误，集合不相加。其余初轮62、79及审计16日志保留。
+
+本轮只提供核心与Agent/MCP接口，网页恢复按钮尚未接入；不能声称已在浏览器可操作。没有新的数据库表、云对象、凭据或外部调用；此前4544项完整冻结回执不覆盖本增量，本轮未重跑全套、封包、提交/推送、安装、部署或修改线上/Hermes。整体原型目标继续推进。
+
+
+## 网页失败任务恢复：只读核对、明确确认与原样重试
+
+verification-ui对失败且无完成报告的原任务提供“核对恢复条件”。它重新读取verification_get，并独立读取memory_capabilities和verification_context；只有read/write/work/accept全部为true、实际授权工具描述列表含verification_resume、准确任务/知识/审核版本仍有效、状态仍failed、无结果/完成摘要/租约且累计预算未达100时才出现确认表单。能力列表按实际描述对象的name识别，不把对象数组当名称字符串；权限不完整、过期或有未知条件时只说明未修改，不显示确认按钮。
+
+表单要求非空恢复理由和1～min(10,100-当前上限)的追加预算，默认至多3次；显示已用次数、旧/新上限，说明保留原任务、不重置次数、不启动模型、不应用审核。按下确认才生成唯一operation_id，固定准确fence/input digest/预算/理由/confirm_resume=true并发送。期间禁止重复发送，输入冻结；未知网络结果或畸形回执只允许原样重试相同请求，不修改操作标识或新追加额度。明确原生冲突/权限/非法输入则停止该请求，要求重新核对；服务端仍在提交事务中重验全部条件。
+
+成功回执逐字段绑定原任务、类型、原始输入摘要、旧/新预算、原已用次数、旧/新fence、旧失败审计字段、理由和无知识/模型效果标志。仅提示历史回执确认，不根据它推断当前执行状态；“刷新任务状态”另读verification_get，再把匹配结果同步到同一任务卡的状态/次数和详情。关闭、筛选、切换读取使旧请求失效，晚到核对/写回执不能插入新视图。没有后台自动恢复、扩大权限、创建替代任务或保存凭据。
+
+新增6项Node检查（核对不写入、明确理由/额度、权限/描述/上下文/状态拒绝、含糊结果原样重试与单飞、明确原生拒绝、关闭晚到丢弃及刷新同步同一卡；部分情形合并在同一用例），相关22项通过；完整58个前端测试文件655项通过、0跳过/失败/取消，日志artifacts/retrieval-capacity/verification-resume-ui-accepted-node.log。
+
+新增显式test_verification_resume_renderer.py，用原生三次不确定裁决形成failed任务，经真实WebAccounts、环回HTTPS、生产页面资源和实际CSRF写接口确认恢复。服务调用钩子在唯一verification_resume前逐项核对知识数据库导出仍完全相同，证明预览只读；确认后实际原job ID为queued、attempts=3、max_attempts=6，只有一条对应native operation回执、没有知识审核修订。浏览器点击刷新后同步卡片标题/详情为待领取和3/6。验收1项通过（verification-resume-ui-accepted-renderer.log，3.509秒），确认表单verification-resume-ui-accepted-preview.png与刷新结果verification-resume-ui-accepted.png均已实际打开核对。
+
+保留中间证据：首轮Node晚到夹具未等待其回调实际进入，已改显式Promise到达信号；浏览器发现能力对象数组/字符串夹具不一致造成错误权限提示，按真实合同修正而非改权限；一次浏览器操作已成功但后置SQL夹具误用operations不存在的kind列，改为准确principal+operation_id读取原生回执；截图还发现列表保留旧失败标题，已改为经匹配的实时get结果更新，未根据写回执乐观改状态。初轮/诊断/中间成功日志和截图均保留，不替代最终通过证据。
+
+本节完成本地网页入口，取代上节“网页按钮尚未接入”的阶段性状态；不等于宿主已在线或模型已执行。前端不观察宿主私有待交付日志、不自动丢弃未确认报告。无新API/权限/配置对象，schema仍77；此前4544项Python冻结回执不覆盖本增量，本轮未另跑Python全套/封包/提交推送/安装部署；线上和Hermes访问不变，整体原型目标继续实现。
+
+
+## 恢复后旧交付代数的原生证明与宿主收尾
+
+新增test_verification_resume_consumer.py的真实HTTP复现：前两次原任务重试，第三次评估后报告发送前连接失败，本地VerificationDelivery保存准确旧fence报告；租约到期由原生领取扫成failed，管理员用verification_resume明确恢复同一任务。旧实现reconcile_input_change只识别superseded，任务已queued且fence前进时仍保持report_retry_required，阻挡后续流水线。原失败复现resumed-generation-reproduction.log保留，没有把观察超时当终态。
+
+verification_evidence_status在存在恢复历史时额外返回可选resumption_proofs；旧任务/无恢复历史的返回形状不变，调用参数不变。新verification_resume_proof模块在同一已授权只读快照读取至多100条恢复事件；逐项要求唯一原生operation回执、不可变operations/outbox原保护触发器完整、16KiB回执预算、原verification.resume请求摘要匹配、准确scope/job/kind/input digest及单调租约/累计预算/已用次数。重复、缺失、预算超限、回执摘要错误或不完整时拒绝，不返回似是而非的部分证明。API只输出必要身份/代数/计数、回执摘要及previous_generation_applied=false，不转发操作人理由或完整回执；这是Core报告效果证明，不声明旧提供方调用被取消或无其他外部效果。
+
+为避免采用不明旧输入，恢复命令进一步要求准确断言/审核输入版本、原生证据epoch和端点审核digest；零审核head必须有既有initial/structural负存在保护，裁决任务还须有原报告job引用。无版本/证据绑定的legacy失败任务不能被采用为现代恢复；没有恢复历史的legacy状态读取保持不变。
+
+消费者按自己STAGE匹配本地旧fence与准确历史恢复证明，确认旧代数曾failed且未应用后，只收尾原本地报告；不发送原报告、不重评、不修改远端任务。结果state=retired/job_state=resumed/assessment_applied=false表示旧交付意图已被恢复操作取代，不是当前job的状态，也不是任务删除。沿用原四字段journal回执，增加这一合法配对，确认后payload按既有规则清理。新代数即使已succeeded，也不拿其submission当作旧报告的完成回执；多次恢复按准确旧fence选历史证明，不假定最新事件就是本地待交付代数。
+
+PipelineWorker及独立host的run/run-once/reconcile-input-change接受该只读收尾结果；收尾这一轮不做其他pipeline/model工作，下轮才可领取原任务新代数。真实CLI命令在固定model_revision故意过期时仍能完成只读收尾，不要求模型预检或--enable-model-network；没有自动重发、代理采信或扩大权限。没有证明、伪造/重复证明、改变的输入/预算身份或原生账本保护缺失时仍保留本地报告，要求核对。
+
+新增12项证明/消费者专项及1项legacy恢复拒绝，覆盖普通/特权报告重开收尾、新代数执行、另一个执行者已完成新代数、多次恢复选择旧证明、读操作数据库不变/理由不泄漏、畸形/重复包不清日志、原生回执读响应损坏、保护观察缺失、记录预算与歧义、闭合合同、MCP两协议一致和真实宿主子进程。腐坏/预算负例仅注入读取响应，不改或禁用真实不可变表。最终与原恢复/裁决/消费者/CLI/任务合同相关100项全部通过、0跳过/失败/错误，60.501秒，日志artifacts/retrieval-capacity/resumed-generation-legacy-final.log；此前31/62/97/92集合日志保留，不相加。没有重新运行前端：本轮未改页面资源。
+
+resumption_proofs为现有89份输出合同之一的可选扩展，工具目录仍305、普通写闸门41/scheduler独立1，schema77，无新表或外部对象。读取记录预算不代表大型数据库吞吐已达标。此前4544项完整冻结回执不覆盖近期源码；本轮未重跑全套/封包/提交推送/安装部署，没有真实模型调用、线上或Hermes变更，整体原型仍在推进。
+
+
+## 恢复证明查询索引（本地 Core78）
+
+migration_v78 仅增加两个派生查找索引：verification_resumption_events 按 scope/job/fence 查询恢复事件；verification_resumption_receipts 按 workspace/operation/job/fence 查询指定 schema 的原始回执。查询显式指定索引，启动按版本化 SQL 核验定义；索引不替代不可变回执、摘要、权限和绑定检查。没有新增表、工具或外部资源，现有记录上限保持不变。
+
+新增实际状态调用的 EXPLAIN QUERY PLAN 检查，要求 SEARCH 指定索引且没有 SCAN/临时排序；另验证合成 Core77 升级保留 operations、只读 reader 不改库、缺索引拒绝打开。该证据验证查找路径，不等于生产容量或延迟承诺；完整冻结回归和生产迁移仍未执行。
+
+本轮验收：resumption-index-final-accepted.log 记录83项通过、0跳过/失败/错误（46.225秒），包括恢复流程、真实查询计划、Core77升级/只读重开/失败回滚及旧版对象/审计计数断言。另一个先启动的31模块回归记录314项、4项失败（resumption-schema-upgrade-regression.log）；其加载的是修正前的对象清单和审计计数断言，4项均已在上述83项中修正并复验通过。未重跑整组314项，不将两组简单相加，也不宣称全套冻结验收完成。没有提交、推送、封包、安装或线上变更。
+
+
+后续干净重跑：31模块的历史升级相关回归已重新加载当前文件执行，共315项全部通过、0跳过/失败/错误（222.607秒）。日志core78-upgrade-regression-accepted.log；core78-upgrade-regression-receipt.json保存模块清单与受检源码摘要，source_unchanged=true。该集合已包含修正前整组中的4项失败及新增迁移回滚检查；它更新前述“未重跑整组”的历史状态，不与83项重叠集合相加，也不替代全套冻结/界面/生产验收。整体实现目标保持进行中。
+
+
+### Core91：低置信度知识复用 Agent 查实队列（本地开发）
+
+证据追加扫描在追加策略和全局 auto_verify 均开启时，将原生置信度未知或低于查实阈值的规范知识送入既有 knowledge.verify / knowledge.adjudicate 协议。同一知识修订和审核头复用当前任务，不为每个待审来源创建一份任务。关闭任一策略不会继续执行旧绑定任务；证据追加默认关闭；全局 auto_verify 保留原默认开启，未调整既有默认值。
+
+查实上下文只包含规范知识已有且当前可用的活动证据，不把待审来源当作已接纳证据。高置信度知识的新来源冲突仍需来源复核，不能声称 Agent 已检查该来源。派发和普通报告均不改变置信度、不追加证据、不晋升 L3；后续修改继续走既有特权裁决与原生门禁。
+
+pending_evidence_confirmation/v1 绑定两份策略修订、知识修订、审核头及活动支持摘要；来源、祖先状态或策略变化使任务失效。高级租约被接管后的旧报告仅能依据完整、准确的原生失效证明退休，不能凭任务状态丢弃。扫描进度、入队、审计同事务回滚；历史请求回放不计作新工作。
+
+最终相关回归 92 项通过（84.885 秒），包括真实认证 MCP 流水线派发、read/work Agent 领取和提交普通报告、特权写入拒绝、两来源复用、策略关闭、历史重放和租约恢复。早期扩展回归仅有一项测试错误地要求两个来源只返回一个扫描条目，已改为核对它们共享同一个任务 ID；未放宽运行时门禁。日志 evidence-confirmation-acceptance-final.log；回执 evidence-confirmation-acceptance.json。未接真实模型、打包、部署或变更线上/Hermes；配置网页和待审来源冲突专用派发仍未完成。
+
+
+### Core92 增量：未采纳来源的 Agent 复核协议（本地开发）
+
+复用既有 jobs 的持久化、去重键、租约/fencing、三次预算和原子完成机制，新增 knowledge.evidence-source-review 任务种类；不另建队列数据库。只有追加策略和 auto_verify 都开启、来源/路由仍可用且存在当前反驳或不足观察时才派发。该任务复核准确待审来源，区别于只检查原有效证据的规范知识置信度查实。扫描优先派发来源任务；同一完整绑定只建一个任务，已完成/失败任务不按周期重置。
+
+绑定准确来源与请求、原采纳/路由、主评估任务和结果摘要、模型配置、知识修订/审核头及两份策略修订；当前性检查在真实只读区间执行。变更、停用或关闭策略会阻止旧上下文与提交。新任务仍依赖原主评估的完整来源预算，超预算不截断、不猜测。source-review 读接口隐藏失效结果正文，通用队列读取/取消/重新入队不能绕过来源历史接口取出旧引文。
+
+Agent 工具覆盖 request/current/get/claim/context/heartbeat/retry/report。读取上下文只需 read；领取、续租、重试和报告需真实 read/work；请求需 read/write，不能经只读凭据升级。报告仅含 supports/contradicts/insufficient、最多10条准确来源引文及原因；确定判断必须引用，伪造引文和凭据内容拒绝。平台不调用模型，不接受评分、来源证明、采信或追加命令。报告与审计同事务，含糊报告可按原 fenced 提交重试；迟到失效任务不保留本次正文，已保存报告在停用后只返回遮蔽元数据。
+
+这些队列操作没有命令 operation_id，以原生任务指纹和完成指纹为回执；ToolService 为这组封闭协议单独保留输出校验前的外层事务，没有放宽其他命令的原生回执校验。页面只读显示原模型观察及单独保存的 Agent 观察；即使 Agent 判断支持，也不会覆盖原模型反驳或解锁现有批准流程。
+
+实际 MCP read/work Agent 已能领取、取上下文、续租和提交，后台知识/证据/贡献/审核/采信表保持不变。实际认证生产页面资源在隔离 HTTPS 中展示两份观察及引文，并核对知识库导出前后一致；已查看 artifacts/agent-source-review-verified.png。常驻宿主的自动消费、来源复核专用 Skill/模型适配、独立裁决以及把获准的新结论连接到后续流程仍未完成，不能称为来源矛盾自动修复。未打包、上线、推送或改变 Hermes，没有真实模型调用。
+
+来源Agent协议最终验收：新增11项原生专项和1项前端检查；最终94项原生/MCP/实际浏览器相关回归通过（137.240秒），前端全套820项通过。包括实际pipeline_run_once派发来源任务、read/work领取续租报告、报告输出校验失败完整回滚及停用后原样成功报告重放的遮蔽。初轮完整只读区间不足、MCP误用operation_id回执分支及输出拒绝夹具缺work权限均留有日志并已修复复验。最终回执 evidence-source-agent-acceptance.json。
+
+
+### Core92 增量：来源复核消费器、私有交付日志及显式宿主（本地开发）
+
+新增 SourceReviewConsumer，在真实 read/work 客户端上领取准确来源任务、读取当前完整上下文、续租、调用宿主提供的评估器，并在提交前再次读取绑定。报告仍仅为来源观察，完全不调用规范知识审核、来源证明、证据批准/追加或 L3 接受。评估器失败、引文不准确及超预算经原任务有限重试；不重置次数、不制造替代任务。
+
+SourceReviewDelivery 复用既有 SessionDelivery/VerificationDelivery 的私有目录0700、文件0600、scope/客户端绑定、FULL事务、单份待确认报告和实际文件锁。专用报告种类隔离规范知识查实日志；只保存原 job/fence/绑定摘要及有界引文与原因，不额外保存完整上下文、整份来源快照或凭据；有界引文本身仍属于私有报告内容。发送前落盘；响应丢失后阻止再次评估和流水线副作用，可原样重试或只读对账。新增原生完成指纹供来源停用后的精确历史成功对账，不返回旧引文。精确同一绑定/租约/完成指纹才能确认成功；输入失效终止且无保存结果才能安全退休。含糊或错配回执不清除本地报告。
+
+来源模型适配器复用既有配置/秘密引用解析和 ModelTransport 的显式网络开关。SkillRegistry 新增 memory.source-review 内置模板及 source-review 用途，合同固定为来源上下文/准确来源观察，不复用规范知识评分提案。处理Skill页面可从该模板创建版本化草稿；宿主显式固定已发布修订，后续草稿不改变运行提示词。网络关闭、配置或用途不匹配在领取前阻断；模型后再次核对配置、固定Skill和当前来源绑定。旧查实模型适配器的默认用途和合同不变。
+
+既有 verification_host 的 stage 新增 source-review，复用 check/run/run-once/status/retry/reconcile/明确abandon、真实日志锁、作用域核对和模型网络选择；不创建或启动任何系统服务。现有 worker --verification-config 可以显式挂接该阶段。已有来源任务在无关模型阶段之前消费；待确认报告的前置阻断仍优先于任何流水线效果。一个挂接配置只消费所选阶段，同时运行其他阶段仍需既有独立宿主配置。
+
+本地专项已验证：报告响应丢失、重启且策略关闭后仍依据完成指纹确认；发送前失败阻断流水线，关闭策略后原样提交会安全终止；伪造回执保留报告；实际read/work MCP消费不改知识/证据/评分；Skill发布固定、独占日志锁和宿主显式网络开关。真实ModelTransport连接仅为本地合成HTTP提供方，无真实上游模型调用。
+
+常驻消费代码和显式配置入口已接通，但未上线启动；Agent观察后的独立裁决与后续采纳仍未完成，不称为来源冲突自动修复。最终日志/回执在 source-review-host-acceptance 系列。
+
+来源宿主验收补记：消费器6项、模型/宿主7项新增专项；首轮相关23项通过，前端全套821项通过。扩大149项中148项通过，唯一失败为旧内置Skill清单缺少新增模板；补齐准确清单后，含该MCP分页合同、全部来源模型/宿主/消费者和原生协议的31项复验通过（90.580秒），未将有一项清单失败的149项记录改写为全通过。真实ModelTransport合成本地HTTP提供方验收1项通过（6.496秒）；模型地址在采纳前配置，保留更换旧语义模型后拒绝路由的原保护，假提供方补齐finish_reason字段。回执 source-review-host-acceptance.json。没有系统服务、线上/Hermes或真实上游变更。
+
+
+### Core92 增量：独立来源裁决连接准备、批准与自动追加（本地开发）
+
+来源报告原生结果新增 /2 版本，由服务端记录实际 reported_by；调用者不能指定报告者。/1 历史结果继续可读，报告者保持未知，不能根据当前读取者补身份或通过独立裁决。来源报告完成指纹与原语义不变，既有私有交付恢复仍可确认历史报告。
+
+SourceAdjudication 复用原生不可变 operations 日志，不新增裁决数据库或任意命名对象。准确 source-review job、报告完成/绑定摘要、原模型观察、Agent观察、源上下文、原采纳身份及实际裁决者共同构成预览摘要。真正裁决需原采纳管理员的 admin/read/write/accept/work，并与已知报告者不同；不借用身份。明确确认、准确原文引文和原因后保存 supports/contradicts/insufficient，两个旧观察不变。确定结论必须引用；来源真实/独立、知识评分和 L3 均不由该命令证明或修改。
+
+同一准确报告只对应一份不可变有效裁决，内层操作 ID 由作用域、父任务及其原生绑定派生；调用者外层 operation_id 原样重试返回同一声明，不覆写旧结论。发现和重开按已知父任务及原采纳者的日志主键查找，无整表扫描。读取会重查输入和裁决者当前管理员状态，停用/改变策略/失效时隐藏裁决引文并禁止准备。裁决命令输出校验前的外层事务保留，晚失败会连同内外回执及事件整体回滚。
+
+当前有效 supports 裁决可用同一个来源任务 ID 进入既有 evidence_review_prepare、显式approve及原子apply；新的准备摘要包含裁决原生摘要。反驳、不足、自裁决、未知旧报告者均不能进入追加路径。原模型 observation 保留，不用改写它来假装模型支持。自动追加决策可读取该有效裁决，但依然要求原生 verified 知识及阈值、原生已验证来源、来源/祖先可用、当前准备和实际原采纳管理员全部满足；决定自己不批准、不追加、不转移分数。裁决事件唤醒既有有界扫描，满足全部旧条件后才追加。
+
+页面新增“查看独立裁决”，显示准确来源、知识和两份观察；提供依据不足/支持/反驳、准确引文、原因和默认未勾选的独立检查确认。记录后重读原生状态，支持结论仅开放单独的准备批准入口，后续批准及追加仍需各自确认；未知结果保留首次参数原样重试，重新读取能找回已保存裁决。来源失效或无实际资格时不提供写控件，旧内容作为文本处理。
+
+本地已通过原生11项（含真实MCP、旧身份未知、输出/审计回滚、原批准追加链和原生评分/来源门禁）及实际认证浏览器完整裁决→准备→批准→追加→当前支持回读；评分和采信表不变。自动追加验收夹具先因缺少原生置信度被正确持有，补齐实际原生评估与准确采纳刷新后才验证成功，未放宽门禁。首轮浏览器选择器返回DOM节点无法跨进程序列化，改为布尔观察后流程通过；运行时代码未为此绕过流程。已查看 source-adjudication-form-verified.png。
+
+自动独立裁决的专用模型/宿主仍待接，当前由真实管理员或具备既有权限的 Agent 明确调用。旧 /1 报告者不明的重查生成与裁决撤回/重评流程尚未提供专用入口。整体模型质量、容量、封包与上线仍待验收；没有真实模型、线上/Hermes、权限或外部资源变更。
+
+独立裁决最终分组验收：原生11项通过（73.866秒）；实际认证浏览器1项通过（10.229秒），另一次截图流程亦通过；前端全套824项通过。扩大综合进程在29个进度点后退出143，没有汇总，已确认没有目标测试/渲染进程后才以独立分组继续；追加37项（95.230秒）、消费器/来源报告24项（103.105秒）、权限/原批准接口53项（32.142秒）均退出0。五组唯一测试合计126项通过，不把中断日志计为成功，不据此声称全平台冻结发布通过。最终回执 source-adjudication-acceptance.json。
+
+
+### Core92 增量：自动独立来源裁决宿主（本地开发）
+
+来源报告完成后，在同一原生事务中按准确父报告/完成摘要排入 knowledge.evidence-source-adjudicate。复用 jobs、租约/fencing和三次预算，不创建新队列数据库。父报告与后续排队任一意外失败一并回滚；未知旧报告者或自裁决等明确持有仅保留合法来源观察，不伪造独立资格。历史已完成报告可由原采纳管理员通过现有有界扫描追补，去重按完整原生输入，不重置旧任务。创建待办时原采纳者ID只是约束数据，没有创建或借用该身份的 Session。
+
+任务实际领取/续租/重试/提交都要求 admin/read/write/accept/work，并且领取只匹配原采纳管理员。报告者的 read/work 不能领取裁决任务。任务绑定两份观察、来源及原采纳、策略/模型/审核版本与已知报告者；若先出现人工裁决或输入变化，旧任务失效并终止，不覆盖已保存结论。完成回调同时保存独立原生裁决、队列请求指纹和完整原生回执，输出失败会整体回滚。通用任务读取、取消或入队重放不能绕过引用来源的遮蔽接口。
+
+新增 evidence_source_adjudication_task_* Agent接口，覆盖request/get/claim/context/heartbeat/retry/report；准确父任务和原生裁决回执保留。Root任务结果按完整期望原生回执验证，不把匹配部分字段当作足够证明。来源或策略停用后引文隐藏，保留完成指纹和不含引文的历史回执，私有交付日志可以准确确认既有成功而不重新调用模型。
+
+SourceAdjudicationConsumer/Delivery复用来源消费器和私有日志机制，独立报告种类阻止日志串用；不确定发送阻止后续工作，原样重试、重启对账和明确abandon沿用已有宿主操作。SourceAdjudicationModelEvaluator使用新增 memory.source-adjudicate、固定 source-adjudicate 用途和发布修订；两份观察只是意见，不作为独立票数。提示词不允许置信度、权限或执行字段，返回依然必须有准确来源引文。处理Skill页面提供该专用模板，不替换原来源复核模板。
+
+既有 verification_host 新增 source-adjudicate 阶段，继续要求明确配置和模型网络开关；worker --verification-config 可挂接并优先消费现有裁决任务，待确认报告先于所有流水线效果阻断。一个配置只消费自己的阶段，来源观察与特权裁决需各自现有身份/凭据；不自动创建账户、权限、凭据或系统服务。管理员或 Agent 的明确人工裁决仍使用原同一原生命令。
+
+合成端到端已经跑通：原生verified置信度及准确采纳刷新、原生已验证来源→来源Agent观察→自动排队→不同实际身份的管理员宿主独立裁决→原有策略扫描追加。知识身份、评分和L3采信保持不变；不是以模型自评分升档。宿主默认不启用网络；停用后的历史成功对账不重新暴露引文。模型真实质量、超大规模性能、裁决撤回/重评、旧未知报告者重查入口及正式封包/上线仍待完成。本轮无真实上游请求或线上/Hermes/权限变更。
+
+自动裁决宿主分组验收：新增任务5项、消费器/模型/宿主7项及完整流水线1项，已在对应分组中通过；首轮任务与消费8项通过（147.539秒），宿主/挂接/全链3项通过（72.123秒），停用后对账与全链2项通过（42.092秒）。最终原子性及公开输出6项通过（71.045秒），最终特权消费/恢复/模型3项通过（59.693秒）。原来源报告11项、原消费器/模型13项、权限及Skill76项、追加流程27项分别通过；前端全套825项通过。各日志与SHA-256见 source-owner-host-acceptance.json；未将这些分组结果称为全平台冻结发布验收。
+
+### 未消费裁决撤回接口（Core92 本地开发）
+
+- evidence_source_adjudication_withdrawal_preview：read，仅 scope_id/source_review_job_id；返回原生裁决摘要、实际所有者匹配、withdrawn、compensation_required、executable 和 preview_digest，不返回来源引文。
+- evidence_source_adjudication_withdraw：原采纳者实际 admin/read/write/accept/work，source_review_job_id、expected_digest、reason、operation_id、confirm_withdraw=true；原子写不可变撤回及审计，返回不含引文的撤回摘要。现有工具权限目录、封闭输出合同和公开输出事务均已接入。
+- 撤回后原裁决 get.inputs_current=false、observation=null、eligible_for_preparation=false；原生历史回执和任务完成摘要保留供恢复对账。旧批准不能继续执行。贡献已存在时明确要求后续补偿协议，当前不执行部分撤回、不改变分数或 L3。
+
+未消费裁决撤回本地验收：新增7项；与原裁决、任务及权限目录共71项通过（349.500秒），宿主消费及完整自动链8项通过（236.705秒），合计79项唯一测试。初轮5项为重复覆盖，不另计总数。日志SHA-256及边界见 artifacts/retrieval-capacity/source-decision-withdrawal-acceptance.json。未进行真实模型、线上或Hermes变更、打包安装、提交或推送；已消费补偿与重新评估仍待完成。
+
+### 撤回后的来源重新评估接口（Core92 本地开发）
+
+- evidence_source_review_reevaluation_preview：read，scope_id/source_review_job_id；读取已撤回前代、当前准确来源输入与线性链头，返回不含引文的摘要、当前轮次与最多16轮的上限。预览不赋权。
+- evidence_source_review_reevaluate：原采纳者实际 admin/read/write/accept/work，source_review_job_id、expected_digest、reason、operation_id、confirm_request=true；原子记录唯一后继及现有来源队列任务。输出 generation_digest 为完整任务binding摘要；没有模型执行、批准、评分或L3效果。
+- 后续普通 evidence_source_review_current/request 及扫描器复用现轮；来源消费者继续走 claim/context/heartbeat/report/retry，完成后自动请求独立裁决。原已撤回裁决永久保留、不能恢复；新裁决必须重新通过现有完整准备和策略门禁。
+
+重新评估返回的是不可变请求回执，queued/created 描述最初提交，current_recheck_required=true 提醒重试后仍须读取 evidence_source_review_get 判断实际任务状态；不能把原样重放的旧回执当成当前仍在排队。发布时必须让核心支持新轮次协议，不能以本地验收推断仍运行旧核心的服务已兼容。
+
+来源重新评估本地验收：新增6项核心与1项实际双身份MCP完整合成链，共7项通过（106.615秒）；原来源/裁决/撤回29项（269.755秒）、消费器/任务/流水线26项（332.919秒）、权限及自动追加75项（103.413秒）分别通过，合计137项唯一测试。首轮基础4项为重复覆盖；首次完整链因测试误读无新增工作周期的返回字段而失败，改为核验原生扫描结果及准确现轮后重跑通过，失败日志保留且不计通过。SHA-256、最终源码摘要和边界见 artifacts/retrieval-capacity/source-review-reevaluation-acceptance.json。
+
+### 来源复核历史只读工具与网页续办
+
+evidence_source_review_history(scope_id, extension_id, after_sequence=0, through_sequence=null, limit=100) 要求 read，返回无来源内容的任务请求历史。scanned 是此次作用域事件扫描量，不是匹配任务数量；items 为空但 has_more=true 必须继续。后续分页固定首个 through_sequence 并使用 next_after；完成仅覆盖该固定事件范围。任务状态是读取时的历史登记，不等于裁决或证据当前有效。已停用策略时仍可读；准确裁决及撤回另行通过原 get/preview 核对。公开输出与权限目录已接入，无写入或模型效果。
+
+网页入口保留原裁决→人工批准→证据追加流程，额外提供原生撤回与独立新轮次确认。所有写入在服务端复验原采纳者、权限、输入及原生命令；页面可见控件不赋予权限。
+
+网页撤回/新轮次验收：来源历史4项和真实登录页面2项共6项通过（64.911秒），权限与网站83项通过（57.835秒），前端全套833项通过且无跳过。截图发现已完成读取仍保留加载提示，修正后同一真实登录刷新链再次通过（15.315秒），前端全套833项重跑通过；该重复浏览器用例不另计唯一项。最终请求/已有后继页面截图已目视核对。记录、日志和源码SHA-256见 artifacts/retrieval-capacity/source-lifecycle-ui-acceptance.json；范围仅本地，不代表已封包、上线或真实模型质量验收。
+
+### 已消费来源裁决补偿影响（Core92 只读）
+
+evidence_source_adjudication_compensation_preview(scope_id, source_review_job_id) 要求 read。根据准确原生裁决、来源任务、批准及注册回执确认唯一消费贡献，返回注册/批准/准备/assessment/cohort 摘要、原采纳生命周期、完整有界根撤回影响与准确版本审核/接受状态。无来源引文、自由文本观察或凭据。读取失败不能解释为不存在消费或零影响。公开合同始终 executable=false、withdrawal_authorized=false，数量字段 contributions_withdrawn/physical_edges_deleted 均为0；权限目录明确此读接口不赋予撤回权限。
+
+此预览不替代通用 evidence_propagation_preview/apply，也不放松后者的 native-original、生产者、跨知识或新鲜摘要要求。原裁决的已消费保护继续保留，直到完整复合事务与原生后代场景验证完成。
+
+补偿准确归因只读验收：新增7项通过（72.238秒），已接受版本识别1项通过（8.109秒），权限/既有继承与传播88项通过（32.999秒），合计96项唯一测试。先前测试误把普通重复入库当作新独立贡献、假定canonical第1版，并尝试普通identity继承跨知识父lineage，均由真实原生边界拒绝；失败日志保留但不计通过。最终用例验证正确去重与原生协议守卫；不据此宣称本裁决的跨知识后代及独立剩余根端到端已经完成。只读归因/计划、原子执行的未完边界及SHA-256见 artifacts/retrieval-capacity/source-compensation-attribution-acceptance.json。
+
+### 已消费裁决补偿执行接口（Core92 本地）
+
+- evidence_source_compensation_preview：实际原采纳者 admin/read/write/accept/work，source_review_job_id；返回新的准确执行 preview_digest、root counterfactual、目标版本、完整 native adoption 与阻断项。不同于只读归因摘要；不授予写权限。
+- evidence_source_compensate：同一真实身份和权限，source_review_job_id、expected_digest、reason、operation_id、confirm_compensate=true；原子 root 撤回、准确版本任务 fencing/审核 hold、必要的 L3 dispute、相关 owned adoption 暂停及原裁决撤回。全事务及公开输出失败回滚。不删除物理历史、不调用模型、不自动重新接受。
+- evidence_source_compensation_get：read，source_review_job_id；核验原生完整补偿记录及原裁决 /2 marker，返回历史完成回执，current_state_checked=false。用于丢失响应、重启后的准确对账；原样重试写入须再次通过当前权限，读取历史不借用写入权限。返回 null 不证明来源从未被其他方式采用。
+
+相关权限目录、封闭输出合同和公开操作回执校验已接入。原 evidence_source_adjudication_withdraw 继续只处理未消费裁决，不能绕过补偿。独立后续版本、非影响 accepted_revision 与其他原始根仍保留。
+
+原子补偿本地验收：新增10项执行测试通过（114.589秒），实际双身份MCP旧报告丢失响应/补偿后私有日志恢复1项通过（22.162秒）；旧裁决/撤回/新轮次/归因32项通过（337.356秒），权限/既有继承/传播88项通过（37.632秒），合计131项唯一测试。最后加强实际活动证据回读的2项重跑通过（15.844秒），确认原版本及原生coalescence后代移除准确来源的活动支持但保留物理边，不重复计入唯一数。后续独立人工版本的来源、.83评分和L3接受版本保持有效；原生.95评分在受影响版本上清除，运行中旧租约不能提交。SHA-256、最终源码、旧格式/恢复及未完发布边界见 artifacts/retrieval-capacity/source-compensation-execution-acceptance.json。未接网页补偿控件或线上，不把本地原子写入称为发布完成。
+
+### Core92 增量：补偿撤回网页及历史恢复（本地）
+
+已消费来源的“撤回或重新评估”提供单独补偿入口，先读原补偿记录，再读完整执行预览。展示准确目标版本、来源剩余支持、L3影响与采纳数量，并可打开对应知识版本；填写原因、勾选完整影响后才能提交。只读归因摘要不充当执行摘要。写回执必须匹配确认的准确贡献、全部版本hold、当前/历史任务语义、接受版本dispute及采纳暂停集合。失败或不一致保持结果待核实；首次请求冻结，重复点击单飞，重新读取仍无回执时只允许原样重试，不生成替代请求。切换知识/作用域使旧控件失效。
+
+补偿完成后仅声明原回执已保存，需另读当前知识；刷新从历史恢复回执，明确执行当时结果和current_state_checked=false，不复用原请求当作当前评分真值。原模型裁决、未消费撤回/新轮次和明确批准追加流程保留。知识变化通知使用中性文案，不把补偿误报为追加。
+
+新增11项前端验收，最终前端全套844项通过且无跳过；原始真实登录页面3条通过（39.847秒），加入准确知识版本查看控件后补偿/刷新链再跑1项通过（14.057秒），该重复用例不另计唯一数；网站认证35项通过（27.552秒），后端/浏览器共38项唯一测试。最终预览及恢复页截图已目视核对，实际数据库确认活动来源移除、原裁决关闭而物理边和正文保留。日志、源码和图片摘要见 artifacts/retrieval-capacity/source-compensation-web-acceptance.json；全部本地合成，无线上/Hermes、模型、凭据、权限或封包变更。容量与发布仍未完成。

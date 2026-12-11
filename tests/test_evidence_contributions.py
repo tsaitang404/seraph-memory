@@ -1,3 +1,17 @@
+from test_schema_fixture import SOURCE_REVIEW_HISTORY_OBJECTS,SCOPE_CURRENT_OBJECTS
+from test_schema_fixture import EVIDENCE_APPROVAL_LOOKUP_OBJECTS
+from test_schema_fixture import EVIDENCE_APPEND_SCAN_OBJECTS,EVIDENCE_APPEND_SCAN_TABLES
+from test_schema_fixture import COALESCENCE_EXTENSION_LOOKUP_OBJECTS
+from test_schema_fixture import COALESCENCE_EXTENSION_OBJECTS,COALESCENCE_EXTENSION_TABLES
+from test_schema_fixture import COALESCENCE_ADOPTION_STATE_OBJECTS,COALESCENCE_ADOPTION_STATE_TABLES
+from test_schema_fixture import COALESCENCE_ADOPTION_OBJECTS,COALESCENCE_ADOPTION_TABLES
+from test_schema_fixture import COALESCENCE_EVIDENCE_OBJECTS,COALESCENCE_EVIDENCE_TABLES
+from test_schema_fixture import ASSERTION_IDENTITY_OBJECTS
+from test_schema_fixture import PARENT_LINK_OBJECTS
+from seraph_platform.scope_mutation_tracking import expected_objects as scope_objects
+from test_schema_fixture import EVIDENCE_IDENTITY_TABLES,EVIDENCE_IDENTITY_OBJECTS,NOTE_SELECTION_OBJECTS,MAPPING_MULTIPLICITY_OBJECTS,INTERPRETATION_OBJECTS
+from test_schema_fixture import IDENTITY_REVIEW_TABLES,IDENTITY_REVIEW_OBJECTS
+from test_schema_fixture import ALIAS_OBJECTS,REFRESH_INDEX_OBJECTS,assert_current_schema,assert_empty_alias_table
 """Command attribution is append-only, exact-revision and not unlink permission."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -5,7 +19,7 @@ from pathlib import Path
 import json,sqlite3,threading,unittest
 from unittest.mock import patch
 import test_retrieval as fixtures
-from test_schema_fixture import without_evidence_contributions_schema,EVIDENCE_CONTRIBUTION_OBJECTS,EVIDENCE_PRODUCER_OBJECTS,EVIDENCE_WITHDRAWAL_OBJECTS,EVIDENCE_TASK_OBJECTS,READ_PAYLOAD_OBJECTS,READ_EVIDENCE_OBJECTS,READ_MUTATION_OBJECTS,REVIEW_LOOKUP_OBJECTS
+from test_schema_fixture import without_evidence_contributions_schema,EVIDENCE_CONTRIBUTION_OBJECTS,EVIDENCE_PRODUCER_OBJECTS,EVIDENCE_WITHDRAWAL_OBJECTS,EVIDENCE_TASK_OBJECTS,READ_PAYLOAD_OBJECTS,READ_EVIDENCE_OBJECTS,READ_MUTATION_OBJECTS,REVIEW_LOOKUP_OBJECTS,REDIRECT_OBJECTS,REDIRECT_TABLES
 from seraph_platform import PlatformStore,PlatformError
 from seraph_platform.evidence_contributions import EvidenceContributions
 
@@ -115,6 +129,7 @@ class ContributionTests(unittest.TestCase):
     def test_56_backfill_is_unknown_not_reconstructed_from_old_receipts(self):
         fact,path=self.historical();before=self.snapshot(path);inode=path.stat().st_ino
         with closing(PlatformStore(path)) as upgraded:
+            assert_current_schema(self,upgraded);assert_empty_alias_table(self,upgraded)
             api=EvidenceContributions(upgraded);old=api.get(self.agent,self.scope,fact['assertion_id'],assertion_revision=1)
             self.assertEqual(len(old['items']),1);entry=old['items'][0]
             self.assertEqual(entry['origin_kind'],'legacy_unknown');self.assertIsNone(entry['edge_added']);self.assertIsNone(entry['created_at'])
@@ -129,7 +144,7 @@ class ContributionTests(unittest.TestCase):
         after=self.snapshot(path)
         self.assertEqual({k:after['tables'][k] for k in before['tables'] if k not in ('platform_meta','operations')},
             {k:v for k,v in before['tables'].items() if k not in ('platform_meta','operations')})
-        self.assertEqual({row[1] for row in after['schema']}-{row[1] for row in before['schema']},EVIDENCE_CONTRIBUTION_OBJECTS|EVIDENCE_PRODUCER_OBJECTS|EVIDENCE_WITHDRAWAL_OBJECTS|EVIDENCE_TASK_OBJECTS|READ_PAYLOAD_OBJECTS|READ_EVIDENCE_OBJECTS|READ_MUTATION_OBJECTS|REVIEW_LOOKUP_OBJECTS)
+        self.assertEqual({row[1] for row in after['schema']}-{row[1] for row in before['schema']},EVIDENCE_CONTRIBUTION_OBJECTS|EVIDENCE_PRODUCER_OBJECTS|EVIDENCE_WITHDRAWAL_OBJECTS|EVIDENCE_TASK_OBJECTS|READ_PAYLOAD_OBJECTS|READ_EVIDENCE_OBJECTS|READ_MUTATION_OBJECTS|REVIEW_LOOKUP_OBJECTS|REDIRECT_OBJECTS|IDENTITY_REVIEW_OBJECTS|EVIDENCE_IDENTITY_OBJECTS|NOTE_SELECTION_OBJECTS|MAPPING_MULTIPLICITY_OBJECTS|{'endpoint_review_bindings','verification_resumption_events','verification_resumption_receipts'}|INTERPRETATION_OBJECTS|set(scope_objects())|ALIAS_OBJECTS|REFRESH_INDEX_OBJECTS|PARENT_LINK_OBJECTS|ASSERTION_IDENTITY_OBJECTS|COALESCENCE_EVIDENCE_OBJECTS|COALESCENCE_ADOPTION_OBJECTS|COALESCENCE_ADOPTION_STATE_OBJECTS|COALESCENCE_EXTENSION_OBJECTS|COALESCENCE_EXTENSION_LOOKUP_OBJECTS|EVIDENCE_APPEND_SCAN_OBJECTS|EVIDENCE_APPROVAL_LOOKUP_OBJECTS|SOURCE_REVIEW_HISTORY_OBJECTS|SCOPE_CURRENT_OBJECTS)
     def test_partial_migration_rolls_back_backfill_and_metadata(self):
         _,path=self.historical();before=self.snapshot(path);read=Path.read_text
         def broken(p,*a,**kw):

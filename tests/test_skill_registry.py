@@ -90,11 +90,14 @@ class SkillTests(ExtractionTests):
         self.skills.save_draft(self.agent,self.scope,'team.extract',purpose='extract',instructions='Team guidance',expected_revision=0,reason='Draft only',operation_id='team-draft')
         first=self.skills.list(self.agent,self.scope,limit=2)
         second=self.skills.list(self.agent,self.scope,after=first['next_after'],limit=2)
-        items=first['items']+second['items']
-        self.assertEqual([r['skill_id'] for r in items],['memory.compress','memory.extract','memory.verify','team.extract'])
+        third=self.skills.list(self.agent,self.scope,after=second['next_after'],limit=2)
+        self.assertTrue(second['has_more'])
+        fourth=self.skills.list(self.agent,self.scope,after=third['next_after'],limit=2)
+        items=first['items']+second['items']+third['items']+fourth['items']
+        self.assertEqual([r['skill_id'] for r in items],['memory.adjust','memory.compress','memory.extract','memory.source-adjudicate','memory.source-review','memory.verify','team.extract'])
         self.assertEqual(items[-1]['state'],'draft_only')
         self.assertIsNone(items[-1]['published_revision'])
-        self.assertFalse(second['has_more'])
+        self.assertTrue(third['has_more']);self.assertFalse(fourth['has_more'])
 
     def test_restore_historical_release_creates_draft_and_preserves_active_and_pinned(self):
         self.draft('First reviewed instructions');released=self.publish();self.draft('Unpublished later draft',expected=2,operation='later')

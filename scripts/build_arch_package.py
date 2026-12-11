@@ -27,6 +27,15 @@ def validate_schema_documentation(core,readme):
         raise SystemExit('Package README and actual schema differ; fix metadata before sealing source.')
 
 
+def package_architecture(recipe,machine):
+    match=re.search(r"^arch=\(([^\n]*)\)$",recipe,re.M)
+    if not match:raise SystemExit('Explicit package architecture is required.')
+    architectures=re.findall(r"'([^']+)'",match.group(1))
+    if architectures==['any']:return 'any'
+    if machine not in architectures:raise SystemExit('This native package architecture has not been enabled.')
+    return machine
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--prepare-only',action='store_true')
@@ -37,7 +46,8 @@ def main():
     recipe=ROOT/'packaging/arch/PKGBUILD'
     release=re.search(r'^pkgrel=(\d+)$',recipe.read_text(),re.M).group(1)
     archive=OUT/'sources'/f'{name}-{release}.tar.gz'
-    package=OUT/'packages'/f'{name}-{release}-any.pkg.tar.zst'
+    architecture=package_architecture(recipe.read_text(),os.uname().machine)
+    package=OUT/'packages'/f'{name}-{release}-{architecture}.pkg.tar.zst'
     if not args.force and (archive.exists() or package.exists()):
         raise SystemExit('This release already exists; bump the release before building changed source.')
     validate_schema_documentation((ROOT/'seraph_platform/core.py').read_text(),(ROOT/'packaging/arch/README.package.md').read_text())
@@ -49,6 +59,12 @@ def main():
            ROOT/'tests/test_automation_policy.py',ROOT/'tests/test_model_transport.py',ROOT/'tests/test_vector_index.py',
            ROOT/'tests/test_extraction.py',ROOT/'tests/test_pipeline_worker.py',ROOT/'tests/test_skill_registry.py',ROOT/'tests/test_memory_cache.py',ROOT/'tests/test_promotion.py']
     files+=sorted((ROOT/'seraph_platform').glob('*.py'))+sorted((ROOT/'seraph_platform').glob('*.sql'))
+    files.append(ROOT/'seraph_platform/_numeric_products.c')
+    files.append(ROOT/'scripts/build_numeric_kernel.py')
+    # Tests load the recipe and synthetic verification drivers from the source
+    # archive. Only source files are included, never their artifacts or data.
+    files.append(ROOT/'packaging/arch/PKGBUILD')
+    files+=sorted((ROOT/'scripts').glob('*.py'))+sorted((ROOT/'scripts').glob('*.cjs'))
     files+=sorted((ROOT/'seraph_platform/web_assets').glob('*'))
     files.append(ROOT/'packaging/arch/seraph-memory-web')
     files.append(ROOT/'scripts/validate_caddy_privacy.py')
@@ -56,6 +72,9 @@ def main():
     files.append(ROOT/'scripts/benchmark_lexical_retrieval.py')
     files.append(ROOT/'scripts/benchmark_http_retrieval.py')
     files.append(ROOT/'scripts/benchmark_http_source_churn.py')
+    files.append(ROOT/'scripts/read_coalescing_observer.py')
+    files.append(ROOT/'scripts/validate_graph_renderer.cjs')
+    files.append(ROOT/'scripts/validate_trilium_sync_renderer.cjs')
     files.append(ROOT/'prototype/lexical-index-schema.sql')
     files.append(ROOT/'tests/test_trilium_editor_runtime.py')
     files.append(ROOT/'tests/test_trilium_connector.py')
@@ -84,7 +103,7 @@ def main():
     baseline=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
     dirty=bool(subprocess.check_output(['git','status','--porcelain'],cwd=ROOT,text=True).strip())
     epoch=int(subprocess.check_output(['git','show','-s','--format=%ct','HEAD'],cwd=ROOT,text=True).strip())
-    manifest={'package':name,'pkgrel':release,'base_commit':baseline,'working_tree_modified':dirty,
+    manifest={'package':name,'pkgrel':release,'architecture':architecture,'base_commit':baseline,'working_tree_modified':dirty,
               'schema_version':re.search(r"SCHEMA_VERSION = '([^']+)'",(ROOT/'seraph_platform/core.py').read_text()).group(1),
               'files':{p:hashlib.sha256(data).hexdigest() for p,data in sorted(contents.items())}}
     contents['RELEASE-MANIFEST.json']=(json.dumps(manifest,ensure_ascii=False,sort_keys=True,indent=2)+'\n').encode()

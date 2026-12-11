@@ -1,7 +1,6 @@
 """Guarded automatic L3 acceptance from explicit reviewed provenance, never model self-scores."""
 import json
 import math
-from datetime import datetime,timezone
 from .core import fail,text,revision,encode,digest,identifier
 from .trust import EvidenceTrust
 from .queue import JobQueue
@@ -135,6 +134,9 @@ class Promotion:
                 policy=self._policy(scope_id)
                 if _policy_snapshot is not None:_policy_snapshot[key]=policy
             rules=policy['values'];reasons=[]
+            from .endpoint_review_dependencies import check as check_endpoint_reviews
+            endpoint_reviews=check_endpoint_reviews(self.store,session,scope_id,assertion_id,target)
+            if not endpoint_reviews['applicable']:reasons.append('ENDPOINT_REVIEW_INACTIVE')
             review=_read_record.review if review_loaded else self.store.db.execute('SELECT * FROM review_revisions WHERE scope_id=? AND assertion_id=? AND assertion_revision=? ORDER BY revision DESC LIMIT 1',(scope_id,assertion_id,target)).fetchone()
             from .automation import AutomationPolicy
             key=('automation',scope_id)
@@ -146,9 +148,12 @@ class Promotion:
             threshold=max(rules['min_confidence'],verify['verify_below'] if verify['auto_verify'] else 0)
             if not review or review['status']!='verified':reasons.append('REVIEW_REQUIRED')
             if not review or review['confidence'] is None or review['confidence']<threshold:reasons.append('CONFIDENCE_BELOW_THRESHOLD')
-            body=record['body'];now=datetime.fromtimestamp(self.store.clock(),timezone.utc)
-            if body.get('valid_from') and datetime.fromisoformat(body['valid_from'].replace('Z','+00:00'))>now:reasons.append('NOT_YET_VALID')
-            if body.get('valid_until') and datetime.fromisoformat(body['valid_until'].replace('Z','+00:00'))<=now:reasons.append('EXPIRED')
+            from .retrieval_time import TemporalEligibility
+            body=record['body'];window=TemporalEligibility(self.store.clock())
+            # Check independently: promotion reports both reasons for an
+            # inconsistent interval, unlike retrieval's early exclusion.
+            if body.get('valid_from') and not window.observe({'valid_from':body['valid_from']}):reasons.append('NOT_YET_VALID')
+            if body.get('valid_until') and not window.observe({'valid_until':body['valid_until']}):reasons.append('EXPIRED')
             if rules['require_structured'] and not body.get('subject_id'):reasons.append('STRUCTURE_REQUIRED')
             identities=[]
             for key in sorted({body[k] for k in ('subject_id','object_entity_id') if k in body}):
@@ -171,6 +176,10 @@ class Promotion:
                     if (_source_provenance is not None and len(_source_provenance)<256
                         and (candidate is None or len(candidate['roots'])+len(candidate['ancestor_families'])<=64)):
                         _source_provenance[key]=(reason,candidate)
+                if reason=='MODEL_DERIVED_SOURCE':
+                    # Exact claim authority must never enter the source-only memo.
+                    from .cache_span_eligibility import candidate as span_candidate
+                    reason,candidate=span_candidate(self.store,session,scope_id,record,sid,ver)
                 if reason:
                     excluded.append({'source_id':sid,'reason':reason});continue
                 eligible.append(candidate)
@@ -178,16 +187,27 @@ class Promotion:
             if len(groups)<rules['min_independent_sources']:reasons.append('INDEPENDENT_EVIDENCE_REQUIRED')
             from .promotion_conflicts import PromotionConflicts,REASON
             structural=PromotionConflicts(self.store).check(session,scope_id,record,_source_checks=_source_checks,_policy_snapshot=_policy_snapshot,_structural_rows=_structural_rows)
+            if structural.get('endpoint_identity_review_required'):reasons.append('CANONICAL_IDENTITY_REVIEW_REQUIRED')
             if not structural['complete']:reasons.append('CONFLICT_CHECK_INCOMPLETE')
             elif structural['conflicting_counterpart_count']:reasons.append(REASON)
             return {'assertion_id':assertion_id,'assertion_revision':target,'current_revision':record['current_revision'],'policy_revision':policy['revision'],
-                    'engine':'guarded-promotion-v2','structural_conflicts':structural,'policy_values':rules,'verification_policy_revision':verification_policy['revision'],
+                    'engine':'guarded-promotion-v2','endpoint_reviews':endpoint_reviews,'structural_conflicts':structural,'policy_values':rules,'verification_policy_revision':verification_policy['revision'],
                     'enabled':rules['enabled'],'ready':not reasons,'reasons':sorted(set(reasons)),
                     'review_revision':review['revision'] if review else 0,'effective_min_confidence':threshold,
                     'independent_sources':len(groups),'groups':groups,
                     'eligible_sources':eligible,'excluded_sources':excluded,'identities':identities}
 
     def apply(self,session,scope_id,assertion_id):
+        with self.store.transaction():
+            result=self._apply(session,scope_id,assertion_id)
+            from .endpoint_review_lifecycle import revalidate
+            lifecycle=revalidate(self.store,session,scope_id,assertion_id)
+            if lifecycle['items']:
+                result['endpoint_revalidation']=lifecycle
+                result['report']=self.check(session,scope_id,assertion_id,assertion_revision=result['report']['assertion_revision'])
+            return result
+
+    def _apply(self,session,scope_id,assertion_id):
         with self.store.transaction():
             self.store._authorize(session,scope_id,'accept')
             report=self.check(session,scope_id,assertion_id)
@@ -209,8 +229,11 @@ class Promotion:
             operation='auto-promotion:'+digest([report,action,old['revision'] if old else 0])
             result=self.store.accept(session,scope_id,assertion_id,assertion_revision=target,expected_assertion_revision=report['current_revision'],
                 expected_acceptance_revision=old['revision'] if old else 0,status=action,reason='Versioned automatic promotion policy: '+(','.join(report['reasons']) or 'reviewed independent evidence'),operation_id=operation)
-            self.store.db.execute('INSERT INTO promotion_records VALUES (?,?,?,?,?,?,?,?,?)',
-                (identifier(),scope_id,assertion_id,target,result['acceptance_revision'],action,report['policy_revision'],encode(report),self.store.clock()))
+            record=dict(id=identifier(),scope_id=scope_id,assertion_id=assertion_id,assertion_revision=target,acceptance_revision=result['acceptance_revision'],action=action,policy_revision=report['policy_revision'],report_json=encode(report),created_at=self.store.clock())
+            self.store.db.execute('INSERT INTO promotion_records VALUES (?,?,?,?,?,?,?,?,?)',tuple(record.values()))
+            if action=='accepted':
+                from .promotion_review_binding import bind
+                bind(self.store,session,scope_id,record,report)
             return {'action':action,'acceptance':result,'report':report,'verification':verification}
 
     def dispatch(self,session,scope_id,*,limit=100):
@@ -221,7 +244,7 @@ class Promotion:
             cursor=self.store.db.execute('SELECT last_sequence FROM pipeline_cursors WHERE scope_id=? AND consumer=?',(scope_id,consumer)).fetchone()
             after=cursor[0] if cursor else 0
             events=self.store.db.execute('SELECT sequence,aggregate_type FROM outbox WHERE scope_id=? AND sequence>? ORDER BY sequence LIMIT ?',(scope_id,after,limit)).fetchall()
-            relevant=any(row['aggregate_type'] in ('assertion','acceptance','review','source','predicate_policy','automation_policy') for row in events)
+            relevant=any(row['aggregate_type'] in ('assertion','acceptance','review','source','source_attestation','entity','entity_identity','predicate_policy','automation_policy','migration_quarantine','migration_decision') for row in events)
             job=None
             if events:
                 end=events[-1]['sequence']
@@ -246,15 +269,29 @@ class Promotion:
                         evidence=list(current['evidence'])
                         accepted=self.store.db.execute('SELECT accepted_revision FROM acceptances WHERE scope_id=? AND assertion_id=?',(scope_id,row['id'])).fetchone()
                         if accepted:evidence+=self.store.get_assertion(session,scope_id,row['id'],accepted[0])['evidence']
-                        if not any(payload['source_id']==ref['source_id'] or payload['source_id'] in self.trust.lineage(scope_id,ref['source_id'],ref['source_revision'])['visited'] for ref in evidence):continue
+                        affected=any(payload['source_id']==ref['source_id'] or payload['source_id'] in self.trust.lineage(scope_id,ref['source_id'],ref['source_revision'])['visited'] for ref in evidence)
+                        if not affected:
+                            from .endpoint_review_dependencies import check as check_endpoint_reviews
+                            for version in {current['revision'],accepted[0] if accepted else current['revision']}:
+                                approvals=check_endpoint_reviews(self.store,session,scope_id,row['id'],version)
+                                if any(payload['source_id']==ref['source_id'] or payload['source_id'] in self.trust.lineage(scope_id,ref['source_id'],ref['source_revision'])['visited'] for ref in approvals['review_sources']):
+                                    affected=True;break
+                        if not affected:continue
                     if job['kind']=='promotion.entity':
                         body=self.store.get_assertion(session,scope_id,row['id'])['body']
                         accepted=self.store.db.execute('SELECT accepted_revision FROM acceptances WHERE scope_id=? AND assertion_id=?',(scope_id,row['id'])).fetchone()
                         oldbody={} if not accepted else self.store.get_assertion(session,scope_id,row['id'],accepted[0])['body']
-                        if payload['entity_id'] not in [body.get('subject_id'),body.get('object_entity_id'),oldbody.get('subject_id'),oldbody.get('object_entity_id')]:continue
+                        affected=payload['entity_id'] in [body.get('subject_id'),body.get('object_entity_id'),oldbody.get('subject_id'),oldbody.get('object_entity_id')]
+                        if not affected:
+                            from .endpoint_review_dependencies import check as check_endpoint_reviews
+                            current=self.store.get_assertion(session,scope_id,row['id'])
+                            affected=any(payload['entity_id'] in check_endpoint_reviews(self.store,session,scope_id,row['id'],version)['review_entities'] for version in {current['revision'],accepted[0] if accepted else current['revision']})
+                        if not affected:continue
                     results.append(self.apply(session,scope_id,row['id']))
                 if len(rows)>limit:
                     next_payload={**payload,'after':rows[limit-1]['id']}
                     self.queue._enqueue(scope_id,kind=job['kind'],dedupe_key='promotion-next:'+digest([job['kind'],next_payload,job['input_versions']]),payload=next_payload,input_versions=job['input_versions'])
-                return {'processed':len(rows[:limit]),'actions':[r['action'] for r in results],'verification':[{'assertion_id':r['report']['assertion_id'],**r['verification']} for r in results],'has_more':len(rows)>limit}
+                return {'processed':len(rows[:limit]),'actions':[r['action'] for r in results],'verification':[{'assertion_id':r['report']['assertion_id'],**r['verification']} for r in results],
+                    'endpoint_revalidation':[{'assertion_id':r['report']['assertion_id'],**r['endpoint_revalidation']} for r in results if 'endpoint_revalidation' in r],
+                    'has_more':len(rows)>limit}
             return self.queue.complete(session,scope_id,job['id'],job['fencing_token'],result=payload,effect=effect)

@@ -1,7 +1,7 @@
 """Persistent L1 workbench over existing cache, archive, queue and Skill IDs."""
 import json
-from .core import fail,text,revision,digest,encode
-from .skills import SkillRegistry
+from .core import fail,text,revision,digest,encode,PlatformError
+from .skills import SkillRegistry,BUILTINS
 from .privacy import credential_like
 
 SYSTEM='platform.cache-processing/1'
@@ -67,7 +67,7 @@ class CacheProcessing:
             files=[dict(r) for r in self.store.db.execute('''SELECT d.id,d.profile_id,d.relative_path,d.note_id,b.state
               FROM plugin_documents d JOIN plugin_document_baselines b ON b.document_id=d.id AND b.revision=d.revision
               WHERE d.scope_id=? AND d.cache_id=?''',(scope_id,cache_id))]
-            rows=self.store.db.execute('''SELECT id,kind,state,error_code,attempts,payload_json,result_json,created_at,updated_at
+            rows=self.store.db.execute('''SELECT id,kind,state,error_code,attempts,payload_json,result_json,created_at,updated_at,run_after
               FROM jobs WHERE scope_id=? AND (json_extract(payload_json,'$.cache_id')=? OR
               json_extract(payload_json,'$.source_id') IN (SELECT archived_source_id FROM l1_archives WHERE scope_id=? AND source_id=?))
               ORDER BY created_at DESC,id DESC LIMIT 30''',(scope_id,cache_id,scope_id,head['source_id'])).fetchall()
@@ -126,24 +126,56 @@ class CacheProcessing:
             if head['configuration_managed']:fail('PROFILE_CONFIGURATION','Profile configuration must not be summarized or extracted as working memory.')
             if model['values'] is None:fail('MODEL_UNCONFIGURED','Configure extraction before replacing the working cache.')
             if len(content)>=len(head['content']) or len(content)>head['capacity_chars']:fail('COMPRESSION_CAPACITY','Manual summary must shorten the cache within its capacity.')
+            from .compression_protection import validate_preservation
+            validate_preservation(head['content'],content)
             archive=self.cache.archives.ensure(session,scope_id,head['source_id'],head['source_revision'])
             extracted=self.extraction.enqueue(session,scope_id,source_id=archive,source_revision=1,model_revision=model['revision'])
-            job=self.queue._enqueue(scope_id,kind='memory.manual_summary',dedupe_key='manual-summary:'+digest(operation_id),payload={'cache_id':cache_id,'expected_cache_revision':expected_revision,'summary_digest':digest(content)},input_versions=[{'type':'cache','id':cache_id,'revision':expected_revision}],max_attempts=1)
-            lease=self.queue.claim(session,scope_id,kinds=['memory.manual_summary'],job_id=job['id'])
-            if lease is None:fail('REVISION_CONFLICT','Manual summary task is no longer current.')
-            def effect():
-                result=self.cache._replace(session,scope_id,cache_id,content,expected_revision,reason,operation_id,schedule=False)
-                report={'schema':'seraph.manual-compression/1','executor':'manual','extraction_job_id':extracted['id']}
-                self.store.db.execute('INSERT INTO cache_compressions VALUES (?,?,?,?,?,?,?,?)',(job['id'],scope_id,cache_id,expected_revision,result['revision'],result['source_revision'],archive,encode(report)))
-                return dict(result,origin='manual_summary',archived_source_id=archive,extraction_job_id=extracted['id'])
-            completed=self.queue.complete(session,scope_id,lease['id'],lease['fencing_token'],result={'summary_digest':digest(content)},effect=effect)
-            return {'state':completed['state'],'job_id':job['id'],'cache_revision':expected_revision+1,'extraction_job_id':extracted['id']}
+            candidate=dict(cache_id=cache_id,cache_revision=expected_revision,source_id=head['source_id'],source_revision=head['source_revision'],
+                archived_source_id=archive,model_revision=model['revision'],extraction_job_id=extracted['id'],content=content,
+                summary_digest=digest(content),reason=reason,submitted_by=session.principal_id)
+            job=self.queue._enqueue(scope_id,kind='memory.manual_summary',dedupe_key='manual-summary:'+digest([scope_id,session.principal_id,operation_id]),payload=candidate,
+                input_versions=[{'type':'cache','id':cache_id,'revision':expected_revision},{'type':'source','id':head['source_id'],'revision':head['source_revision']},
+                    {'type':'model_configuration','id':scope_id,'revision':model['revision']}],max_attempts=1)
+            from .compression_dependency import extraction_complete
+            if extraction_complete(extracted):
+                completed=self._run_manual(session,scope_id,job_id=job['id'])
+                state=completed['state']
+            else:state=job['state']
+            return {'state':state,'job_id':job['id'],'cache_revision':expected_revision+1,'extraction_job_id':extracted['id']}
         with self.store.transaction():return self.store._command(session,scope_id,'write',operation_id,'cache.manual_summary',payload,action)
 
+    def _run_manual(self,session,scope_id,*,job_id,lease_seconds=600):
+        with self.store.transaction():
+            for permission in ('read','write','work'):self.store._authorize(session,scope_id,permission)
+            job=self.queue.claim(session,scope_id,kinds=['memory.manual_summary'],job_id=job_id,lease_seconds=lease_seconds)
+            if job is None:return {'state':'idle'}
+            candidate=job['payload']
+            def effect():
+                from .core import Session
+                from .compression_protection import validate_preservation
+                author=Session(candidate['submitted_by'])
+                for permission in ('read','write','work'):self.store._authorize(author,scope_id,permission)
+                head=self.cache.get(session,scope_id,candidate['cache_id'])
+                if head['configuration_managed']:fail('PROFILE_CONFIGURATION','Profile configuration cannot be summarized.')
+                if digest(candidate['content'])!=candidate['summary_digest']:fail('IMPORT_INTEGRITY','Manual candidate fingerprint differs.')
+                if len(candidate['content'])>=len(head['content']) or len(candidate['content'])>head['capacity_chars']:fail('COMPRESSION_CAPACITY','Manual summary must shorten the cache within capacity.')
+                validate_preservation(head['content'],candidate['content'])
+                dependency=self.queue.get(session,scope_id,candidate['extraction_job_id'])
+                from .compression_dependency import extraction_complete
+                if not extraction_complete(dependency):fail('EXTRACTION_INCOMPLETE','Original extraction has no complete persisted report.')
+                result=self.cache._replace(session,scope_id,candidate['cache_id'],candidate['content'],candidate['cache_revision'],candidate['reason'],'manual-apply:'+job['id'],schedule=False)
+                report={'schema':'seraph.manual-compression/1','executor':'manual','extraction_job_id':dependency['id']}
+                self.store.db.execute('INSERT INTO cache_compressions VALUES (?,?,?,?,?,?,?,?)',(job['id'],scope_id,candidate['cache_id'],candidate['cache_revision'],result['revision'],result['source_revision'],candidate['archived_source_id'],encode(report)))
+                return dict(result,origin='manual_summary',archived_source_id=candidate['archived_source_id'],extraction_job_id=dependency['id'])
+            try:return self.queue.complete(session,scope_id,job['id'],job['fencing_token'],result={'summary_digest':candidate['summary_digest']},effect=effect)
+            except PlatformError as error:
+                if error.code=='STALE_LEASE':raise
+                return self.queue.retry(session,scope_id,job['id'],job['fencing_token'],error_code=error.code,retryable=False)
+
     def skill_history(self,session,scope_id,*,skill_id,before_revision=None,limit=25):
-        self.skills.get(session,scope_id,skill_id,published=False)
+        skill_id=self.skills.get(session,scope_id,skill_id,published=False)['skill_id']
         if type(limit) is not int or not 1<=limit<=100:fail('INPUT_INVALID','Use bounded history pages.')
         if before_revision is not None:revision(before_revision)
         rows=self.store.db.execute('SELECT revision,state,release_version,reason,created_at FROM skill_revisions WHERE scope_id=? AND skill_id=? AND revision<? ORDER BY revision DESC LIMIT ?',
                                    (scope_id,skill_id,before_revision or 9223372036854775807,limit+1)).fetchall()
-        return {'items':[dict(r) for r in rows[:limit]],'next_before':rows[limit-1]['revision'] if len(rows)>limit else None,'builtin_available':skill_id in DEFAULTS.values()}
+        return {'items':[dict(r) for r in rows[:limit]],'next_before':rows[limit-1]['revision'] if len(rows)>limit else None,'builtin_available':skill_id in BUILTINS}

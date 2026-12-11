@@ -1,0 +1,18 @@
+READ='evidence_source_adjudication_compensation_preview'
+def schemas(obj):
+ key={'type':'string','minLength':1};rev={'type':'integer','minimum':1};zero={'type':'integer','enum':[0]};sha={'type':'string','pattern':'^[0-9a-f]{64}$'};false={'type':'boolean','enum':[False]};true={'type':'boolean','enum':[True]};boolean={'type':'boolean'};null={'type':'null'};count={'type':'integer','minimum':0}
+ edge=obj({'assertion_id':key,'assertion_revision':rev,'source_id':key,'source_revision':rev,'active_original_roots_before':count,'active_original_roots_after':count,'edge_active_before':boolean,'edge_active_after':boolean,'remaining_attribution_known':{'anyOf':[null,boolean]}})
+ impact=obj({'schema':{'type':'string','enum':['seraph.evidence-inheritance-impact/1']},'scope_id':key,'contribution_id':key,'derived_contributions':count,'edges':{'type':'array','minItems':1,'maxItems':1001,'items':edge},'scan_complete':true,'source_eligibility_checked':false,'runtime_reads_activated':true,'read_only':true,'physical_edges_deleted':zero,'impact_digest':sha,'cross_assertion_descendants':count},optional=('cross_assertion_descendants',))
+ review=obj({'assertion_id':key,'assertion_revision':rev,'review_revision':count,'status':{'type':'string','enum':['unassessed','needs_review','verified','rejected']},'confidence':{'anyOf':[null,{'type':'number','minimum':0,'maximum':1}]},'current_assertion_revision':rev,'selected_review_revision':count})
+ acceptance=obj({'accepted_revision':rev,'revision':rev,'status':{'type':'string','enum':['accepted','disputed','retracted']}})
+ target=obj({'assertion_id':key,'assertion_revision':rev,'current_assertion_revision':rev,'review':review,'acceptance':{'anyOf':[null,acceptance]},'accepted_version_affected':boolean})
+ return {READ:obj({'schema':{'type':'string','enum':['seraph.source-adjudication-compensation-preview/1']},**{k:key for k in ('scope_id','source_review_job_id','extension_id','assertion_id','adoption_id','adjudication_principal_id','contribution_id')},'assertion_revision':rev,'actor_is_original_owner':boolean,**{k:sha for k in ('adjudication_digest','registration_digest','approval_digest','preparation_digest','assessment_digest','cohorts_digest','preview_digest')},'adoption_lifecycle':obj({'revision':count,'state':{'type':'string','enum':['active','paused']},'semantic_digest':{'anyOf':[null,sha]},'history_count':count}),'impact':impact,'targets':{'type':'array','minItems':1,'maxItems':1001,'items':target},'blockers':{'type':'array','minItems':1,'uniqueItems':True,'items':{'type':'string','enum':['COMPENSATION_EXECUTOR_REQUIRED','CROSS_ASSERTION_PROPAGATION_REQUIRED','CANONICAL_REVISION_CHANGED','DECISION_WITHDRAWN']}},'read_only':true,'executable':false,'withdrawal_authorized':false,'physical_edges_deleted':zero,'contributions_withdrawn':zero,'confidence_changed':false,'knowledge_accepted':false,'model_called':false})}
+def consistent(v,args):
+ if args is not None and (v['scope_id'],v['source_review_job_id'])!=(args['scope_id'],args['source_review_job_id']):return False
+ if v['impact']['scope_id']!=v['scope_id'] or v['impact']['contribution_id']!=v['contribution_id'] or len(v['targets'])!=len(v['impact']['edges']):return False
+ if 'COMPENSATION_EXECUTOR_REQUIRED' not in v['blockers']:return False
+ for t,e in zip(v['targets'],v['impact']['edges']):
+  if (t['assertion_id'],t['assertion_revision'])!=(e['assertion_id'],e['assertion_revision']) or (t['review']['assertion_id'],t['review']['assertion_revision'])!=(t['assertion_id'],t['assertion_revision']):return False
+  a=t['acceptance']
+  if t['accepted_version_affected']!=bool(a and a['status']=='accepted' and a['accepted_revision']==t['assertion_revision']):return False
+ return True

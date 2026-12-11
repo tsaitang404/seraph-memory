@@ -1,5 +1,5 @@
 """Append-only command attribution, not exclusive ownership or unlink approval."""
-from .core import digest,fail,revision,text
+from .core import digest,fail,revision,text,PlatformError
 
 
 class EvidenceContributions:
@@ -50,9 +50,11 @@ class EvidenceContributions:
             if not exists:fail('NOT_FOUND','Assertion revision is unavailable.')
             args=(scope_id,assertion_id,assertion_revision)
             rows=self.store.db.execute('''SELECT c.sequence,c.id,c.source_id,c.source_revision,c.origin_kind,c.edge_added,c.created_at,
-                b.job_id AS producer_job_id,b.ordinal AS producer_ordinal,b.kind AS producer_kind,b.decision_revision AS producer_revision,w.contribution_id AS withdrawn
+                b.job_id AS producer_job_id,b.ordinal AS producer_ordinal,b.kind AS producer_kind,b.decision_revision AS producer_revision,w.contribution_id AS withdrawn,coalesce(h.contribution_id,x.contribution_id) AS derivation_id
                 FROM evidence_contributions c LEFT JOIN evidence_producer_bindings b ON b.contribution_id=c.id AND b.scope_id=c.scope_id
                 LEFT JOIN evidence_contribution_withdrawals w ON w.contribution_id=c.id
+                LEFT JOIN evidence_identity_derivations h ON h.contribution_id=c.id AND h.scope_id=c.scope_id
+                LEFT JOIN evidence_coalescence_derivations x ON x.contribution_id=c.id AND x.scope_id=c.scope_id
                 WHERE c.scope_id=? AND c.assertion_id=? AND c.assertion_revision=?
                 AND c.sequence>? ORDER BY c.sequence LIMIT ?''',(*args,after_sequence,limit+1)).fetchall()
             unknown=bool(self.store.db.execute('''SELECT 1 FROM evidence_contributions
@@ -63,13 +65,32 @@ class EvidenceContributions:
                     AND c.assertion_id=e.assertion_id AND c.assertion_revision=e.assertion_revision
                     AND c.source_id=e.source_id AND c.source_revision=e.source_revision) LIMIT 1''',args).fetchone())
             page=rows[:limit]
+            from .evidence_inheritance import _Reader
+            reader=_Reader(self.store,scope_id);inheritance={}
+            for r in page:
+                if r['derivation_id'] is None:inheritance[r['id']]=None;continue
+                metadata=dict(schema='seraph.evidence-contribution-inheritance/1',independent_support_proven=False,source_eligibility_checked=False)
+                try:
+                    state=reader.state(r['id'])
+                    metadata.update(status='verified',original_root_count=len(state['roots']),effective_root_count=len(state['active_roots']),
+                        original_attribution_known=state['attribution_known'],original_assertion_revisions=state['original_assertion_revisions'])
+                    if state.get('derivation_kind')=='coalescence':metadata.update(cross_assertion=True,original_assertion_ids=state['original_assertion_ids'])
+                except PlatformError as error:
+                    metadata.update(status='unproven',reason_code=error.code,original_root_count=None,effective_root_count=None,
+                        original_attribution_known=None,original_assertion_revisions=None)
+                inheritance[r['id']]=metadata
+            described=[v for v in inheritance.values() if v is not None]
             return {'schema':'seraph.evidence-contributions/1','scope_id':scope_id,'assertion_id':assertion_id,'assertion_revision':assertion_revision,
                 'items':[{'sequence':r['sequence'],'contribution_id':r['id'],'source_id':r['source_id'],
                     'source_revision':r['source_revision'],'origin_kind':r['origin_kind'],
                     'attribution_known':r['origin_kind']!='legacy_unknown','withdrawn':r['withdrawn'] is not None,
+                    'inheritance':inheritance[r['id']],
                     'edge_added':None if r['edge_added'] is None else bool(r['edge_added']),'created_at':r['created_at'],
                     'producer':None if r['producer_kind'] is None else {'kind':r['producer_kind'],'job_id':r['producer_job_id'],
                         'ordinal':r['producer_ordinal'],'decision_revision':r['producer_revision'] or None}} for r in page],
                 'has_more':len(rows)>limit,'next_after_sequence':page[-1]['sequence'] if len(rows)>limit else None,
                 'has_unknown_attribution':unknown,'has_unrecorded_evidence':missing,
+                'inheritance_summary':{'coverage':'returned_page_only','verified_items':sum(v['status']=='verified' for v in described),
+                    'unproven_items':sum(v['status']=='unproven' for v in described),
+                    'unknown_original_attribution_on_page':any(v['status']=='verified' and not v['original_attribution_known'] for v in described)},
                 'read_only':True,'withdrawal_available':False,'withdrawal_preview_tool':'evidence_withdrawal_preview','exclusive_ownership_proven':False}

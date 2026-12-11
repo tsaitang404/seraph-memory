@@ -11,18 +11,22 @@ class VerificationDelivery(SessionDelivery):
     Payload contains the bounded proposal and source IDs, never source bodies,
     tokens or credentials. Sending and validating receipts belong to the consumer.
     """
+    REPORT_KIND="verification-report/v1"
+    APPLY_ASSESSMENT=False
+
     def __init__(self,path,client):
         super().__init__(path,client)
-        if self._db.execute("SELECT 1 FROM deliveries WHERE kind!='verification-report/v1' LIMIT 1").fetchone():
+        if self._db.execute("SELECT 1 FROM deliveries WHERE kind!=? LIMIT 1",(self.REPORT_KIND,)).fetchone():
             self.close();raise ClientError('DELIVERY_DATABASE_INVALID')
 
-    @staticmethod
-    def _payload(arguments):
+    @classmethod
+    def _payload(cls,arguments):
         if (not isinstance(arguments,dict) or set(arguments) not in ({'job_id','fencing_token','outcome','confidence','evidence','reason','apply_assessment'},{'job_id','fencing_token','outcome','confidence','evidence','reason','apply_assessment','model_provenance'})
                 or not isinstance(arguments['job_id'],str) or not arguments['job_id'] or len(arguments['job_id'])>200
                 or type(arguments['fencing_token']) is not int or arguments['fencing_token']<1
-                or arguments['apply_assessment'] is not False
+                or arguments['apply_assessment'] is not cls.APPLY_ASSESSMENT
                 or arguments['outcome'] not in ('verified','rejected','uncertain')
+                or (cls.APPLY_ASSESSMENT and arguments['outcome']=='uncertain')
                 or type(arguments['confidence']) not in (float,int) or not math.isfinite(arguments['confidence']) or not 0<=arguments['confidence']<=1
                 or not isinstance(arguments['reason'],str) or not arguments['reason'].strip() or len(arguments['reason'])>2000
                 or arguments['reason']!=arguments['reason'].strip() or credential_like(arguments['reason'])
@@ -52,9 +56,9 @@ class VerificationDelivery(SessionDelivery):
                 if any(row[0]!=key for row in existing):raise ClientError('DELIVERY_PENDING_REPORT')
                 row=self._db.execute('SELECT payload_hash,kind,receipt FROM deliveries WHERE operation_id=?',(key,)).fetchone()
                 digest=hashlib.sha256(payload.encode()).hexdigest()
-                if row and row[:2]!=(digest,'verification-report/v1'):raise ClientError('DELIVERY_OPERATION_REUSED')
+                if row and row[:2]!=(digest,self.REPORT_KIND):raise ClientError('DELIVERY_OPERATION_REUSED')
                 if row and row[2] is not None:raise ClientError('DELIVERY_REPORT_RETIRED')
-                if not row:self._db.execute("INSERT INTO deliveries(operation_id,payload,payload_hash,kind) VALUES (?,?,?,'verification-report/v1')",(key,payload,digest))
+                if not row:self._db.execute("INSERT INTO deliveries(operation_id,payload,payload_hash,kind) VALUES (?,?,?,?)",(key,payload,digest,self.REPORT_KIND))
                 self._db.commit()
             except Exception:self._db.rollback();raise
         return key
@@ -74,8 +78,8 @@ class VerificationDelivery(SessionDelivery):
 
     def acknowledge(self,arguments,receipt):
         if (not isinstance(receipt,dict) or set(receipt)!={'state','job_id','job_state','assessment_applied'}
-                or receipt.get('job_id')!=arguments.get('job_id') or receipt.get('assessment_applied') is not False
-                or (receipt.get('state'),receipt.get('job_state')) not in (('reported','succeeded'),('superseded','superseded'))):
+                or receipt.get('job_id')!=arguments.get('job_id') or receipt.get('assessment_applied') is not (self.APPLY_ASSESSMENT and receipt.get('state')=='reported')
+                or (receipt.get('state'),receipt.get('job_state')) not in (('reported','succeeded'),('superseded','superseded'),('retired','resumed'))):
             raise ClientError('DELIVERY_ARGUMENTS_INVALID')
         self._record(arguments,receipt)
 
@@ -107,3 +111,9 @@ class VerificationDelivery(SessionDelivery):
     def enqueue(self,*args,**kwargs):raise ClientError('DELIVERY_ARGUMENTS_INVALID')
     def enqueue_snapshot(self,*args,**kwargs):raise ClientError('DELIVERY_ARGUMENTS_INVALID')
     def deliver(self,*args,**kwargs):raise ClientError('DELIVERY_CONSUMER_REQUIRED')
+
+
+class AdjudicationDelivery(VerificationDelivery):
+    """Separate explicitly privileged journal; never reuse a proposal journal."""
+    REPORT_KIND='adjudication-report/v1'
+    APPLY_ASSESSMENT=True

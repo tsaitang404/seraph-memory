@@ -1,3 +1,4 @@
+from test_schema_fixture import assert_current_schema
 from test_schema_fixture import without_context_pins_schema
 """Explicit reviewed decisions, original reports intact, no automatic trust."""
 import sqlite3,unittest
@@ -93,7 +94,7 @@ class ExtractionResolutionTests(unittest.TestCase):
         finally:db.close()
         upgraded=PlatformStore(path)
         try:
-            self.assertEqual(upgraded.SCHEMA_VERSION,'64')
+            assert_current_schema(self,upgraded)
             self.assertEqual(upgraded.db.execute('SELECT count(*) FROM extraction_review_resolutions').fetchone()[0],0)
             self.assertTrue(upgraded.db.execute('SELECT 1 FROM jobs WHERE id=?',(self.job['id'],)).fetchone())
         finally:upgraded.close()

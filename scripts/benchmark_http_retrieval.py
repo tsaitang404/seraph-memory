@@ -36,7 +36,8 @@ def summarize(outcomes):
             'status_counts':dict(Counter(str(item['status']) for item in outcomes)),
             'error_counts':dict(Counter(item['error_code'] for item in outcomes if not item['matches_canonical']))}
 
-def run(rows,entities,readers,repeats,cases,diagnostics=False,candidate_index=False,retrieval_slots=0,execution_slots=0,l2_result_projection=False,source_updates=False,prepared_bodies=False,prepared_evidence=False,rotate_source_updates=False,l2_source_refresh=False):
+def run(rows,entities,readers,repeats,cases,diagnostics=False,candidate_index=False,retrieval_slots=0,execution_slots=0,l2_result_projection=False,source_updates=False,prepared_bodies=False,prepared_evidence=False,rotate_source_updates=False,l2_source_refresh=False,coalesce_pending_reads=False):
+    if coalesce_pending_reads and (not l2_source_refresh or execution_slots<1):raise ValueError('Pending sharing requires source refresh and positive execution slots.')
     if l2_source_refresh and (candidate_index or l2_result_projection):raise ValueError('Source refresh requires its exclusive native path.')
     if prepared_evidence and not prepared_bodies:raise ValueError('Prepared evidence requires prepared bodies.')
     if rotate_source_updates and (not source_updates or repeats*len(cases)>(rows+99)//100):raise ValueError('Rotating updates require enough distinct synthetic sources and source updates enabled.')
@@ -125,7 +126,7 @@ def run(rows,entities,readers,repeats,cases,diagnostics=False,candidate_index=Fa
                         probes.enter_context(patch.object(target,'capture',staticmethod(measure(target.capture,label))))
                     for name,label in (('observe','encoded_block_facts'),('finish','encoded_facts_binding')):
                         probes.enter_context(patch.object(EncodedBlockFacts,name,measure(getattr(EncodedBlockFacts,name),label)))
-            service=ToolService(store,[credential],read_connections=readers,lexical_index_enabled=candidate_index,read_execution_slots=execution_slots,l2_result_projection=l2_result_projection,prepared_bodies=prepared_bodies,l2_source_refresh=l2_source_refresh)
+            service=ToolService(store,[credential],read_connections=readers,lexical_index_enabled=candidate_index,read_execution_slots=execution_slots,l2_result_projection=l2_result_projection,prepared_bodies=prepared_bodies,l2_source_refresh=l2_source_refresh,coalesce_pending_reads=coalesce_pending_reads)
             server=local_server(service);thread=Thread(target=server.serve_forever,kwargs={'poll_interval':.01},daemon=True);thread.start()
             def request(label,barrier=None,authorized=True):
                 connection=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=180)
@@ -192,7 +193,7 @@ def run(rows,entities,readers,repeats,cases,diagnostics=False,candidate_index=Fa
             assert store.db.total_changes==changes and inventory(store)==before
             return {'schema':'seraph.http-capacity/1','synthetic_seed':{'wall_ms':seed_wall_ms,'assertion_batch_size':1000,'assertion_transaction_batches':(rows+999)//1000,'native_commands_used':True},'rows':rows,'entities':entities,'readers':readers,'repeats':repeats,
                     'read_execution_slots':execution_slots,'retrieval_slots_experiment':retrieval_slots,'observed_retrieval_peak':gate_state['peak'] if retrieval_slots else None,
-                    'transport':'authenticated-loopback-http','corpus':'synthetic-manual-L3','candidate_index_enabled':candidate_index,'l2_result_projection_enabled':l2_result_projection,'projection_statistics':projection_statistics,'l2_source_refresh_enabled':l2_source_refresh,'source_refresh_statistics':source_refresh_statistics,'prepared_evidence_enabled':prepared_evidence,'prepared_evidence_index_audit':evidence_audit,'prepared_bodies_enabled':prepared_bodies,'prepared_body_index_audit':prepared_audit,'cold_latency_measured':l2_result_projection or prepared_bodies or l2_source_refresh,'source_updates_between_rounds':source_updates,'rotating_distinct_sources':rotate_source_updates,'synthetic_mutations':mutation_count,
+                    'coalesce_pending_reads':coalesce_pending_reads,'transport':'authenticated-loopback-http','corpus':'synthetic-manual-L3','candidate_index_enabled':candidate_index,'l2_result_projection_enabled':l2_result_projection,'projection_statistics':projection_statistics,'l2_source_refresh_enabled':l2_source_refresh,'source_refresh_statistics':source_refresh_statistics,'prepared_evidence_enabled':prepared_evidence,'prepared_evidence_index_audit':evidence_audit,'prepared_bodies_enabled':prepared_bodies,'prepared_body_index_audit':prepared_audit,'cold_latency_measured':l2_result_projection or prepared_bodies or l2_source_refresh,'source_updates_between_rounds':source_updates,'rotating_distinct_sources':rotate_source_updates,'synthetic_mutations':mutation_count,
                     'unauthenticated_rejected':True,'all_responses_match_canonical':all(case['failed_samples']==0 and case['warmup_failed_samples']==0 and (case['cold_read'] is None or case['cold_read']['matches_canonical']) for case in result.values()),'inventory_unchanged':inventory(store)==initial_inventory,'inventory_unchanged_during_reads':True,'database_writes_during_reads':0,
                     'real_model_called':False,'production_changed':False,'results':result,'capacity_gate_passed':False,
                     'diagnostics':{'enabled':diagnostics,'includes_warmups':True,'nested_phases_not_additive':True,
@@ -222,7 +223,9 @@ def main():
     parser.add_argument('--l2-source-refresh',action='store_true',help='Experimental exclusive native-reader source refresh; measures first request and state budgets, not enabled in service defaults.')
     parser.add_argument('--source-updates-between-rounds',action='store_true',help='Revise only the synthetic source before each measured round and recheck canonical results; these are not concurrent writes.')
     parser.add_argument('--rotate-source-updates',action='store_true',help='Use a different synthetic source each measured round; requires enough sources and --source-updates-between-rounds. Still not concurrent writes.')
+    parser.add_argument('--coalesce-pending-reads',action='store_true',help='Opt in native pending-only L2 sharing; L3 remains independent. Requires source refresh and positive execution slots.')
     args=parser.parse_args();cases=args.cases.split(',');output=args.output.resolve()
+    if args.coalesce_pending_reads and (not args.l2_source_refresh or args.execution_slots<1):parser.error('Pending sharing requires source refresh and positive execution slots.')
     if args.l2_source_refresh and (args.candidate_index or args.l2_result_projection):parser.error('--l2-source-refresh cannot combine with candidate index or the legacy projection.')
     if args.prepared_evidence and not args.prepared_bodies:parser.error('--prepared-evidence requires --prepared-bodies.')
     if not 10<=args.rows<=100000 or not 1<=args.entities<=min(args.rows,10000):parser.error('Use 10..100000 rows and 1..min(rows,10000) entities.')
@@ -234,7 +237,7 @@ def main():
     if not output.is_relative_to(ROOT/'artifacts/retrieval-capacity') or output.exists() or not output.parent.is_dir():parser.error('Use a new report in artifacts/retrieval-capacity.')
     source_before={str(path.relative_to(ROOT)):hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted((ROOT/'seraph_platform').iterdir()) if path.suffix in ('.py','.sql')}
     script_before=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-    report=run(args.rows,args.entities,args.readers,args.repeats,cases,args.diagnostics,args.candidate_index,args.retrieval_slots,args.execution_slots,args.l2_result_projection,args.source_updates_between_rounds,args.prepared_bodies,args.prepared_evidence,args.rotate_source_updates,args.l2_source_refresh)
+    report=run(args.rows,args.entities,args.readers,args.repeats,cases,args.diagnostics,args.candidate_index,args.retrieval_slots,args.execution_slots,args.l2_result_projection,args.source_updates_between_rounds,args.prepared_bodies,args.prepared_evidence,args.rotate_source_updates,args.l2_source_refresh,args.coalesce_pending_reads)
     report['script_sha256']=script_before
     report['script_unchanged']=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()==script_before
     report['source_sha256']=source_before

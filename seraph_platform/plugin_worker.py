@@ -40,7 +40,7 @@ class NativePluginWorker:
             maximum=self.store.db.execute('SELECT COALESCE(MAX(sequence),0) FROM outbox WHERE scope_id=?',(scope,)).fetchone()[0]
             cursor=self._state(scope,key,None);pending=list(dict.fromkeys([*self._state(scope,kind+'_inflight',[]),*self._state(scope,pending_key,[])]))
             if cursor is None:cursor=maximum
-            events=self.store.db.execute("SELECT * FROM outbox WHERE scope_id=? AND sequence>? AND sequence<=? AND event_type IN ('source.recorded','entity.updated','entity.type_changed','assertion.created','assertion.updated','acceptance.changed','profile.file_created','profile.file_updated') ORDER BY sequence LIMIT 1000",(scope,cursor,maximum)).fetchall()
+            events=self.store.db.execute("SELECT * FROM outbox WHERE scope_id=? AND sequence>? AND sequence<=? AND event_type IN ('source.recorded','entity.updated','entity.type_changed','entity.identity_changed','trilium.identity_review_confirmed','assertion.created','assertion.updated','acceptance.changed','profile.file_created','profile.file_updated') ORDER BY sequence LIMIT 1000",(scope,cursor,maximum)).fetchall()
             candidates=[]
             for event in events:
                 identity=event['aggregate_id']
@@ -52,7 +52,15 @@ class NativePluginWorker:
                     candidates.extend(r[0] for r in self.store.db.execute('SELECT DISTINCT m.id FROM '+table+''' m JOIN legacy_http_revisions r
                         ON r.scope_id=m.scope_id AND r.note_id=m.note_id WHERE m.scope_id=? AND r.source_id=? AND r.source_revision=?''',(scope,identity,event['aggregate_revision'])))
                 elif kind=='graph':
-                    if event['event_type'].startswith('entity.'):
+                    if event['event_type']=='trilium.identity_review_confirmed':
+                        from .plugin_identity import reviewed_entities
+                        ids=sorted(reviewed_entities(self.store,scope,event['event_id']))
+                        candidates.extend(r[0] for r in self.store.db.execute('SELECT id FROM trilium_sync_maps WHERE scope_id=? AND entity_id IN (SELECT value FROM json_each(?))',(scope,encode(ids))))
+                    elif event['event_type']=='entity.identity_changed':
+                        from .plugin_identity import affected_entities
+                        ids=sorted(affected_entities(self.store,scope,event['event_id']))
+                        candidates.extend(r[0] for r in self.store.db.execute('SELECT id FROM trilium_sync_maps WHERE scope_id=? AND entity_id IN (SELECT value FROM json_each(?))',(scope,encode(ids))))
+                    elif event['event_type'].startswith('entity.'):
                         candidates.extend(r[0] for r in self.store.db.execute('SELECT id FROM trilium_sync_maps WHERE scope_id=? AND entity_id=?',(scope,identity)))
                     else:
                         candidates.extend(r[0] for r in self.store.db.execute("""SELECT DISTINCT m.id FROM trilium_sync_maps m JOIN assertion_revisions r
@@ -132,7 +140,9 @@ class NativePluginWorker:
         ready=self._priority(session,scope,'graph',limit=limit)
         for key in dict.fromkeys([*ready,*self._page(session,scope,'trilium_sync_maps','graph_cursor',limit)]):
             try:
-                current=mapping.get(session,scope,mapping_id=key);config=registry.get(session,scope,instance_id=current['instance_id'])
+                current=mapping.get(session,scope,mapping_id=key)
+                if current.get('sync_write_blocked'):raise PlatformError('TRILIUM_IDENTITY_REVIEW_REQUIRED','Review merged note identity before plugin synchronization.')
+                config=registry.get(session,scope,instance_id=current['instance_id'])
                 destination(session,scope,current,config)
                 # Stable operation receipts avoid duplicate plan journals on idle polls.
                 client=TriliumConnector(config['values']['endpoint'],current['instance_id'],config['values']['credential_ref'],resolve,timeout=15)

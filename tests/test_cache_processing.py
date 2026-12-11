@@ -17,6 +17,9 @@ class ProcessingTests(CacheTests):
     def summary(self,key,**overrides):
         args=dict(cache_id=key,content='Keep decision.',expected_revision=1,expected_processing_revision=1,expected_model_revision=1,reason='Human summary',operation_id='manual-summary')
         args.update(overrides)
+        if self.cache.get(self.agent,self.scope,key)['revision']==args['expected_revision']:
+            self.processing.enqueue(self.agent,self.scope,cache_id=key,action='extract',expected_revision=args['expected_revision'],expected_processing_revision=args['expected_processing_revision'],expected_model_revision=args['expected_model_revision'],operation_id='prepare-'+args['operation_id'])
+            self.extract_pending()
         return self.processing.manual_summary(self.agent,self.scope,**args)
 
     def test_manual_summary_atomic_history_and_derived_restore(self):
@@ -43,7 +46,9 @@ class ProcessingTests(CacheTests):
         self.assertEqual(after['content_origin'],'manual_summary')
 
     def test_summary_failure_rolls_back_archive_jobs_and_content(self):
-        key=self.make();before=self.store.db.execute('SELECT COUNT(*) FROM jobs').fetchone()[0]
+        key=self.make()
+        self.processing.enqueue(self.agent,self.scope,cache_id=key,action='extract',expected_revision=1,expected_processing_revision=1,expected_model_revision=1,operation_id='prepare-manual-summary')
+        self.extract_pending();before=self.store.db.execute('SELECT COUNT(*) FROM jobs').fetchone()[0]
         self.store.db.execute("CREATE TRIGGER fail_manual BEFORE UPDATE OF state ON jobs WHEN NEW.kind='memory.manual_summary' AND NEW.state='succeeded' BEGIN SELECT RAISE(ABORT,'synthetic'); END")
         with self.assertRaises(sqlite3.IntegrityError):self.summary(key)
         self.assertEqual(self.cache.get(self.agent,self.scope,key)['revision'],1)

@@ -39,7 +39,10 @@ class OrdinaryMutationCheckpoint:
             schema=[tuple(row) for row in store.db.execute('SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name')]
             encoded=json.dumps(schema,ensure_ascii=False,separators=(',',':'),allow_nan=False).encode('utf-8')
             if len(encoded)>max_schema_bytes:return None
-            first,last,count=store.db.execute('SELECT min(sequence),max(sequence),count(*) FROM read_mutation_events').fetchone()
+            # One statement, same snapshot and complete count. Separate scalar
+            # aggregates permit SQLite's endpoint/Count opcodes; combining all
+            # three aggregates forces a row-by-row journal scan.
+            first,last,count=store.db.execute('SELECT (SELECT min(sequence) FROM read_mutation_events),(SELECT max(sequence) FROM read_mutation_events),(SELECT count(*) FROM read_mutation_events)').fetchone()
             if count==0:first=last=0
             if (type(first) is not int or type(last) is not int or count>RETENTION_EVENTS
                 or (count and (first<1 or last-first+1!=count))):return None

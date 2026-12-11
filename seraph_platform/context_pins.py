@@ -29,7 +29,8 @@ class ContextPins:
             return {'schema':'seraph.context-pins/1','scope_id':scope_id,'revision':selected['revision'],
                 'references':selected['references'],'items':[{
                     'reference':{'assertion_id':r['assertion_id'],'assertion_revision':r['revision'],'acceptance_revision':r['acceptance_revision']},
-                    'text':r['body']['text'],'confidence':r['confidence'],'current_revision':r['current_revision']
+                    'text':r['body']['text'],'confidence':r['confidence'],'current_revision':r['current_revision'],
+                    **({'entity_resolution':r['entity_resolution'],'requires_identity_review':True} if r.get('requires_identity_review') else {})
                 } for r in resolved['items']],'omitted':resolved['omitted'],
                 'read_only':True,'current_eligibility_checked':True,'knowledge_changed':False,'host_files_changed':False}
 
@@ -70,4 +71,6 @@ class ContextPins:
                 item=self._eligible(session,scope_id,ref)
                 if item is None:omitted.append({'section':'L3','ref':{'assertion_id':ref['assertion_id'],'revision':ref['assertion_revision']},'reason':'PIN_STALE_OR_UNAVAILABLE'})
                 else:items.append(item)
+            from .retrieval_identity import annotate_page
+            items=annotate_page(self.store,scope_id,items,session=session)
             return {'revision':selected['revision'],'items':items,'omitted':omitted,'current_eligibility_checked':True}

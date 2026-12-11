@@ -23,7 +23,7 @@ class LexicalRecoveryTests(unittest.TestCase):
     def snapshot(self,*,include_mutation_log=True):
         db=self.h.store.db
         tables=[row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'lexical_%'")]
-        return {name:sorted(repr(tuple(row)) for row in db.execute('SELECT * FROM "'+name+'"')) for name in tables if include_mutation_log or name!='read_mutation_events'}
+        return {name:sorted(repr(tuple(row)) for row in db.execute('SELECT * FROM "'+name+'"')) for name in tables if include_mutation_log or name not in ('read_mutation_events','scope_mutation_epochs')}
 
     def assert_unrecovered(self):
         h=self.h

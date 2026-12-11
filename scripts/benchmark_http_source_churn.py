@@ -3,17 +3,18 @@
 import argparse,base64,hashlib,http.client,importlib.util,json,secrets,sqlite3,sys,tempfile,time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing,nullcontext
 from pathlib import Path
 from threading import Barrier,Event,Lock,Thread,local
 from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT))
+from scripts.read_coalescing_observer import CoalescingReadObserver,HEADER
 from seraph_platform import PlatformStore,Session
 from seraph_platform.retrieval import Retrieval,results_digest
 from seraph_platform.service import Credential,ToolService,local_server
 spec=importlib.util.spec_from_file_location('source_churn_helpers',ROOT/'scripts/benchmark_http_retrieval.py')
 helpers=importlib.util.module_from_spec(spec);spec.loader.exec_module(helpers)
-WRITER_TABLES=frozenset(('sources','source_revisions','outbox','operations','read_mutation_events','sqlite_sequence'))
+WRITER_TABLES=frozenset(('sources','source_revisions','outbox','operations','read_mutation_events','sqlite_sequence','scope_mutation_epochs'))
 IGNORED_ORACLE_COLUMNS={'source_revisions':{'recorded_at'},'outbox':{'event_id','created_at'},'operations':{'created_at'}}
 
 
@@ -23,9 +24,9 @@ def normalized_writer_rows(store,table):
     return helpers.digest(sorted([list(row) for row in store.db.execute(sql)],key=repr))
 
 
-def run(rows,entities,readers,requests,updates,interval_ms,execution_slots,unreferenced_updates=False):
+def run(rows,entities,readers,requests,updates,interval_ms,execution_slots,unreferenced_updates=False,coalesce_pending_reads=False):
     if (not 100<=rows<=100000 or not 1<=entities<=10000 or not 1<=readers<=10 or not 1<=requests<=20
-        or type(unreferenced_updates) is not bool
+        or type(unreferenced_updates) is not bool or type(coalesce_pending_reads) is not bool or (coalesce_pending_reads and execution_slots<1)
         or not 2<=updates<=(20 if unreferenced_updates else min(20,(rows+99)//100)) or not 1<=interval_ms<=5000 or not 0<=execution_slots<=readers):
         raise ValueError('Use bounded synthetic churn parameters.')
     scratch=ROOT/'artifacts/packaging/tmp';scratch.mkdir(parents=True,exist_ok=True)
@@ -67,12 +68,16 @@ def run(rows,entities,readers,requests,updates,interval_ms,execution_slots,unref
                            if answer['next_cursor'] else results_digest(answer['items'])) for stage,answer in expected.values()}
             token=secrets.token_urlsafe(32)
             credential=Credential(hashlib.sha256(token.encode()).hexdigest(),agent.principal_id,frozenset({scope}),store.clock()+900,frozenset({'read'}))
-            service=ToolService(store,[credential],read_connections=readers,read_execution_slots=execution_slots,prepared_bodies=True,l2_source_refresh=True)
-            server=local_server(service);server_thread=Thread(target=server.serve_forever,kwargs={'poll_interval':.01},daemon=True);server_thread.start()
+            service=ToolService(store,[credential],read_connections=readers,read_execution_slots=execution_slots,prepared_bodies=True,l2_source_refresh=True,coalesce_pending_reads=coalesce_pending_reads)
+            server=local_server(service);observer=CoalescingReadObserver(service.read_pool,server,expected) if coalesce_pending_reads else None;trace_counter=[0]
+            server_thread=Thread(target=server.serve_forever,kwargs={'poll_interval':.01},daemon=True);server_thread.start()
             def request(authorized=True):
                 started=time.perf_counter_ns();connection=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=30)
                 try:
-                    headers={'Content-Type':'application/json'}
+                    with lock:
+                        trace_counter[0]+=1;trace=trace_counter[0]
+                    measured=observer is not None and observer.active
+                    headers={'Content-Type':'application/json',HEADER:str(trace)}
                     if authorized:headers['Authorization']='Bearer '+token
                     connection.request('POST','/v1/tools/call',json.dumps({'name':'memory_search','arguments':{'scope_id':scope,'query':'synthetic','limit':10}}),headers)
                     response=connection.getresponse();body=json.loads(response.read());elapsed=(time.perf_counter_ns()-started)/1e6
@@ -82,6 +87,7 @@ def run(rows,entities,readers,requests,updates,interval_ms,execution_slots,unref
                     watermark=result.get('watermark') if isinstance(result,dict) else None
                     entry=expected.get(watermark) if type(watermark) is int else None
                     match=response.status==200 and entry is not None and result==entry[1]
+                    if measured:match=observer.check_client(trace,response.status,body) and match
                     code=body.get('error','RESPONSE_MISMATCH') if isinstance(body,dict) else 'RESPONSE_MISMATCH'
                     if not isinstance(code,str) or not code or len(code)>100 or any(c not in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ_' for c in code):code='RESPONSE_MISMATCH'
                     return {'elapsed_ms':elapsed,'status':response.status,'matches_canonical':match,'error_code':None if match else code,'snapshot_stage':entry[0] if entry else None}
@@ -98,7 +104,7 @@ def run(rows,entities,readers,requests,updates,interval_ms,execution_slots,unref
                     warm_barrier.wait(timeout=30)
                 return native_call(api,*args,**kwargs)
             warm_started=time.perf_counter_ns()
-            with patch.object(ToolService,'call',new=warming),ThreadPoolExecutor(max_workers=prewarm_width) as executor:
+            with patch.object(service.read_pool,'_coalescer',None),patch.object(ToolService,'call',new=warming),ThreadPoolExecutor(max_workers=prewarm_width) as executor:
                 prewarm=[future.result() for future in [executor.submit(request) for _ in range(prewarm_width)]]
             warm_ms=(time.perf_counter_ns()-warm_started)/1e6
             assert len(warm_seen)==prewarm_width and all(item['matches_canonical'] for item in prewarm)
@@ -138,6 +144,7 @@ def run(rows,entities,readers,requests,updates,interval_ms,execution_slots,unref
                 try:
                     watermark=api.store.db.execute('SELECT COALESCE(MAX(sequence),0) FROM outbox WHERE scope_id=?',(scope,)).fetchone()[0]
                     snapshot=expected.get(watermark)
+                    if observer is not None:observer.snapshot(api,*args,watermark=watermark,**kwargs)
                     with lock:
                         state['snapshot_checks']+=1;snapshot_stages[str(snapshot[0] if snapshot else None)]+=1
                     if gate:
@@ -160,7 +167,7 @@ def run(rows,entities,readers,requests,updates,interval_ms,execution_slots,unref
                     if time.perf_counter()-started_run[0]>180:break
                     outcomes.append(request())
                 return outcomes
-            with patch.object(service.read_pool,'_execution',TimedExecution() if execution is not None else None),patch.object(ToolService,'call',new=observed),ThreadPoolExecutor(max_workers=readers) as executor:
+            with (observer.observe() if observer is not None else nullcontext()),patch.object(service.read_pool,'_execution',TimedExecution() if execution is not None else None),patch.object(ToolService,'call',new=observed),ThreadPoolExecutor(max_workers=readers) as executor:
                 futures=[executor.submit(client) for _ in range(readers)]
                 started_run[0]=time.perf_counter();barrier.wait(10);writer_start.set()
                 outcomes=[outcome for future in futures for outcome in future.result()]
@@ -174,10 +181,17 @@ def run(rows,entities,readers,requests,updates,interval_ms,execution_slots,unref
             idle=service.read_pool._idle
             reader_writes=sum(reader.db.total_changes for reader,_ in idle);assert reader_writes==0 and store.db.total_changes==baseline_changes
             stats=[child.retrieval._source_refresh.statistics() for _,child in idle]
+            coalescing=observer.report() if observer is not None else None
+            snapshot_valid=(state['snapshot_checks']==len(outcomes)) if observer is None else (
+                state['snapshot_checks']==coalescing['native_executions']>0
+                and coalescing['requests_observed']==coalescing['response_checks']==len(outcomes)
+                and coalescing['validation_errors']==0
+                and coalescing['response_stage_counts']==dict(Counter(str(item['snapshot_stage']) for item in outcomes)))
             success=(len(outcomes)==readers*requests and all(item['matches_canonical'] for item in outcomes) and latest
                      and len(commits)==updates and state['writer_error'] is None and state['overlap_commits']>0 and unrelated and writer_equal
-                     and state['snapshot_checks']==len(outcomes) and state['snapshot_errors']==0)
+                     and snapshot_valid and state['snapshot_errors']==0)
             return {'schema':'seraph.http-source-churn/1','rows':rows,'entities':entities,'clients':readers,'execution_slots':execution_slots,
+                    'coalesce_pending_reads':coalesce_pending_reads,'coalescing_provenance':coalescing,
                     'unreferenced_source_updates':unreferenced_updates,'oracle_result_totals':oracle_totals,'oracle_result_digests':oracle_digests,
                     'requests_per_client':requests,'prewarmed_connections':len(warm_seen),'prewarm_elapsed_ms':warm_ms,'prewarm_all_canonical':True,'updates_planned':updates,'writer_min_delay_ms':interval_ms,'writer_commits':commits,
                     'commits_overlapping_active_read_snapshots':state['overlap_commits'],'sustained_overlap_observed':state['overlap_commits']>=2,
@@ -207,15 +221,18 @@ def main():
     for name,default in (('rows',1000),('entities',100),('readers',2),('requests',6),('updates',5),('interval-ms',100),('execution-slots',1)):
         parser.add_argument('--'+name,type=int,default=default)
     parser.add_argument('--unreferenced-source-updates',action='store_true',help='Revise one synthetic source with no assertion dependencies; data stays identical, watermarks must advance.')
+    parser.add_argument('--coalesce-pending-reads',action='store_true',help='Verify optional pending read sharing with independent per-response snapshot provenance.')
     parser.add_argument('--output',type=Path,required=True);args=parser.parse_args();output=args.output.resolve()
     if (not 100<=args.rows<=100000 or not 1<=args.entities<=10000 or not 1<=args.readers<=10 or not 1<=args.requests<=20
-        or not 2<=args.updates<=(20 if args.unreferenced_source_updates else min(20,(args.rows+99)//100)) or not 1<=args.interval_ms<=5000 or not 0<=args.execution_slots<=args.readers):parser.error('Use bounded synthetic churn parameters.')
+        or (args.coalesce_pending_reads and args.execution_slots<1) or not 2<=args.updates<=(20 if args.unreferenced_source_updates else min(20,(args.rows+99)//100)) or not 1<=args.interval_ms<=5000 or not 0<=args.execution_slots<=args.readers):parser.error('Use bounded synthetic churn parameters.')
     if not output.is_relative_to(ROOT/'artifacts/retrieval-capacity') or output.exists() or not output.parent.is_dir():parser.error('Use a new report under artifacts/retrieval-capacity.')
     source={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted((ROOT/'seraph_platform').iterdir()) if p.suffix in ('.py','.sql')}
     script_hash=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    observer_hash=hashlib.sha256((ROOT/'scripts/read_coalescing_observer.py').read_bytes()).hexdigest()
     helper_hash=hashlib.sha256((ROOT/'scripts/benchmark_http_retrieval.py').read_bytes()).hexdigest()
-    report=run(args.rows,args.entities,args.readers,args.requests,args.updates,args.interval_ms,args.execution_slots,args.unreferenced_source_updates)
+    report=run(args.rows,args.entities,args.readers,args.requests,args.updates,args.interval_ms,args.execution_slots,args.unreferenced_source_updates,args.coalesce_pending_reads)
     report['source_sha256']=source;report['source_unchanged']=source=={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted((ROOT/'seraph_platform').iterdir()) if p.suffix in ('.py','.sql')}
+    report['observer_sha256']=observer_hash;report['observer_unchanged']=hashlib.sha256((ROOT/'scripts/read_coalescing_observer.py').read_bytes()).hexdigest()==observer_hash
     report['script_sha256']=script_hash;report['script_unchanged']=hashlib.sha256(Path(__file__).read_bytes()).hexdigest()==script_hash
     report['helper_script_sha256']=helper_hash;report['helper_script_unchanged']=hashlib.sha256((ROOT/'scripts/benchmark_http_retrieval.py').read_bytes()).hexdigest()==helper_hash
     with output.open('x') as stream:json.dump(report,stream,ensure_ascii=False,indent=2);stream.write('\n')

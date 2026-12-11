@@ -14,12 +14,12 @@ API_VERSION=1
 EVENT_CAPABILITIES={
  'skill.published':'repository.read',
  'profile.file_created':'files.read','profile.file_updated':'files.read',
- 'entity.updated':'graph.sync','entity.type_changed':'graph.sync',
+ 'entity.updated':'graph.sync','entity.type_changed':'graph.sync','entity.identity_changed':'graph.sync',
  'assertion.created':'graph.sync','assertion.updated':'graph.sync','acceptance.changed':'graph.sync',
 }
 CORE_CAPABILITIES={
  'skill.export':'repository.read',
- 'entity.get':'graph.sync','assertion.get':'graph.sync',
+ 'entity.get':'graph.sync','entity.resolve':'graph.sync','assertion.get':'graph.sync',
 }
 
 
@@ -63,7 +63,11 @@ class PluginBinding:
         with self._store.transaction():
             self.check(capability)
             from .skill_git import SkillGit
-            methods={'skill.export':SkillGit(self._store).export,'entity.get':self._store.get_entity,'assertion.get':self._store.get_assertion}
+            def resolve_entity(session,scope,*,entity_id):
+                from .entity_redirects import EntityRedirects
+                self._store._authorize(session,scope,'read')
+                return EntityRedirects(self._store)._resolve_in_snapshot(scope,text(entity_id,'entity_id'))
+            methods={'entity.resolve':resolve_entity,'skill.export':SkillGit(self._store).export,'entity.get':self._store.get_entity,'assertion.get':self._store.get_assertion}
             import inspect
             try:inspect.signature(methods[name]).bind(self._session,self._scope,**arguments)
             except TypeError:fail('PLUGIN_SDK_COMMAND','Arguments do not match the core operation contract.')
@@ -113,7 +117,11 @@ class PluginBinding:
         with self._store.transaction():
             self.check(*(EVENT_CAPABILITIES[t] for t in event_types))
             rows=self._store.db.execute('SELECT sequence,event_id,aggregate_type,aggregate_id,aggregate_revision,event_type,created_at FROM outbox WHERE scope_id=? AND sequence>? AND event_type IN ('+','.join('?' for _ in event_types)+') ORDER BY sequence LIMIT ?',[self._scope,after_sequence,*event_types,limit+1]).fetchall()
-            return {'items':[dict(r) for r in rows[:limit]],'next_after':rows[limit-1]['sequence'] if len(rows)>limit else None,'last_sequence':rows[min(len(rows),limit)-1]['sequence'] if rows else after_sequence}
+            items=[dict(r) for r in rows[:limit]]
+            from .plugin_identity import identity_transition
+            for item in items:
+                if item['event_type']=='entity.identity_changed':item['identity_transition']=identity_transition(self._store,self._scope,item['event_id'])
+            return {'items':items,'next_after':rows[limit-1]['sequence'] if len(rows)>limit else None,'last_sequence':rows[min(len(rows),limit)-1]['sequence'] if rows else after_sequence}
 
     def job_status(self,job_id):
         job_id=text(job_id,'job_id')

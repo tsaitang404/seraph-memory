@@ -21,6 +21,8 @@ class MemoryContext:
         if len(set(cache_ids))!=len(cache_ids):fail('INPUT_INVALID','Select each cache once.')
         with self.store.transaction():
             self.store._authorize(session,scope_id,'read')
+            from .retrieval_identity import identity_epoch,annotate_page
+            has_identity=identity_epoch(self.store,scope_id) is not None
             items=[];omitted=[];used=0;searches=[];seen=set()
             def append(section,content,ref,**metadata):
                 nonlocal used
@@ -44,17 +46,20 @@ class MemoryContext:
                 key=(record['assertion_id'],record['revision'])
                 if key in seen:return
                 seen.add(key)
+                if has_identity:record=annotate_page(self.store,scope_id,[record],session=session)[0]
+                identity_metadata={'entity_resolution':record['entity_resolution'],'requires_identity_review':True} if record.get('requires_identity_review') else {}
                 append(layer,record['body']['text'],{'assertion_id':key[0],'revision':key[1]},
                     authority='accepted_knowledge' if layer=='L3' else 'candidate_knowledge',pinned=pinned,
                     acceptance_revision=record['acceptance_revision'] if layer=='L3' else None,
                     current_revision=record['current_revision'],review_status=record['review_status'],
                     confidence=record['confidence'],evidence=record['evidence'][:20],
                     evidence_count=len(record['evidence']),evidence_refs_truncated=len(record['evidence'])>20,
-                    needs_verification=layer=='L2')
+                    needs_verification=layer=='L2' or record.get('requires_identity_review',False),**identity_metadata)
             pins=None;resident={'state':'disabled','used':False}
             if include_pins:
                 from .context_pins import ContextPins
                 resolved=ContextPins(self.store).resolve(session,scope_id)
+                if has_identity:resolved={**resolved,'items':annotate_page(self.store,scope_id,resolved['items'],session=session)}
                 pins={'revision':resolved['revision'],'current_eligibility_checked':True}
                 omitted.extend(resolved['omitted'])
                 if include_resident_summary:
@@ -71,11 +76,13 @@ class MemoryContext:
                                 if key not in available:fail('RESIDENT_SUMMARY_INTEGRITY','Resident citation is not currently selected.')
                                 cited[key]=ref
                         if not cited:fail('RESIDENT_SUMMARY_INTEGRITY','Resident summary has no attributed knowledge.')
+                        identity_reviews=[{'knowledge_reference':ref,'entity_resolution':available[key]['entity_resolution']} for key,ref in cited.items() if available[key].get('requires_identity_review')]
+                        summary_identity={'identity_reviews':identity_reviews,'requires_identity_review':True,'needs_verification':True} if identity_reviews else {}
                         if used+len(mask_credential_lines(summary['content']))<=budget_chars:
                             append('resident_summary',summary['content'],{'job_id':summary['job_id'],'revision':summary['generation']},
                                 authority='model_candidate',origin='model_candidate',independent_evidence=False,truth_assessed=False,
                                 knowledge_references=list(cited.values()),input_reference_count=len(available),semantic_coverage_verified=False,
-                                model_revision=summary['model_revision'],skill=summary['skill'])
+                                model_revision=summary['model_revision'],skill=summary['skill'],**summary_identity)
                             seen.update((key[0],key[1]) for key in cited)
                             resident.update(used=True,cited_reference_count=len(cited),input_reference_count=len(available),semantic_coverage_verified=False)
                         else:resident['reason']='CHARACTER_BUDGET'

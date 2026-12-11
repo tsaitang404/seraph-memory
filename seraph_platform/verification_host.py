@@ -1,4 +1,4 @@
-"""Explicit foreground verification host. No daemon, discovery or automatic model network."""
+"""Explicit foreground verification or adjudication host. No daemon, discovery or automatic model network."""
 import argparse,json,os,stat,sqlite3,signal,threading,math,fcntl
 from contextlib import contextmanager
 from pathlib import Path
@@ -6,8 +6,8 @@ from .client import PlatformClient,ClientError
 from .core import PlatformError
 from .models import ModelTransport,strict_json
 from .worker import load_secret_map
-from .verification_consumer import VerificationConsumer
-from .verification_delivery import VerificationDelivery
+from .verification_consumer import VerificationConsumer,AdjudicationConsumer
+from .verification_delivery import VerificationDelivery,AdjudicationDelivery
 from .verification_model import VerificationModelEvaluator
 
 
@@ -21,8 +21,9 @@ def load_configuration(path):
                 or stat.S_IMODE(info.st_mode)!=0o600 or info.st_nlink!=1 or info.st_size>65536):raise ClientError('CLIENT_CONFIGURATION')
         value=strict_json(stream.read(65537))
     required={'endpoint','scope_id','credential_ref','credential_file','delivery_path','model_revision'}
-    optional={'model_credential_file','skill_id','skill_revision','lease_seconds','timeout'}
+    optional={'stage','model_credential_file','skill_id','skill_revision','lease_seconds','timeout'}
     if not isinstance(value,dict) or not required<=set(value) or set(value)-required-optional:raise ClientError('CLIENT_CONFIGURATION')
+    if value.get('stage','verify') not in ('verify','adjudicate','source-review','source-adjudicate'):raise ClientError('CLIENT_CONFIGURATION')
     for key in ('endpoint','scope_id','credential_ref','credential_file','delivery_path'):
         if not isinstance(value[key],str) or not value[key]:raise ClientError('CLIENT_CONFIGURATION')
     for key in ('credential_file','delivery_path','model_credential_file'):
@@ -61,12 +62,23 @@ def run_consumer(consumer,stop,*,poll_seconds=2.,emit,check_owner=None):
     while not stop.is_set():
         if check_owner is not None:check_owner()
         result=consumer.run_once()
-        if not isinstance(result,dict) or result.get('state') not in ('reported','superseded','idle','deferred','report_retry_required','unconfirmed'):raise ClientError('CLIENT_RESPONSE_INVALID')
+        if not isinstance(result,dict) or result.get('state') not in ('reported','superseded','retired','idle','deferred','report_retry_required','unconfirmed'):raise ClientError('CLIENT_RESPONSE_INVALID')
+        result=_recover_pending(consumer,result)
         emit(result)
         if result['state'] in ('report_retry_required','unconfirmed'):return 3
         stop.wait(poll_seconds)
     emit({'state':'stopped','model_call_cancelled':False})
     return 0
+
+
+def _recover_pending(consumer,result):
+    if result.get('state') not in ('report_retry_required','unconfirmed'):return result
+    reconcile=getattr(consumer,'reconcile_input_change',None)
+    if callable(reconcile):
+        try:observed=reconcile()
+        except ClientError:return result
+        if isinstance(observed,dict) and observed.get('state') in ('superseded','retired'):return observed
+    return result
 
 
 def configured_client(config,*,enabled=False):
@@ -75,10 +87,31 @@ def configured_client(config,*,enabled=False):
     def model_secret(reference):
         if 'model_credential_file' not in config:raise ClientError('MODEL_CREDENTIAL_UNCONFIGURED')
         return load_secret_map(config['model_credential_file'])[reference]
-    evaluator=VerificationModelEvaluator(client,model_revision=config['model_revision'],
-        skill_id=config.get('skill_id','memory.verify'),skill_revision=config.get('skill_revision',0),
+    evaluator_type=VerificationModelEvaluator;default_skill='memory.verify'
+    if config.get('stage')=='source-review':
+        from .source_review_model import SourceReviewModelEvaluator
+        evaluator_type=SourceReviewModelEvaluator;default_skill='memory.source-review'
+    if config.get('stage')=='source-adjudicate':
+        from .source_adjudication_model import SourceAdjudicationModelEvaluator
+        evaluator_type=SourceAdjudicationModelEvaluator;default_skill='memory.source-adjudicate'
+    evaluator=evaluator_type(client,model_revision=config['model_revision'],
+        skill_id=config.get('skill_id',default_skill),skill_revision=config.get('skill_revision',0),
         transport=ModelTransport(enabled=enabled,resolve_secret=model_secret))
     return client,evaluator
+
+
+def consumer_types(config):
+    stage=config.get('stage','verify')
+    if stage=='verify':return VerificationConsumer,VerificationDelivery
+    if stage=='adjudicate':return AdjudicationConsumer,AdjudicationDelivery
+    if stage=='source-review':
+        from .source_review_consumer import SourceReviewConsumer
+        from .source_review_delivery import SourceReviewDelivery
+        return SourceReviewConsumer,SourceReviewDelivery
+    if stage=='source-adjudicate':
+        from .source_adjudication_consumer import SourceAdjudicationConsumer,SourceAdjudicationDelivery
+        return SourceAdjudicationConsumer,SourceAdjudicationDelivery
+    raise ClientError('CLIENT_CONFIGURATION')
 
 
 @contextmanager
@@ -93,8 +126,9 @@ def open_consumer(path,*,scope_id,enable_model_network=False):
             or delivery in {Path(path).absolute(),Path(config['credential_file']),Path(config.get('model_credential_file',config['credential_file']))}):raise ClientError('CLIENT_CONFIGURATION')
     fd=lock_journal(delivery);journal=None
     try:
-        journal=VerificationDelivery(delivery,client)
-        consumer=VerificationConsumer(client,evaluator,lease_seconds=config.get('lease_seconds',60),delivery=journal)
+        consumer_type,delivery_type=consumer_types(config)
+        journal=delivery_type(delivery,client)
+        consumer=consumer_type(client,evaluator,lease_seconds=config.get('lease_seconds',60),delivery=journal)
         yield consumer,lambda:check_journal(delivery,fd)
     finally:
         try:
@@ -105,7 +139,7 @@ def open_consumer(path,*,scope_id,enable_model_network=False):
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config',type=Path,required=True)
-    parser.add_argument('command',choices=['check','run','run-once','status','retry-report','reconcile-report','abandon-report'])
+    parser.add_argument('command',choices=['check','run','run-once','status','retry-report','reconcile-report','reconcile-input-change','abandon-report'])
     parser.add_argument('--enable-model-network',action='store_true')
     parser.add_argument('--poll-seconds',type=float)
     parser.add_argument('--expected-job-id');parser.add_argument('--expected-fencing-token',type=int)
@@ -122,7 +156,7 @@ def main(argv=None):
         client,evaluator=configured_client(config,enabled=args.command in ('run','run-once') and args.enable_model_network)
         if args.command=='check':
             model,skill=evaluator.preflight()
-            print(json.dumps({'state':'preflight_passed','model_revision':model['revision'],
+            print(json.dumps({'state':'preflight_passed','stage':config.get('stage','verify'),'accept_permission_verified':False,'model_revision':model['revision'],
                 'skill':{'skill_id':skill['skill_id'],'revision':skill['revision'],'content_digest':skill['content_digest']},
                 'model_network_called':False,'work_permission_verified':False,'journal_checked':False,
                 'provider_quality_proven':False}))
@@ -138,8 +172,9 @@ def main(argv=None):
         guard_fd=lock_journal(delivery,shared=args.command=='status')
         if args.command=='status' and os.fstat(guard_fd).st_size==0:
             print(json.dumps({'state':'blocked','reason':'JOURNAL_UNINITIALIZED'}));return 3
-        journal=VerificationDelivery(config['delivery_path'],client)
-        consumer=VerificationConsumer(client,evaluator,lease_seconds=config.get('lease_seconds',60),delivery=journal)
+        consumer_type,delivery_type=consumer_types(config)
+        journal=delivery_type(config['delivery_path'],client)
+        consumer=consumer_type(client,evaluator,lease_seconds=config.get('lease_seconds',60),delivery=journal)
         check_journal(delivery,guard_fd)
         if args.command=='run':
             stop=threading.Event()
@@ -148,10 +183,11 @@ def main(argv=None):
                 handlers[signum]=signal.getsignal(signum);signal.signal(signum,request_stop)
             return run_consumer(consumer,stop,poll_seconds=interval,emit=lambda value:print(json.dumps(value,ensure_ascii=False,allow_nan=False),flush=True),check_owner=lambda:check_journal(delivery,guard_fd))
         elif args.command=='run-once':
-            check_journal(delivery,guard_fd);result=consumer.run_once()
+            check_journal(delivery,guard_fd);result=_recover_pending(consumer,consumer.run_once())
         elif args.command=='status':result=consumer.pending_status()
         elif args.command=='retry-report':result=consumer.retry_report()
         elif args.command=='reconcile-report':result=consumer.reconcile_report()
+        elif args.command=='reconcile-input-change':result=consumer.reconcile_input_change()
         else:result=consumer.abandon_report(expected_job_id=args.expected_job_id,expected_fencing_token=args.expected_fencing_token,reason=args.reason,confirm_abandon=args.confirm_abandon)
         print(json.dumps(result,ensure_ascii=False,allow_nan=False))
         return 3 if result['state'] in ('report_retry_required','unconfirmed','deferred') else 0

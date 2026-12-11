@@ -132,11 +132,12 @@ class OAuthHTTP:
         origins=h.headers.get_all('Origin',[])
         if origins and origins!=[self.origin]:raise OAuthError('access_denied',403)
         credential=self.authenticate(h)
-        if h.headers.get('MCP-Protocol-Version',VERSIONS[0]) not in VERSIONS:raise OAuthError('invalid_request')
+        versions=h.headers.get_all('MCP-Protocol-Version',[])
+        if len(versions)>1 or (versions and versions[0] not in VERSIONS):raise OAuthError('invalid_request')
         if 'application/json' not in h.headers.get('Accept','') or 'text/event-stream' not in h.headers.get('Accept',''):h.reply(406,{'error':'NOT_ACCEPTABLE'});return
         raw=self.raw_body(h,'application/json')
         try:message=json.loads(raw,object_pairs_hook=unique_object)
         except ValueError:
             from .mcp import error
             h.reply(400,error(None,-32700,'Parse error'));return
-        result=dispatch(self.service,credential,message);h.reply(202 if result is None else 200,result)
+        result=dispatch(self.service,credential,message,protocol_version=versions[0] if versions else '2025-03-26');h.reply(202 if result is None else 200,result)

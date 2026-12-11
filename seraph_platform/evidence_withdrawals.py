@@ -43,11 +43,24 @@ class EvidenceWithdrawals:
                         blockers.append('PRODUCER_DECISION_CHANGED')
             impact=EvidenceContributions(self.store).edge_impact(scope_id,contribution_id)
             if not impact['scan_complete']:blockers.append('EVIDENCE_SCAN_LIMIT')
+            # Until cross-version reads, task fencing and pause receipts are wired
+            # together, never withdraw an original root behind inherited versions.
+            # Only scan the new contract when it is actually referenced; preserve
+            # the existing bounded ordinary-edge preview for unaffected ledgers.
+            inherited=None
+            if self.store.db.execute('''SELECT 1 FROM evidence_contributions d JOIN evidence_identity_derivations h
+                ON h.contribution_id=d.id AND h.scope_id=d.scope_id WHERE d.scope_id=? AND d.assertion_id=?
+                AND d.assertion_revision>? AND d.source_id=? AND d.source_revision=? LIMIT 1''',
+                (scope_id,c['assertion_id'],c['assertion_revision'],c['source_id'],c['source_revision'])).fetchone() or self.store.db.execute('SELECT 1 FROM evidence_coalescence_roots WHERE scope_id=? AND root_id=? LIMIT 1',(scope_id,contribution_id)).fetchone():
+                from .evidence_inheritance import EvidenceInheritance
+                inherited=EvidenceInheritance(self.store)._withdrawal_impact(scope_id,contribution_id)
+                if inherited['derived_contributions']:blockers.append('INHERITED_EVIDENCE_RUNTIME_REQUIRED')
             source=self.store.db.execute('SELECT current_revision FROM sources WHERE scope_id=? AND id=?',(scope_id,c['source_id'])).fetchone()
             snapshot={'schema':'seraph.evidence-withdrawal/1','scope_id':scope_id,'contribution':{k:c[k] for k in c.keys()},
                 'current_assertion_revision':target['current_revision'],'source_current_revision':None if source is None else source[0],
                 'active_evidence':target['evidence'],'review':review,'acceptance':acceptance,'producer_job':job,
                 'producer_decision':decision,'edge_impact':impact,'blockers':blockers}
+            if inherited is not None:snapshot['inheritance_impact']=inherited
             return {**snapshot,'preview_digest':digest(snapshot),'read_only':True,'executable':not blockers,
                 'edge_active_after':None if not impact['scan_complete'] else impact['other_active_contributions']>0,
                 'knowledge_will_pause':True,'physical_edges_deleted':0,'model_called':False}

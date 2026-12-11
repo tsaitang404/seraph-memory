@@ -1,12 +1,31 @@
+from test_schema_fixture import SOURCE_REVIEW_HISTORY_OBJECTS,SCOPE_CURRENT_OBJECTS
+from test_schema_fixture import EVIDENCE_APPROVAL_LOOKUP_OBJECTS
+from test_schema_fixture import EVIDENCE_APPEND_SCAN_OBJECTS,EVIDENCE_APPEND_SCAN_TABLES
+from test_schema_fixture import COALESCENCE_EXTENSION_LOOKUP_OBJECTS
+from test_schema_fixture import COALESCENCE_EXTENSION_OBJECTS,COALESCENCE_EXTENSION_TABLES
+from test_schema_fixture import COALESCENCE_ADOPTION_STATE_OBJECTS,COALESCENCE_ADOPTION_STATE_TABLES
+from test_schema_fixture import COALESCENCE_ADOPTION_OBJECTS,COALESCENCE_ADOPTION_TABLES
+from test_schema_fixture import COALESCENCE_EVIDENCE_OBJECTS,COALESCENCE_EVIDENCE_TABLES
+from test_schema_fixture import ASSERTION_IDENTITY_OBJECTS,ASSERTION_IDENTITY_TABLES
+from test_schema_fixture import PARENT_LINK_OBJECTS
+from test_schema_fixture import assert_current_schema,assert_empty_alias_table,ALIAS_TABLES,ALIAS_OBJECTS,REFRESH_INDEX_OBJECTS
+from seraph_platform.scope_mutation_tracking import expected_objects as scope_objects
+from test_schema_fixture import INTERPRETATION_TABLES,INTERPRETATION_OBJECTS
+from test_schema_fixture import MAPPING_MULTIPLICITY_OBJECTS
+from test_schema_fixture import NOTE_SELECTION_TABLES,NOTE_SELECTION_OBJECTS
+from test_schema_fixture import EVIDENCE_RUNTIME_OBJECTS
+from test_schema_fixture import EVIDENCE_IDENTITY_TABLES,EVIDENCE_IDENTITY_OBJECTS
+from test_schema_fixture import IDENTITY_REVIEW_TABLES,IDENTITY_REVIEW_OBJECTS
 """Revision-scoped review lookup work and atomic synthetic Core63 upgrades."""
 from contextlib import closing
+from collections import Counter
 from pathlib import Path
 from unittest.mock import patch
 import sqlite3,unittest
 from seraph_platform import PlatformStore,PlatformError
 from seraph_platform.review import KnowledgeReview
 from seraph_platform.retrieval import Retrieval,_canonical_query
-from test_schema_fixture import without_review_lookup_schema,REVIEW_LOOKUP_OBJECTS
+from test_schema_fixture import without_review_lookup_schema,REVIEW_LOOKUP_OBJECTS,REDIRECT_OBJECTS,REDIRECT_TABLES
 import test_retrieval as fixtures
 
 
@@ -83,20 +102,28 @@ class ReviewLookupTests(unittest.TestCase):
     def test_nonempty63_upgrade_preserves_all_business_rows_and_reopens_without_changes(self):
         path,claim,source=self.historical63();before=self.snapshot(path);inode=path.stat().st_ino;f=self.f
         with closing(PlatformStore(path)) as upgraded:
-            self.assertEqual(upgraded.SCHEMA_VERSION,'64');self.assertEqual(path.stat().st_ino,inode)
+            assert_current_schema(self,upgraded);assert_empty_alias_table(self,upgraded);self.assertEqual(path.stat().st_ino,inode)
             after=self.snapshot(path)
-            excluded={'platform_meta','read_mutation_events','sqlite_sequence'}
+            excluded={'scope_mutation_epochs','platform_meta','read_mutation_events','sqlite_sequence','read_evidence_meta','read_evidence_generation'}|REDIRECT_TABLES|IDENTITY_REVIEW_TABLES|EVIDENCE_IDENTITY_TABLES|NOTE_SELECTION_TABLES|INTERPRETATION_TABLES|ALIAS_TABLES|ASSERTION_IDENTITY_TABLES|COALESCENCE_EVIDENCE_TABLES|COALESCENCE_ADOPTION_TABLES|COALESCENCE_ADOPTION_STATE_TABLES|COALESCENCE_EXTENSION_TABLES|EVIDENCE_APPEND_SCAN_TABLES
             self.assertEqual({k:v for k,v in before[1].items() if k not in excluded},
                              {k:v for k,v in after[1].items() if k not in excluded})
+            self.assertEqual(upgraded.db.execute('SELECT state FROM read_evidence_meta').fetchone()[0],'building')
             # Existing Core63 tracking also records the migration receipt and
-            # schema-version update. Business tables and other sequences stay put.
+            # schema-version updates for Core64 through the current declared target. Business rows stay put.
             with closing(sqlite3.connect(path)) as db:
                 new_events=[tuple(r) for r in db.execute('SELECT table_name,operation FROM read_mutation_events ORDER BY sequence DESC LIMIT 2')]
                 self.assertEqual(new_events,[('platform_meta','UPDATE'),('platform_meta','INSERT')])
-                self.assertEqual(len(after[1]['read_mutation_events']),len(before[1]['read_mutation_events'])+2)
+                # Each declared Core64+ migration records digest/version; Core68 and Core86 reset evidence state.
+                versions=int(PlatformStore.SCHEMA_VERSION)-63
+                resets=sum(n<=int(PlatformStore.SCHEMA_VERSION) for n in (68,86))
+                event_count=2*versions+3*resets
+                self.assertEqual(len(after[1]['read_mutation_events']),len(before[1]['read_mutation_events'])+event_count)
+                events=[tuple(r) for r in db.execute('SELECT table_name,operation FROM read_mutation_events ORDER BY sequence DESC LIMIT ?',(event_count,))]
+                self.assertEqual(Counter(events),Counter({('platform_meta','INSERT'):versions,('platform_meta','UPDATE'):versions,
+                    ('read_evidence_generation','UPDATE'):resets,('read_evidence_meta','UPDATE'):2*resets}))
                 self.assertEqual([r for r in before[1]['sqlite_sequence'] if "'read_mutation_events'" not in r],
                                  [r for r in after[1]['sqlite_sequence'] if "'read_mutation_events'" not in r])
-            self.assertEqual({r[1] for r in after[0]}-{r[1] for r in before[0]},REVIEW_LOOKUP_OBJECTS)
+            self.assertEqual({r[1] for r in after[0]}-{r[1] for r in before[0]},REVIEW_LOOKUP_OBJECTS|REDIRECT_OBJECTS|IDENTITY_REVIEW_OBJECTS|EVIDENCE_IDENTITY_OBJECTS|EVIDENCE_RUNTIME_OBJECTS|NOTE_SELECTION_OBJECTS|INTERPRETATION_OBJECTS|MAPPING_MULTIPLICITY_OBJECTS|{'endpoint_review_bindings','verification_resumption_events','verification_resumption_receipts'}|set(scope_objects())|ALIAS_OBJECTS|REFRESH_INDEX_OBJECTS|PARENT_LINK_OBJECTS|ASSERTION_IDENTITY_OBJECTS|COALESCENCE_EVIDENCE_OBJECTS|COALESCENCE_ADOPTION_OBJECTS|COALESCENCE_ADOPTION_STATE_OBJECTS|COALESCENCE_EXTENSION_OBJECTS|COALESCENCE_EXTENSION_LOOKUP_OBJECTS|EVIDENCE_APPEND_SCAN_OBJECTS|EVIDENCE_APPROVAL_LOOKUP_OBJECTS|SOURCE_REVIEW_HISTORY_OBJECTS|SCOPE_CURRENT_OBJECTS)
             self.assertEqual(upgraded.db.execute('PRAGMA foreign_key_check').fetchall(),[])
             self.assertEqual(upgraded.db.execute('PRAGMA integrity_check').fetchone()[0],'ok')
             self.assertEqual(upgraded.revise_assertion(f.admin,f.scope,claim['assertion_id'],body={'text':'memory current '+claim['assertion_id']},

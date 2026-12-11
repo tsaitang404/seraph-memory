@@ -1,29 +1,82 @@
 """Immutable revision/generation-bound embeddings with shared retrieval guards."""
 import json
 import math
+from dataclasses import dataclass
 from .core import fail, text, revision, digest, encode
 from .models import ModelConfiguration, ModelTransport
 from .retrieval import Retrieval
 from .privacy import credential_like
 
+_NUMBER_TYPES=frozenset((int,float))
+
+
+def _hybrid_options(use_semantic,limit,candidate_limit):
+    if type(use_semantic) is not bool or type(limit) is not int or not 1<=limit<=100 or type(candidate_limit) is not int or not 1<=candidate_limit<=100 or (use_semantic and candidate_limit<limit):
+        fail('INPUT_INVALID','Use an explicit semantic switch and bounded candidate limit at least as large as result limit.')
+
+
+@dataclass(frozen=True,repr=False)
+class _PreparedSemanticRead:
+    """Host-only mathematical input, never an authorization or result cache."""
+    principal_id:str
+    scope_id:str
+    query:str
+    layer:str
+    limit:int
+    min_confidence:float|None
+    fusion_candidates:int|None
+    model_revision:int
+    embedding_generation:int
+    dimensions:int
+    query_vector:tuple
+
 
 def unit_vector(values, dimensions):
     try:
-        if not isinstance(values,list) or len(values)!=dimensions or any(type(v) not in (int,float) or not math.isfinite(v) for v in values):
+        # Exact numeric types still exclude bool and numeric subclasses. The
+        # built-in map/set traversal avoids a Python generator per component.
+        if not isinstance(values,list) or len(values)!=dimensions or not set(map(type,values)).issubset(_NUMBER_TYPES):
             raise ValueError()
+        # hypot is finite only when every numeric component is finite; it
+        # also preserves the existing overflow-safe norm and division order.
         norm=math.hypot(*values)
         if not math.isfinite(norm) or norm<=0: raise ValueError()
         return [value/norm for value in values]
-    except (ValueError,OverflowError):
+    except (TypeError,ValueError,OverflowError):
         fail('VECTOR_INVALID','Vector dimensions and finite nonzero norm must match configuration.')
 
 
 class VectorIndex:
-    def __init__(self, store, *, transport=None, candidate_index=None):
+    def __init__(self, store, *, transport=None, candidate_index=None, numeric_facts=None, numeric_kernel=None):
+        from .vector_numeric_facts import VectorNumericFacts
+        from .numeric_kernel import NativeNumericKernel
+        if numeric_facts is not None and type(numeric_facts) is not VectorNumericFacts:
+            raise ValueError('Use an explicit native numeric-fact cache.')
+        if numeric_kernel is not None and type(numeric_kernel) is not NativeNumericKernel:
+            raise ValueError('Use an explicit native numeric kernel.')
         self.store=store
+        self.numeric_facts=numeric_facts
+        self.numeric_kernel=numeric_kernel
         self.retrieval=Retrieval(store,candidate_index=candidate_index)
         self.transport=ModelTransport() if transport is None else transport
         self.configuration=ModelConfiguration(store)
+
+    def _vector_rows(self, scope_id, records, generation):
+        """Bounded exact-revision lookups inside the caller's authorized snapshot."""
+        for start in range(0, len(records), 64):
+            batch=records[start:start+64]
+            keys=[(record['assertion_id'],record['revision']) for record in batch]
+            parameters=[value for key in keys for value in key]
+            rows=self.store.db.execute(
+                'WITH requested(assertion_id,assertion_revision) AS (VALUES '+
+                ','.join('(?,?)' for _ in keys)+') '+
+                'SELECT v.* FROM requested q JOIN assertion_vectors v '+
+                'ON v.assertion_id=q.assertion_id AND v.assertion_revision=q.assertion_revision '+
+                'WHERE v.scope_id=? AND v.embedding_generation=?',
+                (*parameters,scope_id,generation)).fetchall()
+            indexed={(row['assertion_id'],row['assertion_revision']):row for row in rows}
+            for record,key in zip(batch,keys):
+                yield record,indexed.get(key)
 
     def _configuration(self, session, scope, expected=None):
         config=self.configuration.get(session,scope)
@@ -41,6 +94,9 @@ class VectorIndex:
         if withdrawn(self.store,scope,record['assertion_id']):fail('KNOWLEDGE_RETRACTED','Withdrawn knowledge cannot be sent for embedding')
         if credential_like(encode(record['body'])):
             fail('CREDENTIAL_CONTENT','Credential-marked knowledge cannot be sent for embedding.')
+        from .endpoint_review_dependencies import _check_in_snapshot
+        if not _check_in_snapshot(self.store,scope,record['assertion_id'],record['revision'])['applicable']:
+            fail('ENDPOINT_REVIEW_INACTIVE','Required endpoint approval no longer admits this embedding input.')
         from .trust import EvidenceTrust
         trust=EvidenceTrust(self.store);retrieval=self.retrieval
         for evidence in record['evidence']:
@@ -105,8 +161,7 @@ class VectorIndex:
         if not accepted: fail('REVISION_CONFLICT','Historical vector target is no longer the accepted L3 revision.')
 
     def hybrid_search(self,session,scope_id,*,query,layer='L2',limit=20,min_confidence=None,use_semantic=False,candidate_limit=50):
-        if type(use_semantic) is not bool or type(limit) is not int or not 1<=limit<=100 or type(candidate_limit) is not int or not 1<=candidate_limit<=100 or (use_semantic and candidate_limit<limit):
-            fail('INPUT_INVALID','Use an explicit semantic switch and bounded candidate limit at least as large as result limit.')
+        _hybrid_options(use_semantic,limit,candidate_limit)
         if not use_semantic:
             lexical=self.retrieval.search(session,scope_id,query=query,layer=layer,limit=limit,min_confidence=min_confidence)
             return {**lexical,'schema':'seraph.hybrid-search/1','scope_id':scope_id,'model_called':False,'score_type':'lexical_occurrences','score_is_confidence':False,
@@ -117,33 +172,54 @@ class VectorIndex:
         return self._search(session,scope_id,query=query,layer=layer,limit=limit,min_confidence=min_confidence)
 
     def _search(self,session,scope_id,*,query,layer,limit,min_confidence,fusion_candidates=None):
+        prepared=self._prepare_search(session,scope_id,query=query,layer=layer,limit=limit,
+                                      min_confidence=min_confidence,fusion_candidates=fusion_candidates)
+        return self._finish_search(session,prepared)
+
+    def _prepare_search(self,session,scope_id,*,query,layer='L2',limit=20,min_confidence=None,fusion_candidates=None):
         query=text(query,'query',500)
         if credential_like(query):fail('CREDENTIAL_CONTENT','Do not send credential-marked queries to an embedding provider.')
         if layer not in ('L2','L3') or type(limit) is not int or not 1<=limit<=100:
             fail('INPUT_INVALID','Invalid semantic retrieval layer or limit.')
         if min_confidence is not None and (type(min_confidence) not in (int,float) or not math.isfinite(min_confidence) or not 0<=min_confidence<=1):
             fail('INPUT_INVALID','Invalid confidence threshold.')
-        with self.store.transaction():
+        with self.store.transaction(read_only=True):
             config=self._configuration(session,scope_id)
             enclosing_transaction=self.store._depth>1
         if enclosing_transaction:fail('MODEL_TRANSACTION','Semantic query embedding requires no enclosing database transaction.')
         dimensions=config['values']['embedding']['dimensions']
         query_vector=unit_vector(self.transport.embedding(config['values'],texts=[query])[0],dimensions)
-        with self.store.transaction():
+        return _PreparedSemanticRead(session.principal_id,scope_id,query,layer,limit,min_confidence,
+                                     fusion_candidates,config['revision'],config['embedding_generation'],
+                                     dimensions,tuple(query_vector))
+
+    def _finish_search(self,session,prepared):
+        if type(prepared) is not _PreparedSemanticRead or prepared.principal_id!=session.principal_id:
+            fail('INPUT_INVALID','Use a native prepared query for the same calling identity.')
+        scope_id=prepared.scope_id;query=prepared.query;layer=prepared.layer;limit=prepared.limit
+        min_confidence=prepared.min_confidence;fusion_candidates=prepared.fusion_candidates
+        dimensions=prepared.dimensions;query_vector=prepared.query_vector
+        with self.store.transaction(read_only=True):
             self.store._authorize(session,scope_id,'read')
-            self._configuration(session,scope_id,config['revision'])
+            config=self._configuration(session,scope_id,prepared.model_revision)
+            if config['embedding_generation']!=prepared.embedding_generation or config['values']['embedding']['dimensions']!=dimensions:
+                fail('REVISION_CONFLICT','Embedding space changed before the read snapshot.')
             eligible=self.retrieval._eligible(session,scope_id,layer,min_confidence)
             found=[]
-            for record in eligible:
-                row=self.store.db.execute('SELECT * FROM assertion_vectors WHERE scope_id=? AND assertion_id=? AND assertion_revision=? AND embedding_generation=?',
-                    (scope_id,record['assertion_id'],record['revision'],config['embedding_generation'])).fetchone()
+            for record,row in self._vector_rows(scope_id,eligible,config['embedding_generation']):
                 if not row: continue
                 if row['input_digest']!=digest(record['body']['text']) or row['dimensions']!=dimensions:
                     fail('VECTOR_INTEGRITY','Stored embedding provenance differs from current knowledge.')
-                vector=unit_vector(json.loads(row['vector_json']),dimensions)
-                score=max(-1.,min(1.,math.fsum(a*b for a,b in zip(query_vector,vector))))
+                if self.numeric_facts is None:vector=unit_vector(json.loads(row['vector_json']),dimensions)
+                else:
+                    vector=self.numeric_facts.vector((scope_id,record['assertion_id'],record['revision'],config['embedding_generation']),
+                                                     row['vector_json'],dimensions,unit_vector)
+                score=(max(-1.,min(1.,math.fsum(a*b for a,b in zip(query_vector,vector))))
+                       if self.numeric_kernel is None else self.numeric_kernel.score(query_vector,vector))
                 found.append({**record,'score':score})
             found.sort(key=lambda r:(-r['score'],r['assertion_id']))
+            from .retrieval_identity import identity_epoch,annotate_page
+            has_identity=identity_epoch(self.store,scope_id) is not None
             if fusion_candidates is not None:
                 # Both rankings share this post-network transaction and the same eligibility guards.
                 lexical=self.retrieval.search(session,scope_id,query=query,layer=layer,limit=fusion_candidates,min_confidence=min_confidence)
@@ -155,14 +231,24 @@ class VectorIndex:
                         candidate=merged[key];candidate['score']+=1./(60+rank)
                         candidate['retrieval'][method]={'rank':rank,'score':record['score'],'score_type':'lexical_occurrences' if method=='lexical' else 'cosine'}
                 ranked=sorted(merged.values(),key=lambda r:(-r['score'],r['assertion_id'],r['revision']))
-                return {'schema':'seraph.hybrid-search/1','scope_id':scope_id,'items':ranked[:limit],'total':len(ranked),'total_kind':'ranked_candidate_union',
+                before_coalescence=len(ranked)
+                if layer=='L2':
+                    from .coalescence_routing import CoalescenceRouting
+                    ranked=CoalescenceRouting(self.store).filter_l2(session,scope_id,ranked)
+                coalesced=before_coalescence-len(ranked)
+                return {'schema':'seraph.hybrid-search/1','scope_id':scope_id,'items':annotate_page(self.store,scope_id,ranked[:limit],session=session) if has_identity else ranked[:limit],'total':len(ranked),'total_kind':'ranked_candidate_union',
                     'method':'reciprocal_rank_fusion','rrf_k':60,'score_type':'reciprocal_rank','score_is_confidence':False,
                     'model_called':True,'model_revision':config['revision'],'embedding_generation':config['embedding_generation'],'layer':layer,
                     'eligible':len(eligible),'unindexed':len(eligible)-len(found),'lexical_total':lexical['total'],'semantic_total':len(found),
                     'candidate_limit_per_method':fusion_candidates,'candidates_truncated':lexical['next_cursor'] is not None or len(found)>fusion_candidates,
-                    'results_truncated':len(ranked)>limit,'complete_recall':False,'requires_refresh_before_reuse':True,'read_only':True}
-            return {'items':found[:limit],'total':len(found),'eligible':len(eligible),'unindexed':len(eligible)-len(found),
-                    'method':'cosine','model_revision':config['revision'],'embedding_generation':config['embedding_generation'],'layer':layer}
+                    'results_truncated':len(ranked)>limit,'complete_recall':False,'requires_refresh_before_reuse':True,'read_only':True,**({'coalesced':coalesced} if coalesced else {})}
+            indexed=len(found)
+            if layer=='L2':
+                from .coalescence_routing import CoalescenceRouting
+                found=CoalescenceRouting(self.store).filter_l2(session,scope_id,found)
+            coalesced=indexed-len(found)
+            return {'items':annotate_page(self.store,scope_id,found[:limit],session=session) if has_identity else found[:limit],'total':len(found),'eligible':len(eligible),'unindexed':len(eligible)-indexed,
+                    'method':'cosine','model_revision':config['revision'],'embedding_generation':config['embedding_generation'],'layer':layer,**({'coalesced':coalesced} if coalesced else {})}
 
 
     def run_one(self, session, scope_id, *, lease_seconds=600):

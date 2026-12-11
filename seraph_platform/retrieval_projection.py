@@ -215,10 +215,12 @@ class L2ResultProjections:
             if type(batch) not in (list,tuple) or len(batch)>64:raise ValueError('Use bounded record blocks.')
             if not batch:continue
             from .read_result_encoding import encode_result_batch
-            raw=encode_result_batch(batch,encoder).encode('utf-8');raw_length=len(raw)
+            one_pass=_block_facts is not None and _block_facts._encoded_records
+            raw=(_block_facts.encode_and_observe(batch,encoder) if one_pass
+                 else encode_result_batch(batch,encoder).encode('utf-8'));raw_length=len(raw)
             if raw_length>_MAX_RAW_BLOCK:
                 self._oversized+=1;return None
-            if _block_facts is not None:_block_facts.observe(raw,batch)
+            if _block_facts is not None and not one_pass:_block_facts.observe(raw,batch)
             if count:result.update(b',')
             result.update(raw[1:-1]);count+=len(batch);lengths.append(raw_length);offsets.append(count)
             if codec=='json':

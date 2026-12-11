@@ -56,7 +56,7 @@ class CompressionLineageTests(unittest.TestCase):
         import test_memory_cache as fixtures
         f=fixtures.CacheTests();f.setUp();self.addCleanup(f.doCleanups)
         created=f.create();source=f.store.db.execute('SELECT source_id FROM memory_caches WHERE id=?',(created['cache_id'],)).fetchone()[0]
-        self.assertEqual(f.cache.run_one(f.agent,f.scope)['state'],'succeeded')
+        self.assertEqual(f.compress()['state'],'succeeded')
         before=f.store.db.total_changes;calls=f.transport.calls
         result=SourceLineage(f.store).descendants(f.admin,f.scope,source_id=source)
         self.assertIn('l1_compression',{e['kind'] for e in result['edges']})
@@ -74,7 +74,7 @@ class RestoreLineageTests(unittest.TestCase):
         self.api=SourceLineage(self.f.store)
     def preview(self,**kwargs):return self.api.descendants(self.f.admin,self.f.scope,source_id=self.source,**kwargs)
     def test_original_restore_records_parent_without_becoming_model_derived(self):
-        f=self.f;f.cache.run_one(f.agent,f.scope)
+        f=self.f;f.compress()
         restored=f.cache.restore(f.agent,f.scope,self.key,target_revision=1,expected_revision=2,reason='Restore original fixture',operation_id='original-restore')
         head=f.cache.get(f.agent,f.scope,self.key)
         self.assertEqual(head['content_origin'],'agent_cache')
@@ -85,7 +85,7 @@ class RestoreLineageTests(unittest.TestCase):
         self.assertFalse(result['cycle_detected']);self.assertEqual(f.store.db.total_changes,before)
         self.assertEqual(restored,f.cache.restore(f.agent,f.scope,self.key,target_revision=1,expected_revision=2,reason='Restore original fixture',operation_id='original-restore'))
     def test_summary_restore_remains_derived_and_points_to_exact_old_revision(self):
-        f=self.f;f.cache.run_one(f.agent,f.scope)
+        f=self.f;f.compress()
         f.cache.write(f.agent,f.scope,self.key,content='Fictional fresh cache',expected_revision=2,reason='Fresh input',operation_id='write')
         f.cache.restore(f.agent,f.scope,self.key,target_revision=2,expected_revision=3,reason='Restore summary fixture',operation_id='summary-restore')
         head=f.cache.get(f.agent,f.scope,self.key)
@@ -93,7 +93,7 @@ class RestoreLineageTests(unittest.TestCase):
         self.assertTrue(EvidenceTrust(f.store).lineage(f.scope,self.source,head['source_revision'])['derived'])
         edges=self.preview()['edges'];self.assertIn({'parent_source_id':self.source,'parent_source_revision':2,'child_source_id':self.source,'child_source_revision':head['source_revision'],'kind':'l1_restore'},edges)
     def test_scan_truncation_is_explicit_even_when_no_link_found(self):
-        self.f.cache.run_one(self.f.agent,self.f.scope)
+        self.f.compress()
         result=self.preview(max_restore_candidates=1)
         self.assertTrue(result['truncated']);self.assertIn('restore_scan_limit',result['truncation_reasons'])
         self.assertEqual(result['restore_inventory']['cache_revisions_scanned'],1)
@@ -112,7 +112,7 @@ class RestoreLineageTests(unittest.TestCase):
 
     def test_restore_metadata_failure_rolls_back_new_content_and_revision(self):
         from unittest.mock import patch
-        f=self.f;f.cache.run_one(f.agent,f.scope)
+        f=self.f;f.compress()
         before=f.cache.get(f.agent,f.scope,self.key)
         count=f.store.db.execute('SELECT count(*) FROM source_revisions').fetchone()[0]
         original=f.store.record_source

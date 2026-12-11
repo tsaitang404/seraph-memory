@@ -6,6 +6,18 @@ from seraph_platform import PlatformError
 
 
 class ReviewTests(RetrievalTests):
+    def test_review_metadata_read_never_reconstructs_or_returns_evidence(self):
+        from unittest.mock import patch
+        before=self.store.db.total_changes
+        with patch.object(self.store,'get_assertion',side_effect=AssertionError('Metadata reads must not load evidence')):
+            result=self.review.get(self.agent,self.scope,self.id,assertion_revision=1)
+        self.assertEqual(result['assertion_revision'],1)
+        self.assertNotIn('body',result)
+        self.assertNotIn('evidence',result)
+        self.assertEqual(self.store.db.total_changes,before)
+        self.store.set_grants(self.admin,self.agent.principal_id,self.scope,[])
+        with self.assertRaises(PlatformError):self.review.get(self.agent,self.scope,self.id)
+
     def setUp(self):
         super().setUp()
         self.review=KnowledgeReview(self.store)

@@ -37,6 +37,22 @@ class CacheTests(RetrievalTests):
         values.update(kwargs)
         return self.cache.create(self.agent,self.scope,**values)
 
+    def extract_pending(self,*,scope_id=None):
+        """Run native extraction with a synthetic model, never forge job completion."""
+        from seraph_platform.extraction import Extraction
+        from test_extraction import FixtureLanguage
+        scope=self.scope if scope_id is None else scope_id
+        extraction=Extraction(self.store,transport=FixtureLanguage())
+        for _ in range(100):
+            result=extraction.run_one(self.agent,scope)
+            if result['state']=='idle':break
+            self.assertIn(result['state'],('succeeded','superseded'))
+        else:self.fail('Synthetic extraction did not drain its bounded fixture queue.')
+
+    def compress(self,*,scope_id=None):
+        self.extract_pending(scope_id=scope_id)
+        return self.cache.run_one(self.agent,self.scope if scope_id is None else scope_id)
+
     def test_full_content_archive_and_automatic_task_persist(self):
         created=self.create();self.assertEqual(created,self.create())
         self.assertEqual(created['compression']['state'],'queued')
@@ -49,52 +65,52 @@ class CacheTests(RetrievalTests):
 
     def test_abstractive_compression_keeps_original_and_marks_summary_candidate(self):
         created=self.create();key=created['cache_id']
-        completed=self.cache.run_one(self.agent,self.scope)
+        completed=self.compress()
         self.assertEqual(completed['state'],'succeeded')
         current=self.cache.get(self.agent,self.scope,key)
         self.assertEqual(current['content'],'Keep decision.')
         self.assertEqual(current['content_origin'],'model_candidate')
         self.assertFalse(current['needs_compression'])
         self.assertEqual(self.cache.get(self.agent,self.scope,key,cache_revision=1)['content'],self.original)
-        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM assertions').fetchone()[0],0)
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM assertions').fetchone()[0],1)
         self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM acceptances').fetchone()[0],0)
 
     def test_extractive_mode_requires_exact_supported_text(self):
         self.create(compression_mode='extractive')
-        completed=self.cache.run_one(self.agent,self.scope)
+        completed=self.compress()
         self.assertEqual(completed['state'],'succeeded')
         self.assertEqual(self.cache.get(self.agent,self.scope,completed['result']['cache_id'])['content'],'Keep this decision.')
 
     def test_bad_span_or_oversized_summary_never_changes_original(self):
         created=self.create();self.transport.mode='bad-span'
-        self.assertEqual(self.cache.run_one(self.agent,self.scope)['state'],'failed')
+        self.assertEqual(self.compress()['state'],'failed')
         self.assertEqual(self.cache.get(self.agent,self.scope,created['cache_id'])['content'],self.original)
         self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM cache_compressions').fetchone()[0],0)
 
     def test_manual_update_during_call_supersedes_summary(self):
         key=self.create()['cache_id']
         self.transport.hook=lambda:self.cache.write(self.agent,self.scope,key,content='Manual correction.',expected_revision=1,reason='Manual',operation_id='manual-write')
-        self.assertEqual(self.cache.run_one(self.agent,self.scope)['state'],'superseded')
+        self.assertEqual(self.compress()['state'],'superseded')
         self.assertEqual(self.cache.get(self.agent,self.scope,key)['content'],'Manual correction.')
 
     def test_completed_task_failure_rolls_back_cache_source_and_receipt(self):
         key=self.create()['cache_id']
         before=self.store.db.execute('SELECT COUNT(*) FROM source_revisions').fetchone()[0]
         self.store.db.execute("CREATE TRIGGER fail_compression BEFORE UPDATE OF state ON jobs WHEN NEW.kind='memory.compress' AND NEW.state='succeeded' BEGIN SELECT RAISE(ABORT,'synthetic compression failure'); END")
-        with self.assertRaises(sqlite3.IntegrityError):self.cache.run_one(self.agent,self.scope)
+        with self.assertRaises(sqlite3.IntegrityError):self.compress()
         self.assertEqual(self.cache.get(self.agent,self.scope,key)['revision'],1)
         self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM source_revisions').fetchone()[0],before)
         self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM cache_compressions').fetchone()[0],0)
 
     def test_restore_appends_new_revision_and_stale_write_is_rejected(self):
-        key=self.create()['cache_id'];self.cache.run_one(self.agent,self.scope)
+        key=self.create()['cache_id'];self.compress()
         restored=self.cache.restore(self.agent,self.scope,key,target_revision=1,expected_revision=2,reason='Restore original',operation_id='restore')
         self.assertEqual(restored['revision'],3)
         self.assertEqual(self.cache.get(self.agent,self.scope,key)['content'],self.original)
         with self.assertRaises(PlatformError):self.cache.write(self.agent,self.scope,key,content='Stale edit',expected_revision=2,reason='Stale',operation_id='stale')
 
     def test_generated_summary_is_not_auto_extracted_as_independent_evidence(self):
-        key=self.create()['cache_id'];self.cache.run_one(self.agent,self.scope)
+        key=self.create()['cache_id'];self.compress()
         worker=PipelineWorker(self.store,transport=self.transport)
         worker.dispatch(self.agent,self.scope)
         jobs=[json.loads(r[0]) for r in self.store.db.execute("SELECT payload_json FROM jobs WHERE kind='knowledge.extract'")]
@@ -131,14 +147,14 @@ class CacheTests(RetrievalTests):
         self.assertEqual(self.cache.enqueue_compression(self.agent,self.scope,key)['state'],'not_needed')
         self.cache.enqueue_compression(self.agent,self.scope,key,force=True)
         self.transport.mode='oversized'
-        self.assertEqual(self.cache.run_one(self.agent,self.scope)['state'],'failed')
+        self.assertEqual(self.compress()['state'],'failed')
         self.assertEqual(self.cache.get(self.agent,self.scope,key)['content'],'Keep this decision.')
 
     def test_expired_lease_cannot_compress_and_existing_name_is_not_overwritten(self):
         key=self.create()['cache_id']
         with self.assertRaises(PlatformError):self.create(operation_id='duplicate-create')
         self.transport.hook=lambda:setattr(self.store,'clock',lambda:1800000700)
-        with self.assertRaises(PlatformError) as exc:self.cache.run_one(self.agent,self.scope)
+        with self.assertRaises(PlatformError) as exc:self.compress()
         self.assertEqual(exc.exception.code,'STALE_LEASE')
         self.assertEqual(self.cache.get(self.agent,self.scope,key)['content'],self.original)
 
@@ -156,11 +172,11 @@ class CacheTests(RetrievalTests):
         first=self.create()['cache_id'];skills=SkillRegistry(self.store)
         skills.save_draft(self.agent,self.scope,'memory.compress',purpose='compress',instructions='Custom compression guidance.',expected_revision=0,reason='Guidance',operation_id='compression-draft')
         skills.publish(self.admin,self.scope,'memory.compress',expected_revision=1,release_version='1.0.0',reason='Publish',operation_id='compression-publish')
-        old=self.cache.run_one(self.agent,self.scope)
+        old=self.compress()
         self.assertEqual(old['result']['skill']['revision'],0)
         self.assertNotIn('Custom compression guidance.',self.transport.last_instructions)
         self.create(name='memory/SECOND.md',operation_id='second-cache')
-        new=self.cache.run_one(self.agent,self.scope)
+        new=self.compress()
         self.assertEqual(new['result']['skill']['revision'],2)
         self.assertIn('Custom compression guidance.',self.transport.last_instructions)
 
@@ -171,7 +187,7 @@ class CacheTests(RetrievalTests):
         self.assertEqual(created['compression'],{'state':'blocked','reason':'MODEL_UNCONFIGURED'})
         ModelConfiguration(self.store).configure(self.admin,scope,values=configuration(),expected_revision=0,reason='Configured later',operation_id='later-model')
         PipelineWorker(self.store,transport=self.transport).dispatch(self.agent,scope)
-        completed=self.cache.run_one(self.agent,scope)
+        completed=self.compress(scope_id=scope)
         self.assertEqual(completed['state'],'succeeded')
         self.assertEqual(self.cache.get(self.agent,scope,created['cache_id'])['content'],'Keep decision.')
 

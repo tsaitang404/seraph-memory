@@ -152,6 +152,7 @@ class ForgettingStopModelTests(unittest.TestCase):
         import test_memory_cache as fixtures
         f=fixtures.CacheTests();f.setUp();self.addCleanup(f.doCleanups)
         cache=f.create();source=f.store.db.execute('SELECT source_id FROM memory_caches WHERE id=?',(cache['cache_id'],)).fetchone()[0]
+        f.extract_pending()
         requests=ForgettingRequests(f.store);stop=ForgettingStop(requests)
         review=requests.plans.preview(f.admin,f.scope,source_id=source)
         request=requests.record(f.admin,f.scope,review=review,reason='Fixture intent',operation_id='record',confirm_record_only=True)

@@ -35,18 +35,24 @@ def note_held(store,batch_id,note_id):
 class MigrationQuarantine:
     def __init__(self,store):self.store=store
 
-    def get(self,session,scope_id,*,instance_id,review_id):
+    def get(self,session,scope_id,*,instance_id,review_id,include_record=False):
         from .legacy_access import LegacyAccess
         from .migration_decisions import template
         instance_id=text(instance_id,'instance_id');review_id=text(review_id,'review_id',500)
-        with self.store.transaction():
+        if type(include_record) is not bool:fail('INPUT_INVALID','Use an explicit evidence inclusion flag.')
+        with self.store.transaction(read_only=True):
             batch=LegacyAccess(self.store)._batch(session,scope_id,instance_id)
             hold=self.store.db.execute('SELECT * FROM migration_review_holds WHERE batch_id=? AND review_id=?',(batch['id'],review_id)).fetchone()
             if not hold:fail('NOT_FOUND','Migration review hold is unavailable.')
+            size=self.store.db.execute('SELECT length(CAST(record_json AS BLOB)) FROM import_items WHERE batch_id=? AND ordinal=?',
+                (batch['id'],hold['ledger_ordinal'])).fetchone()
+            if size and size[0]>900000:fail('QUARANTINE_VIEW_LIMIT','The complete archived review record exceeds its response budget.')
             ledger=self.store.db.execute('SELECT * FROM import_items WHERE batch_id=? AND ordinal=?',
                 (batch['id'],hold['ledger_ordinal'])).fetchone()
+            try:record=json.loads(ledger['record_json']) if ledger else None;record_digest=fingerprint(record)
+            except (ValueError,TypeError,RecursionError):fail('DECISION_EVIDENCE','Retained review evidence is invalid.')
             if (not ledger or ledger['record_digest']!=hold['record_digest']
-                    or fingerprint(json.loads(ledger['record_json']))!=hold['record_digest']):
+                    or record_digest!=hold['record_digest']):
                 fail('DECISION_EVIDENCE','Retained review evidence differs from its ledger.')
             report={'audit':{'instance':instance_id},'identity_candidates':[],'invalid_references':[]}
             if review_id.startswith('note:'):
@@ -60,10 +66,15 @@ class MigrationQuarantine:
             head=DecisionExecutor(self.store)._head(batch['id'],review_id)
             resolved=self.store.db.execute('SELECT disposition FROM migration_review_resolutions WHERE batch_id=? AND review_id=?',
                 (batch['id'],review_id)).fetchone()
-            return dict(review_id=review_id,source_id=hold['source_id'],expected_record_digest=hold['record_digest'],
+            from .quarantine_views import resolution_status
+            status=resolution_status(self.store,batch,hold,source,head)
+            result=dict(review_id=review_id,source_id=hold['source_id'],expected_record_digest=hold['record_digest'],
                 expected_hold_operation_id=hold['operation_id'],reviewed_source_revision=source[0] if source else None,
                 expected_head=head['id'] if head else None,report=report,document=template(report),
-                resolution=resolved['disposition'] if resolved else None,template_approved=False,source_inspection_required=True)
+                resolution=resolved['disposition'] if resolved else None,template_approved=False,source_inspection_required=True,
+                instance_id=instance_id,scope_id=scope_id,resolution_status=status,ledger_kind=hold['ledger_kind'],legacy_id=hold['legacy_id'])
+            if include_record:result['ledger_record']=record
+            return result
 
     def _pause_claims(self,session,scope,origins,operation):
         from .trust import EvidenceTrust
@@ -83,6 +94,9 @@ class MigrationQuarantine:
             prior=self.store.db.execute('SELECT status FROM review_revisions WHERE scope_id=? AND assertion_id=? AND assertion_revision=? ORDER BY revision DESC LIMIT 1',
                 (scope,assertion,version)).fetchone()
             if prior and prior[0] in ('needs_review','rejected'):continue
+            from .endpoint_review_lifecycle import pause_for_quarantine
+            if pause_for_quarantine(self.store,session,scope,assertion,version,operation_id=operation) is not None:
+                held+=1;continue
             KnowledgeReview(self.store)._write(session,scope,assertion,version,'needs_review',None,
                 'Migration quarantine resolution requires separate knowledge verification.',[],operation)
             held+=1

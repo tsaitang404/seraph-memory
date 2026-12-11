@@ -24,6 +24,10 @@ class DecisionExecutor:
         old = self._head(batch['id'], key)
         if (old['id'] if old else None) != expected:
             fail('DECISION_CONFLICT', 'Decision changed; review the current revision.')
+        if target is not None:
+            from .entity_redirects import EntityRedirects
+            if EntityRedirects(self.store)._resolve_in_snapshot(batch['scope_id'],target)['redirected']:
+                fail('CANONICAL_IDENTITY_REVIEW_REQUIRED','Review the canonical entity before recording a new note identity decision.')
         event = identifier()
         revision = old['revision'] + 1 if old else 1
         self.store.db.execute('INSERT INTO migration_decision_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',

@@ -1,0 +1,3 @@
+-- Metadata-only parent cursors. Invalid, oversized and non-text references remain retained, not adopted.
+CREATE INDEX adjustment_assessment_parent ON jobs(scope_id,CASE WHEN length(CAST(payload_json AS BLOB))<=262144 THEN CASE WHEN json_valid(payload_json) THEN CASE WHEN json_type(payload_json,'$.binding.job_id')='text' THEN json_extract(payload_json,'$.binding.job_id') END END END,id) WHERE kind='knowledge.adjust-assess';
+CREATE INDEX adjustment_execution_parent ON jobs(scope_id,CASE WHEN length(CAST(payload_json AS BLOB))<=262144 THEN CASE WHEN json_valid(payload_json) THEN CASE WHEN json_type(payload_json,'$.assessment_job_id')='text' THEN json_extract(payload_json,'$.assessment_job_id') END END END,id) WHERE kind='knowledge.adjust-execute';

@@ -20,7 +20,9 @@ def retained_bytes(state,*,max_objects=100000):
     from .read_source_heads import SourceHeads
     from .read_mutation_checkpoint import OrdinaryMutationCheckpoint
     from .read_fts_snapshot import FtsShadowSnapshot
-    allowed=(L2SourceRefresh,_Projection,ResultBlockProofs,_BlockFacts,SourceEvidenceDependencies,
+    from .read_l3_source_refresh import L3SourceRefresh
+    borrowed_api=state.api if type(state) is L3SourceRefresh else object()
+    allowed=(L2SourceRefresh,L3SourceRefresh,_Projection,ResultBlockProofs,_BlockFacts,SourceEvidenceDependencies,
              SourceRevisionObservation,SourceHeads,OrdinaryMutationCheckpoint,FtsShadowSnapshot)
     seen=set();total=1024;pending=[state]
     while pending:
@@ -29,6 +31,8 @@ def retained_bytes(state,*,max_objects=100000):
         seen.add(identity)
         if len(seen)>max_objects:return None
         total+=sys.getsizeof(value)
+        if value is borrowed_api:
+            total+=512;continue
         if type(value) in (str,bytes,int,float,bool,type(None),datetime):continue
         if type(value) in (tuple,frozenset):pending.extend(value);continue
         if type(value) is ReaderDatabaseVersion:
@@ -37,7 +41,7 @@ def retained_bytes(state,*,max_objects=100000):
             total+=512;continue
         if type(value) in allowed and is_dataclass(value):
             if hasattr(value,'__dict__'):total+=sys.getsizeof(vars(value))
-            pending.extend(getattr(value,item.name) for item in fields(value) if not (type(value) is L2SourceRefresh and item.name=='api'))
+            pending.extend(getattr(value,item.name) for item in fields(value) if not (type(value) in (L2SourceRefresh,L3SourceRefresh) and item.name=='api'))
             continue
         return None
     return total
