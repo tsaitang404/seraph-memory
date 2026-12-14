@@ -268,7 +268,7 @@ class JobQueue:
             self.store.db.execute('UPDATE jobs SET lease_until=?,updated_at=? WHERE id=?', (now+lease_seconds, now, job_id))
             return self._read(scope_id, job_id)
 
-    def complete(self, session, scope_id, job_id, fencing_token, *, result=None, effect=None):
+    def complete(self, session, scope_id, job_id, fencing_token, *, result=None, effect=None, prepare=None):
         """Commit result and optional local effect atomically, after lease/version checks.
 
         Effect must call authorized commands using this same store. A thrown
@@ -287,6 +287,8 @@ class JobQueue:
             if not self._current_for_caller(session,scope_id,row['kind'],json.loads(row['payload_json']),json.loads(row['input_versions_json'])):
                 self.store.db.execute("UPDATE jobs SET state='superseded',lease_until=NULL,updated_at=? WHERE id=?", (now, job_id))
                 return self._read(scope_id, job_id)
+            if prepare is not None:
+                prepare()
             outcome = effect() if effect is not None else result
             encoded = encode(outcome)
             # A callback may not consume its own lease or mutate its generation.

@@ -26,7 +26,7 @@ class SourceAdjudication:
   return {**value,'preview_digest':digest(value)},context
  def preview(self,session,scope_id,*,source_review_job_id):
   with self.store.transaction(read_only=True):return self._preview(session,scope_id,source_review_job_id)[0]
- def decide(self,session,scope_id,*,source_review_job_id,expected_digest,verdict,quotes,reason,operation_id,confirm_decide=False):
+ def decide(self,session,scope_id,*,source_review_job_id,expected_digest,verdict,quotes,reason,operation_id,confirm_decide=False,_prepared_preview=None,_prepared_context=None):
   if confirm_decide is not True:fail('REVIEW_CONFIRMATION_REQUIRED','Explicitly decide the two exact source observations; this is not append approval.')
   reason=text(reason,'reason',1500)
   if credential_like(reason):fail('CREDENTIAL_CONTENT','Do not retain credentials in source decisions.')
@@ -38,7 +38,8 @@ class SourceAdjudication:
    for permission in ('read','write','accept','work'):self.store._authorize(session,scope_id,permission,_fresh=True)
    if not receipt_ledger_intact(self.store):fail('SOURCE_ADJUDICATION_UNPROVEN','Immutable native decision receipts are required.')
    def action():
-    p,context=self._preview(session,scope_id,source_review_job_id)
+    if _prepared_preview is None or _prepared_context is None:p,context=self._preview(session,scope_id,source_review_job_id)
+    else:p,context=_prepared_preview,_prepared_context
     if p['preview_digest']!=expected_digest:fail('REVISION_CONFLICT','Source decision inputs or actor changed.')
     if not p['reporter_known'] or not p['actor_distinct']:fail('SOURCE_ADJUDICATION_INDEPENDENCE_REQUIRED','A distinct known source reporter is required; do not infer historical identities.')
     if not p['actor_is_original_owner']:fail('EXTENSION_ADOPTION_ACTOR_REQUIRED','Only the actual original adoption administrator may decide this source support.')

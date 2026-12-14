@@ -16,6 +16,14 @@ import sqlite3
 import stat
 import time
 
+_POSIX_SECURITY = os.name == 'posix'
+
+
+def _private(info, mode):
+    return (not _POSIX_SECURITY
+            or info.st_uid == os.getuid()
+            and stat.S_IMODE(info.st_mode) == mode)
+
 
 class LoginError(Exception):
     pass
@@ -44,7 +52,7 @@ class WebAccounts:
         if not self.path.exists():
             fd=os.open(self.path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600);os.close(fd)
         info=self.path.stat()
-        if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode&0o077:
+        if not stat.S_ISREG(info.st_mode) or not _private(info,0o600):
             raise ValueError('Account database must be owner-only')
         self.db=sqlite3.connect(self.path,isolation_level=None,check_same_thread=False)
         self.db.row_factory=sqlite3.Row

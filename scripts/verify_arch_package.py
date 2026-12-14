@@ -30,7 +30,8 @@ def main():
     assert 'pkgname = seraph-memory\n' in metadata
     release=re.search(r'^pkgver = (\d+\.\d+\.\d+-\d+)$',metadata,re.M).group(1)
     version=release.rsplit('-',1)[0]
-    assert package.name==f'seraph-memory-{release}-any.pkg.tar.zst'
+    architecture=re.search(r'^arch = ([^\n]+)$',metadata,re.M).group(1)
+    assert package.name==f'seraph-memory-{release}-{architecture}.pkg.tar.zst'
     subprocess.run(['pacman','-Qip',str(package)],check=True,stdout=subprocess.DEVNULL)
     scratch=ROOT/'artifacts/packaging/verify';scratch.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(dir=scratch) as tmp:

@@ -1,6 +1,10 @@
 """Local Linux flock ownership. Never infer process death from PID or elapsed time."""
 from contextlib import contextmanager
-import ctypes,fcntl,hashlib,json,os,re,sqlite3,stat
+import ctypes,hashlib,json,os,re,sqlite3,stat
+try:
+    import fcntl
+except ImportError:
+    fcntl=None
 from pathlib import Path
 from .core import PlatformError,fail,digest,text
 from .privacy import credential_like
@@ -26,6 +30,7 @@ class GatewayExecutors:
         if function(os.fsencode(self.store.path),buffer)!=0:fail('GATEWAY_EXECUTOR_FILESYSTEM','Unable to verify the actual local filesystem type.')
         return ctypes.c_long.from_buffer(buffer).value&0xffffffff
     def _filesystem(self):
+        if fcntl is None or os.name!='posix':fail('GATEWAY_EXECUTOR_FILESYSTEM','Execution ownership requires a supported local Linux filesystem.')
         # Linux UAPI include/uapi/linux/magic.h. Query the mounted object itself,
         # not mountinfo device numbers (Btrfs subvolumes can differ).
         types={0xEF53:'ext',0x58465342:'xfs',0x9123683E:'btrfs',0x01021994:'tmpfs',0x794c7630:'overlay',0xF2F52010:'f2fs'}
@@ -70,7 +75,10 @@ class GatewayExecutors:
                 fd=os.open(key,os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC|(os.O_CREAT|os.O_EXCL if create else 0),0o600,dir_fd=directory)
                 info=os.fstat(fd)
                 if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or stat.S_IMODE(info.st_mode)!=0o600 or info.st_nlink!=1:fail('GATEWAY_EXECUTOR_IDENTITY','Use the original private regular guard file.')
-                try:fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                try:
+                    if fcntl is None:fail('GATEWAY_EXECUTOR_FILESYSTEM','Execution ownership requires a supported local Linux filesystem.')
+                    assert fcntl is not None
+                    fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
                 except BlockingIOError:fail('GATEWAY_EXECUTOR_ACTIVE','An executor still owns this call; waiting longer does not authorize recovery.')
                 if create:
                     if os.write(fd,os.urandom(32))!=32:fail('GATEWAY_EXECUTOR_IDENTITY','Unable to persist the execution guard.')

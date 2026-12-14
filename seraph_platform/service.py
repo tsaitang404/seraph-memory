@@ -1219,6 +1219,10 @@ def local_server(service, *, port=0):
                 try: length = int(lengths[0])
                 except ValueError: fail('INPUT_INVALID', 'Invalid body size.')
                 if not 0 <= length <= 262144:
+                    # Consume only the first byte beyond the accepted limit before
+                    # replying.  This keeps bounded clients from seeing a broken
+                    # pipe while retaining the request-size protection.
+                    self.rfile.read(262145)
                     self.reply(413, {'error':'REQUEST_TOO_LARGE'}); return
                 if self.headers.get_content_type() != 'application/json':
                     fail('INPUT_INVALID', 'JSON content is required.')

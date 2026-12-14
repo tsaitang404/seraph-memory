@@ -96,8 +96,14 @@ class SourceAdjudicationTasks:
   with self.store.transaction():
    self._authority(session,scope_id);job=self._job(session,scope_id,job_id);p=job['payload']
    if p['principal_id']!=session.principal_id:fail('EXTENSION_ADOPTION_ACTOR_REQUIRED','Only the actual original adoption owner may submit this task.')
+   context={};completed_value={}
+   def prepare():context.update(self.context(session,scope_id,job_id=job_id))
    def effect():
-    context=self.context(session,scope_id,job_id=job_id);raw=dict(schema='seraph.extension-assessment-response/1',extension_id=context['extension_id'],source_id=context['source']['source_id'],source_revision=context['source']['source_revision'],**submission);observation=validate(encode(raw),context)
-    receipt=SourceAdjudication(self.store).decide(session,scope_id,source_review_job_id=p['source_review_job_id'],expected_digest=p['preview']['preview_digest'],**observation,operation_id='source-adjudication-task:'+job_id+':'+str(fencing_token),confirm_decide=True)
-    return dict(schema='seraph.source-adjudication-task-result/1',request=observation,binding_digest=digest(p),decision_receipt=receipt)
-   self.queue.complete(session,scope_id,job_id,fencing_token,result=submission,effect=effect);return self.get(session,scope_id,job_id=job_id)
+    raw=dict(schema='seraph.extension-assessment-response/1',extension_id=context['extension_id'],source_id=context['source']['source_id'],source_revision=context['source']['source_revision'],**submission);observation=validate(encode(raw),context)
+    receipt=SourceAdjudication(self.store).decide(session,scope_id,source_review_job_id=p['source_review_job_id'],expected_digest=p['preview']['preview_digest'],**observation,operation_id='source-adjudication-task:'+job_id+':'+str(fencing_token),confirm_decide=True,_prepared_preview=p['preview'],_prepared_context=context)
+    completed_value.update(dict(schema='seraph.source-adjudication-task-result/1',request=observation,binding_digest=digest(p),decision_receipt=receipt))
+    return completed_value
+   completed=self.queue.complete(session,scope_id,job_id,fencing_token,result=submission,effect=effect,prepare=prepare)
+   if completed['state']=='succeeded' and completed_value:
+    v=p['preview'];return dict(schema='seraph.source-adjudication-task-status/1',job_id=job_id,source_review_job_id=p['source_review_job_id'],extension_id=v['extension_id'],assertion_id=v['assertion_id'],assertion_revision=v['assertion_revision'],source_id=v['source_id'],source_revision=v['source_revision'],state=completed['state'],attempts=completed['attempts'],fencing_token=completed['fencing_token'],lease_until=completed['lease_until'],error_code=completed['error_code'],binding_digest=digest(p),completion_digest=completed['completion_digest'],reported_by=completed['lease_owner'],inputs_current=True,stored_result_present=True,observation=completed_value['request'],decision_receipt=completed_value['decision_receipt'],read_only=True,**FLAGS)
+   return self.get(session,scope_id,job_id=job_id)

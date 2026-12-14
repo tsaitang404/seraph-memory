@@ -10,18 +10,27 @@ from .client import ClientError
 from .privacy import credential_like
 
 
+_POSIX_SECURITY = os.name == 'posix'
+_NOFOLLOW = getattr(os, 'O_NOFOLLOW', 0)
+_NONBLOCK = getattr(os, 'O_NONBLOCK', 0)
+
+
+def _private(info, mode):
+    return (not _POSIX_SECURITY
+            or info.st_uid == os.getuid()
+            and stat.S_IMODE(info.st_mode) == mode)
+
+
 class SessionDelivery:
     def __init__(self, path, client):
         path = Path(path).absolute()
         parent = path.parent.stat()
-        if (path.parent.resolve() != path.parent or parent.st_uid != os.getuid()
-                or stat.S_IMODE(parent.st_mode) != 0o700):
+        if path.parent.resolve() != path.parent or not _private(parent, 0o700):
             raise ClientError('DELIVERY_PRIVATE_DIRECTORY_REQUIRED')
-        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | _NOFOLLOW | _NONBLOCK, 0o600)
         try:
             info = os.fstat(fd)
-            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                    or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
+            if not stat.S_ISREG(info.st_mode) or not _private(info, 0o600) or info.st_nlink != 1:
                 raise ClientError('DELIVERY_PRIVATE_FILE_REQUIRED')
         finally:
             os.close(fd)

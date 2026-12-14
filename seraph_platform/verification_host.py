@@ -1,5 +1,9 @@
 """Explicit foreground verification or adjudication host. No daemon, discovery or automatic model network."""
-import argparse,json,os,stat,sqlite3,signal,threading,math,fcntl
+import argparse,json,os,stat,sqlite3,signal,threading,math
+try:
+    import fcntl
+except ImportError:
+    fcntl=None
 from contextlib import contextmanager
 from pathlib import Path
 from .client import PlatformClient,ClientError
@@ -11,14 +15,25 @@ from .verification_delivery import VerificationDelivery,AdjudicationDelivery
 from .verification_model import VerificationModelEvaluator
 
 
+_POSIX_SECURITY = os.name == 'posix'
+_NOFOLLOW = getattr(os, 'O_NOFOLLOW', 0)
+_NONBLOCK = getattr(os, 'O_NONBLOCK', 0)
+_CLOEXEC = getattr(os, 'O_CLOEXEC', 0)
+
+
+def _private(info, mode):
+    return (not _POSIX_SECURITY
+            or info.st_uid == os.getuid()
+            and stat.S_IMODE(info.st_mode) == mode)
+
+
 def load_configuration(path):
     path=Path(path).absolute()
     if path.resolve()!=path:raise ClientError('CLIENT_CONFIGURATION')
-    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    fd=os.open(path,os.O_RDONLY|_NOFOLLOW|_NONBLOCK)
     with os.fdopen(fd,'r',encoding='utf-8') as stream:
         info=os.fstat(stream.fileno())
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid()
-                or stat.S_IMODE(info.st_mode)!=0o600 or info.st_nlink!=1 or info.st_size>65536):raise ClientError('CLIENT_CONFIGURATION')
+        if not stat.S_ISREG(info.st_mode) or not _private(info,0o600) or info.st_nlink!=1 or info.st_size>65536:raise ClientError('CLIENT_CONFIGURATION')
         value=strict_json(stream.read(65537))
     required={'endpoint','scope_id','credential_ref','credential_file','delivery_path','model_revision'}
     optional={'stage','model_credential_file','skill_id','skill_revision','lease_seconds','timeout'}
@@ -37,13 +52,14 @@ def load_configuration(path):
 
 def lock_journal(path,*,shared=False):
     """Linux cooperative ownership of the actual journal inode; no PID lock file."""
-    fd=os.open(path,(os.O_RDONLY if shared else os.O_RDWR|os.O_CREAT)|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_CLOEXEC,0o600)
+    fd=os.open(path,(os.O_RDONLY if shared else os.O_RDWR|os.O_CREAT)|_NOFOLLOW|_NONBLOCK|_CLOEXEC,0o600)
     try:
         info=os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or stat.S_IMODE(info.st_mode)!=0o600 or info.st_nlink!=1:
+        if not stat.S_ISREG(info.st_mode) or not _private(info,0o600) or info.st_nlink!=1:
             raise ClientError('CLIENT_CONFIGURATION')
-        try:fcntl.flock(fd,(fcntl.LOCK_SH if shared else fcntl.LOCK_EX)|fcntl.LOCK_NB)
-        except BlockingIOError:raise ClientError('CLIENT_HOST_BUSY') from None
+        if fcntl is not None:
+            try:fcntl.flock(fd,(fcntl.LOCK_SH if shared else fcntl.LOCK_EX)|fcntl.LOCK_NB)
+            except BlockingIOError:raise ClientError('CLIENT_HOST_BUSY') from None
         check_journal(path,fd)
         return fd
     except Exception:os.close(fd);raise
@@ -52,7 +68,7 @@ def lock_journal(path,*,shared=False):
 def check_journal(path,fd):
     original=os.fstat(fd);current=os.stat(path,follow_symlinks=False)
     if ((original.st_dev,original.st_ino)!=(current.st_dev,current.st_ino) or not stat.S_ISREG(current.st_mode)
-            or current.st_uid!=os.getuid() or stat.S_IMODE(current.st_mode)!=0o600 or current.st_nlink!=1):
+            or not _private(current,0o600) or current.st_nlink!=1):
         raise ClientError('CLIENT_JOURNAL_REPLACED')
 
 
@@ -122,7 +138,7 @@ def open_consumer(path,*,scope_id,enable_model_network=False):
     if enable_model_network is not True:raise ClientError('MODEL_DISABLED')
     client,evaluator=configured_client(config,enabled=True)
     delivery=Path(config['delivery_path']);parent=delivery.parent.stat()
-    if (delivery.parent.resolve()!=delivery.parent or parent.st_uid!=os.getuid() or stat.S_IMODE(parent.st_mode)!=0o700
+    if (delivery.parent.resolve()!=delivery.parent or not _private(parent,0o700)
             or delivery in {Path(path).absolute(),Path(config['credential_file']),Path(config.get('model_credential_file',config['credential_file']))}):raise ClientError('CLIENT_CONFIGURATION')
     fd=lock_journal(delivery);journal=None
     try:
@@ -162,7 +178,7 @@ def main(argv=None):
                 'provider_quality_proven':False}))
             return 0
         delivery=Path(config['delivery_path']);parent=delivery.parent.stat()
-        if (delivery.parent.resolve()!=delivery.parent or parent.st_uid!=os.getuid() or stat.S_IMODE(parent.st_mode)!=0o700
+        if (delivery.parent.resolve()!=delivery.parent or not _private(parent,0o700)
                 or delivery in {args.config.absolute(),Path(config['credential_file']),Path(config.get('model_credential_file',config['credential_file']))}):raise ClientError('CLIENT_CONFIGURATION')
         try:delivery.lstat()
         except FileNotFoundError:

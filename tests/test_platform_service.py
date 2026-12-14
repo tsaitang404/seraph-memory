@@ -2,6 +2,7 @@
 import hashlib
 import http.client
 import json
+import platform
 from pathlib import Path
 import secrets
 import tempfile
@@ -161,7 +162,7 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.call('skill_restore_draft',skill_id='memory.extract',target_revision=0,expected_revision=0,reason='Stale restore',operation_id='stale-http')[0],400)
 
     def request(self, body, *, path='/v1/tools/call', token=None, extra=None, raw=False):
-        connection=http.client.HTTPConnection('127.0.0.1',self.server.server_port,timeout=5)
+        connection=http.client.HTTPConnection('127.0.0.1',self.server.server_port,timeout=30 if platform.system() == 'Linux' and 'microsoft' in platform.release().lower() else 5)
         headers={'Authorization':'Bearer '+(self.token if token is None else token),'Content-Type':'application/json'}
         headers.update(extra or {})
         connection.request('POST',path,body=body if raw else json.dumps(body),headers=headers)

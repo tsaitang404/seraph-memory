@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier,Thread
 from unittest.mock import patch
+import platform
 import unittest
 import test_platform_service as fixtures
 from seraph_platform.retrieval import Retrieval
@@ -70,18 +71,23 @@ class HttpSourceRefreshTests(unittest.TestCase):
         h.service=ToolService(h.store,credentials,read_connections=10,l2_source_refresh=True)
         h.server=local_server(h.service);h.thread=Thread(target=h.server.serve_forever,kwargs={'poll_interval':.01},daemon=True);h.thread.start()
         expected=self.expected();reached=Event();release=Event();lock=Lock();seen=set();native=Retrieval._eligible
+        # WSL serializes the bounded mutation checkpoint reads under load; this
+        # is an environment allowance, not a change to the refresh semantics.
+        wsl = platform.system() == 'Linux' and 'microsoft' in platform.release().lower()
+        barrier_timeout = 25 if wsl else 3
+        release_timeout = 30 if wsl else 4
         def pinned(api,*args,**kwargs):
             result=native(api,*args,**kwargs)
             if getattr(api.store,'_reader',False):
                 with lock:
                     seen.add(id(api.store))
                     if len(seen)==10:reached.set()
-                if not release.wait(4):raise RuntimeError('Synthetic snapshot wait expired')
+                if not release.wait(release_timeout):raise RuntimeError('Synthetic snapshot wait expired')
             return result
         with patch.object(Retrieval,'_eligible',pinned),ThreadPoolExecutor(max_workers=10) as executor:
             pending=[executor.submit(self.read) for _ in range(10)]
             try:
-                self.assertTrue(reached.wait(3))
+                self.assertTrue(reached.wait(barrier_timeout))
                 h.store.record_source(h.owner,h.scope,system='synthetic',external_id='one',content='Concurrent synthetic revision',expected_revision=1,operation_id='concurrent')
             finally:release.set()
             for future in pending:

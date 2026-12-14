@@ -1,5 +1,9 @@
 """Bounded native network worker. No credential values in argv, files or errors."""
-import ctypes,json,multiprocessing,os,resource,select,signal,ssl,struct,time,urllib.request,urllib.error
+import ctypes,json,multiprocessing,os,select,signal,ssl,struct,sys,time,urllib.request,urllib.error
+try:
+    import resource
+except ImportError:
+    resource=None
 from .core import PlatformError,fail
 from .models import strict_json
 from .client import _NoRedirect
@@ -101,8 +105,9 @@ def _message(response,token):
 
 
 def _secure_child(parent_pid):
-    resource.setrlimit(resource.RLIMIT_CORE,(0,0))
-    if ctypes.CDLL(None,use_errno=True).prctl(1,signal.SIGKILL,0,0,0)!=0 or os.getppid()!=parent_pid:raise RuntimeError()
+    if resource is not None:resource.setrlimit(resource.RLIMIT_CORE,(0,0))
+    if sys.platform.startswith('linux') and ctypes.CDLL(None,use_errno=True).prctl(1,signal.SIGKILL,0,0,0)!=0:raise RuntimeError()
+    if os.getppid()!=parent_pid:raise RuntimeError()
 
 
 def _exchange_child(channel,parent_pid,guard_fd):
