@@ -447,6 +447,7 @@ class ToolService:
             'hermes_memory_projection_get': (self.memory_projection.get, 'Read one existing instance-scoped canonical MEMORY.md projection binding and delivery state.'),
             'hermes_memory_projection_bind': (self.memory_projection.bind, 'Administrator-only bind an existing complete canonical L1 cache to one registered Hermes MEMORY.md after exact content and revision checks.'),
             'hermes_instance_config_get': (self.hermes_instances.config_get, 'Read the versioned instance-local SOUL, skills, tool grant and model configuration.'),
+            'hermes_instance_runtime_config': (self.hermes_instances.runtime_config, 'Resolve the fenced local runtime binding for the active Hermes instance worker.'),
             'hermes_instance_config_update': (self.hermes_instances.config_update, 'Administrator-only revision-checked update of one Hermes instance-local configuration.'),
 
             'trilium_identity_review_sources': (self.trilium_identity_review.sources, 'Administrator-only bounded scoped inventory of existing current source revisions for one exact note mapping revision. Returns IDs, eligibility and reasons only, never source bodies, origin references or credentials. Eligibility is informational and staging revalidates current independent verification and quarantine. Does not attest, write or contact Trilium.'),

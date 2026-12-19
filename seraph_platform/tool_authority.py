@@ -329,6 +329,7 @@ REVIEWED.update({
     'hermes_memory_projection_get':Requirement('seraph_platform.memory_projection.HermesMemoryProjection.get',('read',)),
     'hermes_memory_projection_bind':Requirement('seraph_platform.memory_projection.HermesMemoryProjection.bind',('read', 'write'),True),
     'hermes_instance_config_get':Requirement('seraph_platform.hermes_instances.HermesInstances.config_get',('read',)),
+    'hermes_instance_runtime_config':Requirement('seraph_platform.hermes_instances.HermesInstances.runtime_config',('read',)),
     'hermes_instance_config_update':Requirement('seraph_platform.hermes_instances.HermesInstances.config_update',('read', 'write'),True),
     'profile_conflict_preview':Requirement('seraph_platform.profile_bindings.ProfileBindings.conflict_preview',('read',)),
     'profile_conflict_resolve':Requirement('seraph_platform.profile_bindings.ProfileBindings.conflict_resolve',('read', 'write'),True),

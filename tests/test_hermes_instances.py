@@ -78,6 +78,9 @@ class HermesInstanceTests(unittest.TestCase):
         self.assertEqual(updated['revision'], 2)
         self.assertEqual(self.instances.config_get(self.worker, self.scope, instance_id=instance['id'])['config']['soul_path'],
                          'profile/SOUL.md')
+        runtime = self.instances.runtime_config(self.worker, self.scope, instance_id=instance['id'])
+        self.assertEqual(runtime['skills_path'], 'skills')
+        self.assertEqual(self.instances.list(self.worker, self.scope)['items'][0]['id'], instance['id'])
         with self.assertRaises(PlatformError) as error:
             self.instances.config_update(
                 self.admin, self.scope, instance_id=instance['id'], expected_revision=2,
@@ -85,6 +88,7 @@ class HermesInstanceTests(unittest.TestCase):
                 reason='Reject synthetic secret', operation_id='config-secret')
         self.assertEqual(error.exception.code, 'CREDENTIAL_CONTENT')
 
+    def test_scope_isolation(self):
         other = self.store.create_scope(self.admin, 'other')
         first = self.instances.register(self.admin, self.scope, profile_id='a', home='/srv/a',
                                        principal_id=self.principal, operation_id='scope-a')

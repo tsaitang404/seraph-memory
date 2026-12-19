@@ -1,6 +1,7 @@
 """Instance-scoped Hermes registration and fenced runtime state."""
 import json
 from .core import fail, text, revision, identifier, encode
+from .privacy import credential_like_json
 
 
 class HermesInstances:
@@ -77,6 +78,22 @@ class HermesInstances:
             return {'instance_id': instance_id, 'revision': instance['revision'],
                     'config': json.loads(row['config_json'])}
 
+    def runtime_config(self, session, scope_id, *, instance_id):
+        """Resolve the complete local runtime binding for one active worker."""
+        with self.store.transaction():
+            instance = self.active_for_worker(session, scope_id, instance_id=text(instance_id, 'instance_id', 128))
+            row = self.store.db.execute(
+                'SELECT config_json FROM hermes_instance_revisions WHERE instance_id=? AND revision=?',
+                (instance_id, instance['revision'])).fetchone()
+            if row is None:
+                fail('HERMES_INSTANCE_CONFIG_MISSING', 'Instance configuration history is incomplete.')
+            config = json.loads(row['config_json'])
+            if config.get('profile_id') != instance['profile_id'] or config.get('home') != instance['home']:
+                fail('HERMES_INSTANCE_CONFIG_STALE', 'Instance registration and local configuration disagree.')
+            if credential_like_json(config, row['config_json']):
+                fail('CREDENTIAL_CONTENT', 'Instance configuration contains credential-like content.')
+            return {'instance_id': instance_id, 'revision': instance['revision'], **config}
+
     def config_update(self, session, scope_id, *, instance_id, expected_revision,
                       config, reason, operation_id):
         self.store._admin(session); revision(expected_revision)
@@ -125,6 +142,7 @@ class HermesInstances:
                                        {'instance_id': instance_id, 'expected_revision': expected_revision,
                                         'config': config, 'reason': reason}, apply)
 
+    def list(self, session, scope_id, *, status=None):
         with self.store.transaction():
             self.store._authorize(session, scope_id, 'read')
             query = 'SELECT * FROM hermes_instances WHERE scope_id=?'
