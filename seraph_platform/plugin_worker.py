@@ -21,6 +21,11 @@ class NativePluginWorker:
         try:from tools.memory_tool_store import MemoryStore
         except ImportError:raise PlatformError('PLUGIN_AGENT_UNAVAILABLE','Hermes file adapter is not installed.') from None
         return HermesFiles(home,lock=MemoryStore._file_lock)
+    def _verify_instance(self,session,scope):
+        if self.instance_id:
+            from .hermes_instances import HermesInstances
+            return HermesInstances(self.store).active_for_worker(session,scope,instance_id=self.instance_id)
+        return None
     def _state(self,scope,key,default):
         if self.instance_id:
             exists=self.store.db.execute('SELECT 1 FROM hermes_instances WHERE scope_id=? AND id=? AND status=?',(scope,self.instance_id,'active')).fetchone()
@@ -100,6 +105,7 @@ class NativePluginWorker:
         if error not in ('TRILIUM_TRANSPORT_ERROR','TRILIUM_REMOTE_ERROR','CLIENT_TRANSPORT_ERROR'):return
         with self.store.transaction():self._save(scope,kind+'_pending',list(dict.fromkeys([*self._state(scope,kind+'_pending',[]),key])))
     def documents(self,session,scope,limit=5):
+        self._verify_instance(session,scope)
         h=self.plugins.require(session,scope,'hermes','files.read','files.write');t=self.plugins.require(session,scope,'trilium','notes.read','notes.write')
         config=t['config']
         from .plugin_sdk import NativePluginHost
@@ -133,6 +139,7 @@ class NativePluginWorker:
         self._save(scope,'document_inflight',[])
         return {'checked':out,'delivery':processed['state'],'profile_delivery':profile['state'],'memory_projection':projection['state']}
     def graphs(self,session,scope,limit=5):
+        self._verify_instance(session,scope)
         active=self.plugins.require(session,scope,'trilium','notes.read','notes.write','graph.sync')
         from .trilium_connections import TriliumConnections
         from .trilium_mapping import TriliumMapping

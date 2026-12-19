@@ -48,6 +48,15 @@ class HermesInstances:
             row = self._row(session, scope_id, text(instance_id, 'instance_id', 128))
             return dict(row)
 
+    def active_for_worker(self, session, scope_id, *, instance_id):
+        with self.store.transaction():
+            row = self._row(session, scope_id, text(instance_id, 'instance_id', 128))
+            if row['status'] != 'active':
+                fail('HERMES_INSTANCE_NOT_ACTIVE', 'The Hermes instance is not active.')
+            if row['principal_id'] != session.principal_id:
+                fail('HERMES_INSTANCE_PRINCIPAL', 'The caller is not the registered Hermes instance principal.')
+            return dict(row)
+
     def list(self, session, scope_id, *, status=None):
         with self.store.transaction():
             self.store._authorize(session, scope_id, 'read')

@@ -94,7 +94,7 @@ class HermesMemoryProjection:
     def project(self, session, scope_id, *, instance_id, files):
         with self.store.transaction():
             self.store._authorize(session, scope_id, 'work')
-            instance = self.instances.get(session, scope_id, instance_id=instance_id)
+            instance = self.instances.active_for_worker(session, scope_id, instance_id=instance_id)
             if instance['status'] != 'active':
                 fail('HERMES_INSTANCE_NOT_ACTIVE', 'The Hermes instance is not active.')
             row = self.store.db.execute(

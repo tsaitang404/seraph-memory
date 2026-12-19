@@ -30,6 +30,9 @@ class HermesInstanceTests(unittest.TestCase):
         with self.assertRaises(PlatformError) as error:
             self.instances.state_put(self.worker, self.scope, instance_id=a['id'], plugin_id='trilium', key='cursor', value='C', expected_revision=0)
         self.assertEqual(error.exception.code, 'REVISION_CONFLICT')
+        with self.assertRaises(PlatformError) as error:
+            self.instances.active_for_worker(Session(self.admin.principal_id), self.scope, instance_id=a['id'])
+        self.assertEqual(error.exception.code, 'HERMES_INSTANCE_PRINCIPAL')
 
     def test_register_is_idempotent_and_revision_update_is_fenced(self):
         first = self.instances.register(self.admin, self.scope, profile_id='a', home='/srv/a',

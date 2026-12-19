@@ -121,11 +121,12 @@ class ConfigDocuments:
         self.store.db.execute('INSERT INTO plugin_document_baselines VALUES (?,?,?,?,?,?,?,?,?,?,?)',(row['id'],row['scope_id'],rev,content,local,remote,blob,state,session.principal_id,operation,self.store.clock()))
         self.store.db.execute('UPDATE plugin_documents SET revision=? WHERE id=?',(rev,row['id']))
         self.store._event(row['scope_id'],'plugin_document',row['id'],rev,'plugin.document_synced' if state=='synced' else 'plugin.document_review',operation)
-    def _hermes(self,session,scope_id,instance_id=None,write=False):
+    def _hermes(self,session,scope_id,instance_id=None,write=False,worker=False):
         h=self.plugins.require(session,scope_id,'hermes','files.read',*(['files.write'] if write else []))
         if instance_id is None:return h
         from .hermes_instances import HermesInstances
-        instance=HermesInstances(self.store).get(session,scope_id,instance_id=instance_id)
+        registry=HermesInstances(self.store)
+        instance=registry.active_for_worker(session,scope_id,instance_id=instance_id) if worker else registry.get(session,scope_id,instance_id=instance_id)
         if instance['status']!='active':fail('HERMES_INSTANCE_NOT_ACTIVE','The Hermes instance is not active.')
         h=dict(h);h['instance_id']=instance_id;h['config']={**h['config'],'profile_id':instance['profile_id'],'home':instance['home']}
         return h
@@ -196,7 +197,7 @@ class DocumentSync:
         self.store=store;self.files=files;self.remote=remote;self.instance_id=instance_id;self.docs=ConfigDocuments(store);self.plugins=self.docs.plugins;self.queue=self.docs.queue
     def _authority(self,session,scope,write=False):
         self.store._admin(session);self.store._authorize(session,scope,'write')
-        h=self.docs._hermes(session,scope, self.instance_id, write=write)
+        h=self.docs._hermes(session,scope, self.instance_id, write=write, worker=self.instance_id is not None)
         t=self.plugins.require(session,scope,'trilium','notes.read',*(['notes.write'] if write else []))
         if str(self.files.home)!=h['config']['home']:fail('PLUGIN_PROFILE','The host file adapter is bound to another home.')
         from .trilium_connector import TriliumConnector
