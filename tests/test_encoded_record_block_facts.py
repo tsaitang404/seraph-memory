@@ -8,6 +8,7 @@ from seraph_platform.retrieval_projection import L2ResultProjections, Projection
 from seraph_platform.reader_version import ReaderDatabaseVersion
 from seraph_platform.retrieval_time import TemporalEligibility
 from seraph_platform.read_result_encoding import PreparedResultBody,materialize_record
+from seraph_platform.read_result_codec import preferred_codec
 from seraph_platform.read_result_merge import merge_revalidated
 from seraph_platform.retrieval import results_digest
 import test_retrieval_projection as fixtures
@@ -181,7 +182,7 @@ class EncodedRecordBlockFactsTests(unittest.TestCase):
                           for key in selected if rng.randrange(3)]
             expected=sorted([r for r in rows if r['assertion_id'] not in selected]+replacements,
                             key=lambda r:(-r['score'],r['assertion_id']))
-            projection,facts=self.capture(enabled=True,rows=rows,codec='zstd' if case%2 else 'zlib')
+            projection,facts=self.capture(enabled=True,rows=rows,codec=preferred_codec() if case%2 else 'zlib')
             for work in (65536,16*1024*1024):
                 result=merge_revalidated(projection,selected,replacements,max_bytes=1024*1024,
                                          max_work_bytes=work,block_proofs=facts,_with_facts=True)

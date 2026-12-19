@@ -98,7 +98,7 @@ class ConnectionTests(unittest.TestCase):
             # Remove the later multi-instance tables and their migration markers
             # so current schema additions are rebuilt in order on reopen.
             for instance_table in ('hermes_instance_migrations','hermes_memory_projections','hermes_instance_revisions','hermes_instance_events','hermes_instance_runtime_state','hermes_instances'):
-                self.fixture.store.db.execute('DROP TABLE '+instance_table)
+                self.fixture.store.db.execute('DROP TABLE IF EXISTS '+instance_table)
             self.fixture.store.db.execute("DELETE FROM platform_meta WHERE key LIKE 'migration_95_%' OR key LIKE 'migration_96_%' OR key LIKE 'migration_97_%' OR key LIKE 'migration_98_%' OR key LIKE 'migration_99_%'")
             self.fixture.store.db.execute('DROP TABLE legacy_fact_superseded_sources')
             self.fixture.store.db.execute('DROP TABLE legacy_fact_edit_parts')

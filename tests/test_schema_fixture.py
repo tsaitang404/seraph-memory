@@ -455,9 +455,12 @@ def without_context_pins_schema(connection):
 
 def without_forgetting_schema(connection):
     without_context_pins_schema(connection)
+    for table in ('hermes_instance_migrations','hermes_instance_revisions','hermes_memory_projections','hermes_instance_events','hermes_instance_runtime_state','hermes_instances'):
+        connection.execute('DROP TABLE IF EXISTS '+table)
     for table in ('extraction_review_events','extraction_review_resolutions','predicate_policy_heads','predicate_policy_revisions','forgetting_recovery_heads','forgetting_recovery_revisions','forgetting_source_blocks','forgetting_local_stops','forgetting_request_targets','forgetting_request_heads','forgetting_request_revisions','forgetting_requests'):
         connection.execute('DROP TABLE IF EXISTS '+table)
     connection.execute("DELETE FROM platform_meta WHERE key='migration_50_digest'")
+    connection.execute("DELETE FROM platform_meta WHERE key IN ('migration_95_digest','migration_96_digest','migration_97_digest','migration_98_digest','migration_99_digest')")
     connection.execute("DELETE FROM platform_meta WHERE key='migration_49_digest'")
     connection.execute("DELETE FROM platform_meta WHERE key IN ('migration_48_digest','promotion_structural_guard')")
     connection.execute("DELETE FROM platform_meta WHERE key='migration_47_digest'")
