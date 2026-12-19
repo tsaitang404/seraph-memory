@@ -195,9 +195,10 @@ class DocumentSync:
     """Durable desired-state delivery. Existing files/notes only, no creations."""
     def __init__(self,store,*,files,remote,instance_id=None):
         self.store=store;self.files=files;self.remote=remote;self.instance_id=instance_id;self.docs=ConfigDocuments(store);self.plugins=self.docs.plugins;self.queue=self.docs.queue
-    def _authority(self,session,scope,write=False):
+    def _authority(self,session,scope,instance_id=None,write=False):
+        if instance_id is None:instance_id=self.instance_id
         self.store._admin(session);self.store._authorize(session,scope,'write')
-        h=self.docs._hermes(session,scope, self.instance_id, write=write, worker=self.instance_id is not None)
+        h=self.docs._hermes(session,scope, instance_id, write=write, worker=instance_id is not None)
         t=self.plugins.require(session,scope,'trilium','notes.read',*(['notes.write'] if write else []))
         if str(self.files.home)!=h['config']['home']:fail('PLUGIN_PROFILE','The host file adapter is bound to another home.')
         from .trilium_connector import TriliumConnector
@@ -206,13 +207,13 @@ class DocumentSync:
         return h,t
     def enqueue(self,session,scope_id,*,document_id):
         with self.store.transaction():
-            h,t=self._authority(session,scope_id);document=self.docs.get(session,scope_id,document_id=document_id)
+            h,t=self._authority(session,scope_id,self.instance_id);document=self.docs.get(session,scope_id,document_id=document_id)
             if document['profile_id']!=h['config']['profile_id'] or (self.instance_id is not None and document['instance_id']!=self.instance_id):fail('PLUGIN_PROFILE','This document belongs to another Hermes instance.')
         relative=document['relative_path']
         with self.files.locked(relative):
             local=self.files.read(relative);observation=self.remote.observe(document['note_id']);remote=note_decode(observation.content)
             with self.store.transaction():
-                self._authority(session,scope_id)
+                self._authority(session,scope_id,self.instance_id)
                 current=self.docs.get(session,scope_id,document_id=document_id)
                 if current!=document:fail('REVISION_CONFLICT','Document changed while observing endpoints.')
                 unresolved=self.store.db.execute('SELECT a.job_id FROM plugin_sync_attempts a LEFT JOIN plugin_sync_results r ON r.attempt_id=a.id WHERE a.document_id=? AND r.attempt_id IS NULL ORDER BY a.created_at LIMIT 1',(document_id,)).fetchone()
@@ -228,14 +229,14 @@ class DocumentSync:
                     return {'state':'conflict','document_id':document_id}
                 target=next(iter(targets),base['content']);document_text(target)
                 if base['state']=='synced' and local==remote==platform==base['content']:return {'state':'unchanged','document_id':document_id}
-                key=identifier();payload=dict(attempt_id=key)
+                key=identifier();payload=dict(attempt_id=key,instance_id=self.instance_id or document['instance_id'])
                 job=self.queue.enqueue(session,scope_id,kind=KIND,dedupe_key='document:'+key,payload=payload,max_attempts=3)
                 self.store.db.execute('INSERT INTO plugin_sync_attempts (id,document_id,scope_id,document_revision,configuration_digest,target_content,local_content,remote_content,remote_blob_id,platform_source_revision,principal_id,operation_id,created_at,job_id,instance_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(key,document_id,scope_id,current['revision'],digest([h['revision'],t['revision']]),target,local,observation.content,observation.blob_id,document['source']['revision'],session.principal_id,'plugin-sync:'+key,self.store.clock(),job['id'],self.instance_id or document['instance_id']))
                 return job
     def reconcile(self,session,scope_id,*,attempt_id):
         """Recover an exhausted attempt only after the exact target is observed."""
         with self.store.transaction():
-            self._authority(session,scope_id,True)
+            self._authority(session,scope_id,self.instance_id,True)
             row=self.store.db.execute('SELECT * FROM plugin_sync_attempts WHERE id=? AND scope_id=?',(attempt_id,scope_id)).fetchone()
             if not row or row['principal_id']!=session.principal_id:fail('NOT_FOUND','Delivery attempt is unavailable.')
             attempt=dict(row);document=self.docs.get(session,scope_id,document_id=row['document_id'])
@@ -243,7 +244,7 @@ class DocumentSync:
             if previous:return {'state':previous['state'],'already_reconciled':True}
         def guard():
             with self.store.transaction():
-                h,t=self._authority(session,scope_id,True)
+                h,t=self._authority(session,scope_id,self.instance_id,True)
                 current=self.docs.get(session,scope_id,document_id=attempt['document_id'])
                 from .profile_bindings import ProfileBindings
                 ProfileBindings(self.store).guard(session,scope_id,current)
@@ -269,15 +270,15 @@ class DocumentSync:
 
     def process_one(self,session,scope_id):
         with self.store.transaction():
-            self._authority(session,scope_id,True)
-            job=self.queue.claim(session,scope_id,kinds=[KIND],lease_seconds=120)
+            self._authority(session,scope_id,self.instance_id,True)
+            job=self.queue.claim(session,scope_id,kinds=[KIND],lease_seconds=120,instance_id=self.instance_id)
             if job is None:return {'state':'idle'}
             attempt=self.store.db.execute('SELECT * FROM plugin_sync_attempts WHERE id=? AND scope_id=?',(job['payload'].get('attempt_id'),scope_id)).fetchone()
             if not attempt or attempt['job_id']!=job['id'] or attempt['principal_id']!=session.principal_id:fail('PLUGIN_QUEUE_UNTRUSTED','Only the trusted host may execute its document attempts.')
             document=self.docs.get(session,scope_id,document_id=attempt['document_id'])
         def guard():
             with self.store.transaction():
-                h,t=self._authority(session,scope_id,True)
+                h,t=self._authority(session,scope_id,self.instance_id,True)
                 self.queue._running(self.queue._owned(session,scope_id,job['id'],job['fencing_token']))
                 current=self.docs.get(session,scope_id,document_id=attempt['document_id'])
                 from .profile_bindings import ProfileBindings

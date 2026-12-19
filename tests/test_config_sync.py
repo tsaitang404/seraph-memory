@@ -6,6 +6,7 @@ from seraph_platform.plugins import PluginRegistry
 from seraph_platform.config_sync import ConfigDocuments,DocumentSync,HermesFiles,note_encode,note_decode
 from seraph_platform.trilium_connector import TriliumConnector,TriliumObservation
 from seraph_platform.client import ClientError
+from seraph_platform.queue import JobQueue
 
 
 class Remote:
@@ -39,6 +40,18 @@ class SyncTests(unittest.TestCase):
         self.key=self.binding['document_id']
     def stage(self):return self.sync.enqueue(self.admin,self.scope,document_id=self.key)
     def run_one(self):return self.sync.process_one(self.admin,self.scope)
+    def test_queue_claim_filters_document_jobs_by_instance(self):
+        queue=JobQueue(self.store)
+        queue.enqueue(self.admin,self.scope,kind='plugin.document.sync/1',dedupe_key='queue-a',payload={'attempt_id':'a','instance_id':'instance-a'})
+        queue.enqueue(self.admin,self.scope,kind='plugin.document.sync/1',dedupe_key='queue-b',payload={'attempt_id':'b','instance_id':'instance-b'})
+        claimed=queue.claim(self.admin,self.scope,kinds=['plugin.document.sync/1'],instance_id='instance-b')
+        self.assertIsNotNone(claimed)
+        self.assertEqual(claimed['payload']['attempt_id'],'b')
+        claimed=queue.claim(self.admin,self.scope,kinds=['plugin.document.sync/1'],instance_id='instance-a')
+        self.assertIsNotNone(claimed)
+        assert claimed is not None
+        self.assertEqual(claimed['payload']['attempt_id'],'a')
+
     def test_push_pull_and_platform_edits_share_one_document(self):
         self.file.write_text('Changed in Hermes.');job=self.stage();self.assertEqual(self.stage()['id'],job['id'])
         self.assertEqual(self.run_one()['state'],'succeeded');self.assertEqual(note_decode(self.remote.content),self.file.read_text())

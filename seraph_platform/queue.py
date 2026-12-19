@@ -209,7 +209,8 @@ class JobQueue:
             fail('NOT_FOUND', 'Task is unavailable.')
         return self._decode(row)
 
-    def claim(self, session, scope_id, *, kinds=None, lease_seconds=60, job_id=None):
+    def claim(self, session, scope_id, *, kinds=None, lease_seconds=60, job_id=None, instance_id=None):
+        if instance_id is not None:instance_id=text(instance_id,'instance_id',128)
         if type(lease_seconds) is not int or not 1 <= lease_seconds <= 3600:
             fail('INPUT_INVALID', 'Lease must be 1–3600 seconds.')
         if kinds is not None and (not isinstance(kinds, list) or not kinds or len(kinds)>100 or any(not isinstance(k,str) or not k.strip() for k in kinds)):
@@ -229,8 +230,10 @@ class JobQueue:
                 params += kinds
             query += ' ORDER BY run_after,created_at,id'
             for row in self.store.db.execute(query, params).fetchall():
+                owner_payload=json.loads(row['payload_json'])
+                if instance_id is not None and (not isinstance(owner_payload,dict) or owner_payload.get('instance_id')!=instance_id):
+                    continue
                 if row['kind'] in ('knowledge.coalescence-input-review','knowledge.coalescence-assess','knowledge.evidence-source-adjudicate'):
-                    owner_payload=json.loads(row['payload_json'])
                     if isinstance(owner_payload,dict) and isinstance(owner_payload.get('principal_id'),str) and owner_payload['principal_id'] and owner_payload['principal_id']!=session.principal_id:
                         # Another caller must not retire valid actor-bound work
                         # merely by scanning this shared queue.
