@@ -95,7 +95,7 @@ class HermesInstances:
 
     def state_get(self, session, scope_id, *, instance_id, plugin_id, key, default=None):
         with self.store.transaction():
-            self._row(session, scope_id, instance_id)
+            self.active_for_worker(session, scope_id, instance_id=instance_id)
             row = self.store.db.execute(
                 'SELECT value_json FROM hermes_instance_runtime_state WHERE scope_id=? AND instance_id=? AND plugin_id=? AND key=?',
                 (scope_id, instance_id, plugin_id, key)).fetchone()
@@ -104,8 +104,7 @@ class HermesInstances:
     def state_put(self, session, scope_id, *, instance_id, plugin_id, key, value,
                   expected_revision=None):
         with self.store.transaction():
-            self.store._authorize(session, scope_id, 'work')
-            self._row(session, scope_id, instance_id)
+            self.active_for_worker(session, scope_id, instance_id=instance_id)
             row = self.store.db.execute(
                 'SELECT revision FROM hermes_instance_runtime_state WHERE scope_id=? AND instance_id=? AND plugin_id=? AND key=?',
                 (scope_id, instance_id, plugin_id, key)).fetchone()
