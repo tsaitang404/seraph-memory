@@ -1,7 +1,7 @@
 """Instance-scoped Hermes registration and fenced runtime state."""
 import json
 from .core import fail, text, revision, identifier, encode
-from .privacy import credential_like_json
+from .privacy import credential_like, credential_like_json
 
 
 class HermesInstances:
@@ -93,6 +93,27 @@ class HermesInstances:
             if credential_like_json(config, row['config_json']):
                 fail('CREDENTIAL_CONTENT', 'Instance configuration contains credential-like content.')
             return {'instance_id': instance_id, 'revision': instance['revision'], **config}
+
+    def load_local_files(self, session, scope_id, *, instance_id, files):
+        """Read one instance's real SOUL and skill files through its fenced home."""
+        config = self.runtime_config(session, scope_id, instance_id=instance_id)
+        soul_path = config['soul_path']
+        with files.locked(soul_path):
+            soul = files.read(soul_path)
+        if credential_like(soul):
+            fail('CREDENTIAL_CONTENT', 'SOUL.md contains credential-like content.')
+        skill_paths = files.list_files(config['skills_path'], limit=256)
+        skills = {}
+        for path in skill_paths:
+            with files.locked(path):
+                content = files.read(path)
+            if credential_like_json(content, content):
+                fail('CREDENTIAL_CONTENT', 'A skill file contains credential-like content.')
+            skills[path] = content
+        return {'instance_id': instance_id, 'revision': config['revision'],
+                'profile_id': config['profile_id'], 'home': config['home'],
+                'soul': soul, 'skills': skills,
+                'tool_grants': config['tool_grants'], 'model_config': config['model_config']}
 
     def config_update(self, session, scope_id, *, instance_id, expected_revision,
                       config, reason, operation_id):

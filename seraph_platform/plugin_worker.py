@@ -127,6 +127,7 @@ class NativePluginWorker:
         transport=host.trilium_transport(binding,timeout=15)
         remote=TriliumConnector(config['endpoint'],config['instance_id'],config['credential_ref'],lambda _:None,timeout=15,allow_writes=True,host_request=transport.request_json)
         sync=DocumentSync(self.store,files=self.files_factory(h['config']['home']),remote=remote,instance_id=self.instance_id);out=[]
+        local_files=HermesInstances(self.store).load_local_files(session,scope,instance_id=self.instance_id,files=sync.files) if self.instance_id else None
         from .memory_projection import HermesMemoryProjection
         projection=HermesMemoryProjection(self.store).project(session,scope,instance_id=self.instance_id,files=sync.files) if self.instance_id else {'state':'legacy'}
         from .profile_delivery import ProfileApply
@@ -150,7 +151,10 @@ class NativePluginWorker:
             try:ProfileBindings(self.store).reconcile(session,scope,key)
             except (PlatformError,ClientError) as e:out.append({'document_id':key,'error_code':e.code})
         self._save(session,scope,'document_inflight',[])
-        return {'checked':out,'delivery':processed['state'],'profile_delivery':profile['state'],'memory_projection':projection['state']}
+        return {'checked':out,'delivery':processed['state'],'profile_delivery':profile['state'],'memory_projection':projection['state'],
+                'instance_files':None if local_files is None else {'revision':local_files['revision'],
+                'soul_loaded':bool(local_files['soul']),'skill_count':len(local_files['skills']),
+                'tool_grant_count':len(local_files['tool_grants'])}}
     def graphs(self,session,scope,limit=5):
         instance_config=self._verify_instance(session,scope)
         active=self.plugins.require(session,scope,'trilium','notes.read','notes.write','graph.sync')

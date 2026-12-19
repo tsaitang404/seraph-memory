@@ -82,6 +82,29 @@ class HermesFiles:
         if (before.st_size,before.st_mtime_ns,before.st_ctime_ns,before.st_ino)!=(after.st_size,after.st_mtime_ns,after.st_ctime_ns,after.st_ino) or (current.st_dev,current.st_ino)!=(before.st_dev,before.st_ino):fail('PLUGIN_FILE_CHANGED','File changed during observation.')
         try:return document_text(data.decode())
         except UnicodeError:fail('PLUGIN_FILE_ENCODING','Configuration files must be UTF-8.')
+    def list_files(self,relative,*,limit=256):
+        """List owned regular files below one private Hermes home directory."""
+        if not isinstance(relative,str):fail('PLUGIN_FILE_PATH','Use a relative Hermes directory path.')
+        directory=PurePosixPath(relative)
+        if (not directory.parts or any(part.startswith('.') for part in directory.parts)
+                or str(directory)!=relative or directory.is_absolute() or '..' in directory.parts):
+            fail('PLUGIN_FILE_PATH','Hermes directories must stay inside the configured home.')
+        root=self.home/relative
+        if root.resolve()!=root or not root.is_dir() or root.is_symlink():fail('PLUGIN_FILE_PATH','The configured Hermes directory is unavailable.')
+        found=[]
+        for current,dirs,files in os.walk(root,followlinks=False):
+            dirs[:] = sorted(d for d in dirs if not (Path(current)/d).is_symlink())
+            for name in sorted(files):
+                path=Path(current)/name
+                if path.is_symlink():fail('PLUGIN_FILE_PATH','Symlink files require separate explicit handling.')
+                if len(found)>=limit:fail('PLUGIN_WORKLOAD_TOO_LARGE','The configured Hermes directory exceeds its bounded file limit.')
+                relative_path=path.relative_to(self.home).as_posix()
+                info=path.lstat()
+                if not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or info.st_nlink!=1 or info.st_mode&0o022:
+                    fail('PLUGIN_FILE_PRIVATE','Hermes files must be owned private regular files.')
+                found.append(relative_path)
+        return found
+
     def replace(self,relative,expected,value):
         path=self.path(relative);value=document_text(value)
         if self.read(relative)!=expected:fail('PLUGIN_FILE_CHANGED','Local file changed; preserve both versions.')

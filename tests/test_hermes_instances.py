@@ -102,6 +102,39 @@ class HermesInstanceTests(unittest.TestCase):
             'SELECT value_json FROM plugin_runtime_state WHERE scope_id=? AND plugin_id=? AND key=?',
             (self.scope, 'trilium', 'document_cursor')).fetchone()[0], 'legacy-value')
 
+    def test_instance_local_soul_and_skills_are_loaded_from_bound_home(self):
+        from contextlib import contextmanager
+        from seraph_platform.config_sync import HermesFiles
+        @contextmanager
+        def lock(_path):
+            yield
+        home_a = Path(self.temp.name) / 'home-a'
+        home_a.mkdir(mode=0o700)
+        (home_a / 'skills' / 'local').mkdir(mode=0o700, parents=True)
+        (home_a / 'SOUL.md').write_text('instance A soul', encoding='utf-8')
+        (home_a / 'skills' / 'local' / 'SKILL.md').write_text('instance A skill', encoding='utf-8')
+        instance = self.instances.register(self.admin, self.scope, profile_id='local-a', home=str(home_a),
+                                           principal_id=self.principal, namespace='local-a', operation_id='local-register')
+        self.instances.config_update(self.admin, self.scope, instance_id=instance['id'], expected_revision=1,
+                                     config={'tool_grants': ['memory.read.shared'], 'model_config': {'model': 'fixture-model'}},
+                                     reason='Configure local fixture', operation_id='local-config')
+        files = HermesFiles(home_a, lock=lock)
+        loaded = self.instances.load_local_files(self.worker, self.scope, instance_id=instance['id'], files=files)
+        self.assertEqual(loaded['soul'], 'instance A soul')
+        self.assertEqual(loaded['skills'], {'skills/local/SKILL.md': 'instance A skill'})
+        self.assertEqual(loaded['tool_grants'], ['memory.read.shared'])
+        self.assertEqual(loaded['model_config'], {'model': 'fixture-model'})
+
+        (home_a / 'skills' / 'local' / 'secret').mkdir(mode=0o700)
+        (home_a / 'skills' / 'local' / 'secret' / 'SKILL.md').write_text('API_KEY=synthetic-secret', encoding='utf-8')
+        with self.assertRaises(PlatformError) as error:
+            self.instances.load_local_files(self.worker, self.scope, instance_id=instance['id'], files=files)
+        self.assertEqual(error.exception.code, 'CREDENTIAL_CONTENT')
+        with self.assertRaises(PlatformError) as error:
+            self.instances.config_update(self.admin, self.scope, instance_id=instance['id'], expected_revision=2,
+                                         config={'skills_path': '../shared'}, reason='Reject path escape', operation_id='local-path-escape')
+        self.assertEqual(error.exception.code, 'INPUT_INVALID')
+
     def test_scope_isolation(self):
         other = self.store.create_scope(self.admin, 'other')
         first = self.instances.register(self.admin, self.scope, profile_id='a', home='/srv/a',
