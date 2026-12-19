@@ -97,7 +97,7 @@ class _ReadAuthoritySnapshot:
 
 
 class PlatformStore:
-    SCHEMA_VERSION = '98'
+    SCHEMA_VERSION = '99'
 
     def __init__(self, path, *, clock=time.time):
         # Explicit path only. Native versioned migrations never discover or
@@ -243,7 +243,7 @@ class PlatformStore:
             elif 'platform_meta' not in tables:
                 fail('DATABASE_INCOMPATIBLE', 'Existing database is not a Seraph platform database; nothing was migrated.')
             version = self.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()
-            if not version or version[0] not in ('1','2','3','4','5','6','7','8','9','10','11','12','13','14','15','16','17','18','19','20','21','22','23','24','25','26','27','28','29','30','31','32','33','34','35','36','37','38','39','40','41','42','43','44','45','46','47','48','49','50','51','52','53','54','55','56','57','58','59','60','61','62','63','64','65','66','67','68','69','70','71','72','73','74','75','76','77','78','79','80','81','82','83','84','85','86','87','88','89','90','91','92','93','94','95','96','97','98'):
+            if not version or version[0] not in ('1','2','3','4','5','6','7','8','9','10','11','12','13','14','15','16','17','18','19','20','21','22','23','24','25','26','27','28','29','30','31','32','33','34','35','36','37','38','39','40','41','42','43','44','45','46','47','48','49','50','51','52','53','54','55','56','57','58','59','60','61','62','63','64','65','66','67','68','69','70','71','72','73','74','75','76','77','78','79','80','81','82','83','84','85','86','87','88','89','90','91','92','93','94','95','96','97','98','99'):
                 fail('SCHEMA_VERSION', 'Unsupported platform schema version.')
             checksum = self.db.execute("SELECT value FROM platform_meta WHERE key='schema_digest'").fetchone()
             if not checksum or checksum[0] != schema_digest:
@@ -254,7 +254,7 @@ class PlatformStore:
                     fail('DATABASE_FOREIGN_KEYS', 'Existing foreign-key errors require explicit repair before migration.')
                 if self.db.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
                     fail('DATABASE_INTEGRITY', 'Existing database integrity must be restored before migration.')
-            for number in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98):
+            for number in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99):
                 extra_sql = Path(__file__).with_name(f'migration_v{number}.sql').read_text()
                 extra_digest = hashlib.sha256(extra_sql.encode()).hexdigest()
                 if current < number:
@@ -349,7 +349,7 @@ class PlatformStore:
             required.update({'trilium_push_attempts','trilium_push_observations'})
             required.update({'legacy_tool_facts','legacy_tool_fact_parts','legacy_fact_withdrawals','legacy_fact_withdrawal_sources','legacy_fact_edits','legacy_fact_edit_parts','legacy_fact_superseded_sources'})
             required.update({'automation_policy_heads','automation_policy_revisions'})
-            required.update({'hermes_instances','hermes_instance_runtime_state','hermes_instance_events','hermes_memory_projections','hermes_instance_revisions'})
+            required.update({'hermes_instances','hermes_instance_runtime_state','hermes_instance_events','hermes_memory_projections','hermes_instance_revisions','hermes_instance_migrations'})
             required.update({'knowledge_feedback','review_heads','review_revisions'})
             required.update({'migration_decision_events','migration_decision_heads'})
             required.update({'import_batches','import_items','legacy_refs','trilium_notes','trilium_bindings','legacy_fact_entity_links'})

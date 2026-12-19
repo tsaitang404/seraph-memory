@@ -58,7 +58,8 @@ class HermesInstanceTests(unittest.TestCase):
         with sqlite3.connect(path) as old:
             self.store.db.backup(old)
             old.execute('DROP TABLE hermes_instance_revisions')
-            old.execute("DELETE FROM platform_meta WHERE key LIKE 'migration_' || '98' || '_digest'")
+            old.execute('DROP TABLE hermes_instance_migrations')
+            old.execute("DELETE FROM platform_meta WHERE key LIKE 'migration_' || '98' || '_digest' OR key LIKE 'migration_' || '99' || '_digest'")
             old.execute("UPDATE platform_meta SET value='97' WHERE key='schema_version'")
             old.commit()
         upgraded = PlatformStore(path)
