@@ -21,6 +21,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
+      - name: Multi-instance migration and E2E tests
+        run: python -m unittest -q tests.test_hermes_migration tests.test_multi_instance_e2e
       - name: Python tests
         run: python -m unittest discover -s tests -p 'test_*.py' -q
       - name: Node tests
