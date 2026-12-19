@@ -40,7 +40,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install package build tools
-        run: pacman -Sy --noconfirm python nodejs npm libarchive zstd
+        run: pacman -Sy --noconfirm python python-idna python-yaml nodejs npm git openssl libarchive zstd
       - name: Build source and package
         run: python scripts/build_arch_package.py --force
       - name: Verify package
