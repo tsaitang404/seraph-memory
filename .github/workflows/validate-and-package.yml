@@ -1,0 +1,57 @@
+name: Seraph validation and package
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Python tests
+        run: python -m unittest discover -s tests -p 'test_*.py' -q
+      - name: Node tests
+        run: node --test --test-reporter=dot prototype/*.test.mjs integrations/trilium/*.test.mjs
+      - name: Compile and diff checks
+        run: python -m compileall -q seraph_platform scripts && git diff --check
+
+  package:
+    needs: test
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install package build tools
+        run: pacman -Sy --noconfirm python nodejs npm libarchive zstd
+      - name: Build source and package
+        run: python scripts/build_arch_package.py --force
+      - name: Verify package
+        shell: bash
+        run: |
+          package=$(find artifacts/packaging/packages -name '*.pkg.tar.zst' -type f | sort | tail -n 1)
+          test -n "$package"
+          python scripts/verify_arch_package.py "$package"
+      - name: Write provenance
+        run: |
+          sha256sum artifacts/packaging/packages/*.pkg.tar.zst > artifacts/packaging/packages/SHA256SUMS
+          printf '{"head_sha":"%s","ref":"%s"}\n' "$GITHUB_SHA" "$GITHUB_REF" > artifacts/packaging/packages/PROVENANCE.json
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: seraph-memory-package-${{ github.sha }}
+          path: artifacts/packaging/packages/*
+          if-no-files-found: error

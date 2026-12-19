@@ -3,5 +3,6 @@ __version__ = '0.3.0'
 
 from .core import PlatformStore, PlatformError, Session
 from .queue import JobQueue
+from .hermes_instances import HermesInstances
 
-__all__ = ['PlatformStore', 'PlatformError', 'Session', 'JobQueue']
+__all__ = ['PlatformStore', 'PlatformError', 'Session', 'JobQueue', 'HermesInstances']
