@@ -108,6 +108,8 @@ class NativePluginWorker:
         transport=host.trilium_transport(binding,timeout=15)
         remote=TriliumConnector(config['endpoint'],config['instance_id'],config['credential_ref'],lambda _:None,timeout=15,allow_writes=True,host_request=transport.request_json)
         sync=DocumentSync(self.store,files=self.files_factory(h['config']['home']),remote=remote,instance_id=self.instance_id);out=[]
+        from .memory_projection import HermesMemoryProjection
+        projection=HermesMemoryProjection(self.store).project(session,scope,instance_id=self.instance_id,files=sync.files) if self.instance_id else {'state':'legacy'}
         from .profile_delivery import ProfileApply
         profile=ProfileApply(self.store,files=sync.files,remote=remote,instance_id=self.instance_id).process_one(session,scope)
         ready=self._priority(session,scope,'document',files=sync.files,profile=h['config']['profile_id'],limit=limit)
@@ -129,7 +131,7 @@ class NativePluginWorker:
             try:ProfileBindings(self.store).reconcile(session,scope,key)
             except (PlatformError,ClientError) as e:out.append({'document_id':key,'error_code':e.code})
         self._save(scope,'document_inflight',[])
-        return {'checked':out,'delivery':processed['state'],'profile_delivery':profile['state']}
+        return {'checked':out,'delivery':processed['state'],'profile_delivery':profile['state'],'memory_projection':projection['state']}
     def graphs(self,session,scope,limit=5):
         active=self.plugins.require(session,scope,'trilium','notes.read','notes.write','graph.sync')
         from .trilium_connections import TriliumConnections

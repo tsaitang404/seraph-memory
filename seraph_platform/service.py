@@ -247,6 +247,8 @@ class ToolService:
         from .plugins import PluginRegistry
         from .config_sync import ConfigDocuments
         self.plugins=PluginRegistry(store);self.config_documents=ConfigDocuments(store)
+        from .memory_projection import HermesMemoryProjection
+        self.memory_projection=HermesMemoryProjection(store)
         from .knowledge_views import KnowledgeViews
         self.knowledge_views=KnowledgeViews(store)
         from .entity_aliases import EntityAliases
@@ -440,6 +442,8 @@ class ToolService:
             'plugin_document_get': (self.config_documents.get, 'Read complete platform content, common baseline and retained conflicting endpoint snapshots for one bound document.'),
             'plugin_document_write': (self.config_documents.write, 'Version-bound edit of a configuration document. Reuses existing L1 caches for memory files. Sync plugins deliver only to explicitly bound paths and notes; conflicts stop delivery.'),
             'plugin_document_resolve': (self.config_documents.resolve, 'Administrator-only explicit choice among preserved local, remote or platform content after a conflict. Requires current document/source revisions and reason; subsequent delivery rechecks both endpoints.'),
+            'hermes_memory_projection_get': (self.memory_projection.get, 'Read one existing instance-scoped canonical MEMORY.md projection binding and delivery state.'),
+            'hermes_memory_projection_bind': (self.memory_projection.bind, 'Administrator-only bind an existing complete canonical L1 cache to one registered Hermes MEMORY.md after exact content and revision checks.'),
 
             'trilium_identity_review_sources': (self.trilium_identity_review.sources, 'Administrator-only bounded scoped inventory of existing current source revisions for one exact note mapping revision. Returns IDs, eligibility and reasons only, never source bodies, origin references or credentials. Eligibility is informational and staging revalidates current independent verification and quarantine. Does not attest, write or contact Trilium.'),
             'trilium_identity_review_preview': (self.trilium_identity_review.preview, 'Administrator-only independent read-only review of an existing note mapping after canonical identity changes. Shows exact local mapping/baseline fingerprints, component identities, competing existing notes, accepted endpoint projections and pending remote effects. Optional preferred_mapping_id only previews a hypothetical primary among this exact instance/component: other notes remain preserved and paused. A hypothetical preference never saves a choice or authorizes staging. Without a hypothetical preference, a current independently recorded primary choice may make only that existing mapping eligible for explicit identity review; preserved secondary notes remain paused. No binding changes or remote requests occur in preview. Local execution eligibility is not permission or remote-state proof; explicit staging/delivery require their grants and host gates. Sync admission is separately re-derived across every mapped note in the component.'),
