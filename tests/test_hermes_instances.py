@@ -2,6 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from seraph_platform import PlatformStore, Session, PlatformError, HermesInstances
+from seraph_platform.plugin_worker import NativePluginWorker
 
 
 class HermesInstanceTests(unittest.TestCase):
@@ -87,6 +88,19 @@ class HermesInstanceTests(unittest.TestCase):
                 config={'model_config': {'api_key': 'synthetic-secret'}},
                 reason='Reject synthetic secret', operation_id='config-secret')
         self.assertEqual(error.exception.code, 'CREDENTIAL_CONTENT')
+
+    def test_instance_worker_state_does_not_fall_back_to_legacy_shared_state(self):
+        instance = self.instances.register(self.admin, self.scope, profile_id='worker', home='/srv/worker',
+                                           principal_id=self.principal, namespace='worker', operation_id='worker-register')
+        self.store.db.execute('INSERT INTO plugin_runtime_state VALUES (?,?,?,?)',
+                              (self.scope, 'trilium', 'document_cursor', 'legacy-value'))
+        worker = NativePluginWorker(self.store, resolver=lambda _: None, instance_id=instance['id'])
+        self.assertIsNone(worker._state(self.worker, self.scope, 'document_cursor', None))
+        worker._save(self.worker, self.scope, 'document_cursor', 'instance-value')
+        self.assertEqual(worker._state(self.worker, self.scope, 'document_cursor', None), 'instance-value')
+        self.assertEqual(self.store.db.execute(
+            'SELECT value_json FROM plugin_runtime_state WHERE scope_id=? AND plugin_id=? AND key=?',
+            (self.scope, 'trilium', 'document_cursor')).fetchone()[0], 'legacy-value')
 
     def test_scope_isolation(self):
         other = self.store.create_scope(self.admin, 'other')

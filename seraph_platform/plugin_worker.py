@@ -26,25 +26,31 @@ class NativePluginWorker:
             from .hermes_instances import HermesInstances
             return HermesInstances(self.store).runtime_config(session,scope,instance_id=self.instance_id)
         return None
-    def _state(self,scope,key,default):
+    def _state(self,session,scope,key,default):
         if self.instance_id:
-            exists=self.store.db.execute('SELECT 1 FROM hermes_instances WHERE scope_id=? AND id=? AND status=?',(scope,self.instance_id,'active')).fetchone()
-            if exists is None:raise PlatformError('HERMES_INSTANCE_NOT_FOUND','The active Hermes instance is not registered in this scope.')
+            from .hermes_instances import HermesInstances
+            HermesInstances(self.store).active_for_worker(session,scope,instance_id=self.instance_id)
             row=self.store.db.execute('SELECT value_json FROM hermes_instance_runtime_state WHERE scope_id=? AND instance_id=? AND plugin_id=? AND key=?',(scope,self.instance_id,'trilium',key)).fetchone()
-            if row is not None:return json.loads(row[0])
+            return default if row is None else json.loads(row[0])
         row=self.store.db.execute('SELECT value_json FROM plugin_runtime_state WHERE scope_id=? AND plugin_id=? AND key=?',(scope,'trilium',key)).fetchone()
         return default if row is None else json.loads(row[0])
-    def _save(self,scope,key,value):
+    def _save(self,session,scope,key,value):
         with self.store.transaction():
             if self.instance_id:
+                from .hermes_instances import HermesInstances
+                HermesInstances(self.store).active_for_worker(session,scope,instance_id=self.instance_id)
                 self.store.db.execute('INSERT INTO hermes_instance_runtime_state VALUES (?,?,?,?,?,?,?) ON CONFLICT(scope_id,instance_id,plugin_id,key) DO UPDATE SET value_json=excluded.value_json,revision=hermes_instance_runtime_state.revision+1,updated_at=excluded.updated_at',(scope,self.instance_id,'trilium',key,encode(value),1,self.store.clock()))
             else:
                 self.store.db.execute('INSERT INTO plugin_runtime_state VALUES (?,?,?,?) ON CONFLICT(scope_id,plugin_id,key) DO UPDATE SET value_json=excluded.value_json',(scope,'trilium',key,encode(value)))
     def _page(self,session,scope,table,cursor,limit):
         with self.store.transaction():
             self.store._admin(session);self.store._authorize(session,scope,'write')
-            after=self._state(scope,cursor,'');rows=self.store.db.execute('SELECT id FROM '+table+' WHERE scope_id=? AND id>? ORDER BY id LIMIT ?',(scope,after,limit)).fetchall()
-            self._save(scope,cursor,rows[-1]['id'] if len(rows)==limit else '')
+            after=self._state(session,scope,cursor,'')
+            instance_clause=' AND instance_id=?' if self.instance_id and table=='plugin_documents' else ''
+            params=[scope,after]
+            if instance_clause:params.append(self.instance_id)
+            rows=self.store.db.execute('SELECT id FROM '+table+' WHERE scope_id=? AND id>?'+instance_clause+' ORDER BY id LIMIT ?',(*params,limit)).fetchall()
+            self._save(session,scope,cursor,rows[-1]['id'] if len(rows)==limit else '')
             return [r['id'] for r in rows]
     def _priority(self,session,scope,kind,*,files=None,profile=None,limit=5):
         """Persist event cursors and FIFO priorities; periodic scans remain repair."""
@@ -53,7 +59,7 @@ class NativePluginWorker:
         with self.store.transaction():
             self.store._admin(session);self.store._authorize(session,scope,'work')
             maximum=self.store.db.execute('SELECT COALESCE(MAX(sequence),0) FROM outbox WHERE scope_id=?',(scope,)).fetchone()[0]
-            cursor=self._state(scope,key,None);pending=list(dict.fromkeys([*self._state(scope,kind+'_inflight',[]),*self._state(scope,pending_key,[])]))
+            cursor=self._state(session,scope,key,None);pending=list(dict.fromkeys([*self._state(session,scope,kind+'_inflight',[]),*self._state(session,scope,pending_key,[])]))
             if cursor is None:cursor=maximum
             events=self.store.db.execute("SELECT * FROM outbox WHERE scope_id=? AND sequence>? AND sequence<=? AND event_type IN ('source.recorded','entity.updated','entity.type_changed','entity.identity_changed','trilium.identity_review_confirmed','assertion.created','assertion.updated','acceptance.changed','profile.file_created','profile.file_updated') ORDER BY sequence LIMIT 1000",(scope,cursor,maximum)).fetchall()
             candidates=[]
@@ -81,8 +87,12 @@ class NativePluginWorker:
                         candidates.extend(r[0] for r in self.store.db.execute("""SELECT DISTINCT m.id FROM trilium_sync_maps m JOIN assertion_revisions r
                             ON r.scope_id=m.scope_id AND (json_extract(r.body_json,'$.subject_id')=m.entity_id OR json_extract(r.body_json,'$.object_entity_id')=m.entity_id)
                             WHERE m.scope_id=? AND r.assertion_id=?""",(scope,identity)))
-            self._save(scope,pending_key,list(dict.fromkeys([*pending,*candidates])))
-            self._save(scope,key,events[-1]['sequence'] if len(events)==1000 else maximum)
+            if self.instance_id:
+                table_column='instance_id'
+                candidates=[key for key in candidates if self.store.db.execute('SELECT 1 FROM '+table+' WHERE scope_id=? AND id=? AND '+table_column+'=?',(scope,key,self.instance_id)).fetchone()]
+                pending=[key for key in pending if self.store.db.execute('SELECT 1 FROM '+table+' WHERE scope_id=? AND id=? AND '+table_column+'=?',(scope,key,self.instance_id)).fetchone()]
+            self._save(session,scope,pending_key,list(dict.fromkeys([*pending,*candidates])))
+            self._save(session,scope,key,events[-1]['sequence'] if len(events)==1000 else maximum)
             if kind=='document':
                 rows=self.store.db.execute("""SELECT d.id,d.relative_path,r.content,b.content AS baseline FROM plugin_documents d JOIN sources s ON s.id=d.source_id
                     JOIN source_revisions r ON r.source_id=s.id AND r.revision=s.current_revision
@@ -97,13 +107,13 @@ class NativePluginWorker:
                 if local!=row['baseline'] or row['content']!=row['baseline']:candidates.append(row['id'])
             except (PlatformError,OSError):candidates.append(row['id'])
         with self.store.transaction():
-            pending=list(dict.fromkeys([*self._state(scope,pending_key,pending),*candidates]))
+            pending=list(dict.fromkeys([*self._state(session,scope,pending_key,pending),*candidates]))
             if len(pending)>10000:raise PlatformError('PLUGIN_WORKLOAD_TOO_LARGE','Pending plugin work exceeds its bounded page.')
-            ready=pending[:limit];self._save(scope,pending_key,pending[limit:]);self._save(scope,kind+'_inflight',ready)
+            ready=pending[:limit];self._save(session,scope,pending_key,pending[limit:]);self._save(session,scope,kind+'_inflight',ready)
             return ready
-    def _retry_priority(self,scope,kind,key,error):
+    def _retry_priority(self,session,scope,kind,key,error):
         if error not in ('TRILIUM_TRANSPORT_ERROR','TRILIUM_REMOTE_ERROR','CLIENT_TRANSPORT_ERROR'):return
-        with self.store.transaction():self._save(scope,kind+'_pending',list(dict.fromkeys([*self._state(scope,kind+'_pending',[]),key])))
+        with self.store.transaction():self._save(session,scope,kind+'_pending',list(dict.fromkeys([*self._state(session,scope,kind+'_pending',[]),key])))
     def documents(self,session,scope,limit=5):
         instance_config=self._verify_instance(session,scope)
         h=self.plugins.require(session,scope,'hermes','files.read','files.write')
@@ -133,13 +143,13 @@ class NativePluginWorker:
                     result=sync.reconcile(session,scope,attempt_id=result['payload']['attempt_id'])
                 out.append({'document_id':key,'state':result['state']})
             except (PlatformError,ClientError) as e:
-                self._retry_priority(scope,'document',key,e.code);out.append({'document_id':key,'error_code':e.code})
+                self._retry_priority(session,scope,'document',key,e.code);out.append({'document_id':key,'error_code':e.code})
         processed=sync.process_one(session,scope)
         from .profile_bindings import ProfileBindings
         for key in self._page(session,scope,'plugin_documents','profile_return_cursor',limit):
             try:ProfileBindings(self.store).reconcile(session,scope,key)
             except (PlatformError,ClientError) as e:out.append({'document_id':key,'error_code':e.code})
-        self._save(scope,'document_inflight',[])
+        self._save(session,scope,'document_inflight',[])
         return {'checked':out,'delivery':processed['state'],'profile_delivery':profile['state'],'memory_projection':projection['state']}
     def graphs(self,session,scope,limit=5):
         instance_config=self._verify_instance(session,scope)
@@ -186,8 +196,8 @@ class NativePluginWorker:
                     mapping.acknowledge(session,scope,plan_id=prepared['plan_id'],expected_revision=current['revision'],operation_id='plugin-ack:'+digest(op))
                 out.append({'mapping_id':key,'state':state})
             except (PlatformError,ClientError) as e:
-                self._retry_priority(scope,'graph',key,e.code);out.append({'mapping_id':key,'error_code':e.code})
-        self._save(scope,'graph_inflight',[])
+                self._retry_priority(session,scope,'graph',key,e.code);out.append({'mapping_id':key,'error_code':e.code})
+        self._save(session,scope,'graph_inflight',[])
         return {'checked':out,'delivery':None if delivered is None else delivered['state']}
     def git(self,session,scope,limit=5):
         self.store._admin(session);self.store._authorize(session,scope,'work')
@@ -225,7 +235,7 @@ class NativePluginWorker:
         for kind in ('documents','graphs','git','gateway'):
             try:results[kind]=getattr(self,kind)(session,scope,limit=limit)
             except (PlatformError,ClientError) as e:results[kind]={'error_code':e.code}
-        self._save(scope,'last_step',results);return results
+        self._save(session,scope,'last_step',results);return results
 
 
 def main(argv=None):

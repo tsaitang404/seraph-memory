@@ -11,7 +11,7 @@ from .config_sync import ConfigDocuments,note_decode,document_text
 class ProfileDelivery:
     def __init__(self,store):self.store=store
 
-    def preview(self,session,scope_id,*,preset_id=None):
+    def preview(self,session,scope_id,*,preset_id=None,instance_id=None):
         with self.store.transaction():
             profiles=Profiles(self.store);context=profiles.context(session,scope_id,preset_id=preset_id)
             plugins=PluginRegistry(self.store);hermes=plugins.get(session,scope_id,plugin_id='hermes');trilium=plugins.get(session,scope_id,plugin_id='trilium')
@@ -27,7 +27,10 @@ class ProfileDelivery:
                     reasons.append('PRIVATE_DESTINATION_NOT_AUTHORIZED');continue
                 relative={'soul.md':'SOUL.md','user.md':'memories/USER.md'}.get(f['path_key'])
                 if relative is None:reasons.append('PROFILE_PATH_NOT_BOUND');continue
-                row=self.store.db.execute('SELECT id FROM plugin_documents WHERE scope_id=? AND profile_id=? AND relative_path=?',(scope_id,hermes['config'].get('profile_id',''),relative)).fetchone()
+                if instance_id is None:
+                    row=self.store.db.execute('SELECT id FROM plugin_documents WHERE scope_id=? AND profile_id=? AND relative_path=?',(scope_id,hermes['config'].get('profile_id',''),relative)).fetchone()
+                else:
+                    row=self.store.db.execute('SELECT id FROM plugin_documents WHERE scope_id=? AND instance_id=? AND profile_id=? AND relative_path=?',(scope_id,instance_id,hermes['config'].get('profile_id',''),relative)).fetchone()
                 if not row:reasons.append('EXISTING_DOCUMENT_REQUIRED');continue
                 d=ConfigDocuments(self.store).get(session,scope_id,document_id=row['id'])
                 if d['baseline']['state']!='synced' or d['source']['content']!=d['baseline']['content']:reasons.append('DOCUMENT_RECONCILIATION_REQUIRED')
@@ -142,7 +145,7 @@ class ProfileApply:
     def process_one(self,session,scope_id):
         with self.store.transaction():
             self.store._admin(session);self.store._authorize(session,scope_id,'write')
-            job=self.queue.claim(session,scope_id,kinds=['profile.apply/1'],lease_seconds=120)
+            job=self.queue.claim(session,scope_id,kinds=['profile.apply/1'],lease_seconds=120,instance_id=self.instance_id)
             if job is None:return {'state':'idle'}
         def guard():
             with self.store.transaction():
@@ -150,7 +153,7 @@ class ProfileApply:
                 self.queue._running(self.queue._owned(session,scope_id,job['id'],job['fencing_token']))
                 req=self.store.db.execute('SELECT * FROM profile_delivery_requests WHERE job_id=? AND scope_id=?',(job['id'],scope_id)).fetchone()
                 if not req or req['principal_id']!=session.principal_id or req['payload_digest']!=digest(job['payload']) or job['payload']['actor']!=session.principal_id:fail('PROFILE_REQUEST_UNTRUSTED','Only a recorded host-owned profile request may execute.')
-                plan=self.delivery.preview(session,scope_id,preset_id=req['preset_id'])
+                plan=self.delivery.preview(session,scope_id,preset_id=req['preset_id'],instance_id=self.instance_id)
                 if plan['state']!='metadata_ready' or plan['plan_digest']!=job['payload']['plan']['plan_digest']:fail('PROFILE_PLAN_STALE','Profile selection, configuration or document changed.')
                 from .config_sync import DocumentSync
                 DocumentSync(self.store,files=self.files,remote=self.remote,instance_id=self.instance_id)._authority(session,scope_id,True)
