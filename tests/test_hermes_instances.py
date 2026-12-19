@@ -49,7 +49,42 @@ class HermesInstanceTests(unittest.TestCase):
                                   status='active', reason='stale fixture', operation_id='stale-op')
         self.assertEqual(error.exception.code, 'REVISION_CONFLICT')
 
-    def test_scope_isolation(self):
+    def test_schema_98_upgrade_backfills_instance_config_history(self):
+        instance = self.instances.register(self.admin, self.scope, profile_id='upgrade', home='/srv/upgrade',
+                                           principal_id=self.principal, namespace='upgrade', operation_id='upgrade-register')
+        path = Path(self.temp.name) / 'schema97.db'
+        import sqlite3
+        with sqlite3.connect(path) as old:
+            self.store.db.backup(old)
+            old.execute('DROP TABLE hermes_instance_revisions')
+            old.execute("DELETE FROM platform_meta WHERE key LIKE 'migration_' || '98' || '_digest'")
+            old.execute("UPDATE platform_meta SET value='97' WHERE key='schema_version'")
+            old.commit()
+        upgraded = PlatformStore(path)
+        self.addCleanup(upgraded.close)
+        config = HermesInstances(upgraded).config_get(self.worker, self.scope, instance_id=instance['id'])
+        self.assertEqual(config['revision'], 1)
+        self.assertEqual(config['config']['home'], '/srv/upgrade')
+
+    def test_instance_config_is_versioned_and_rejects_credential_values(self):
+        instance = self.instances.register(self.admin, self.scope, profile_id='cfg', home='/srv/cfg',
+                                           principal_id=self.principal, namespace='cfg', operation_id='config-register')
+        initial = self.instances.config_get(self.worker, self.scope, instance_id=instance['id'])
+        self.assertEqual(initial['revision'], 1)
+        updated = self.instances.config_update(
+            self.admin, self.scope, instance_id=instance['id'], expected_revision=1,
+            config={'soul_path': 'profile/SOUL.md', 'tool_grants': ['memory.read.shared']},
+            reason='Configure synthetic instance', operation_id='config-update')
+        self.assertEqual(updated['revision'], 2)
+        self.assertEqual(self.instances.config_get(self.worker, self.scope, instance_id=instance['id'])['config']['soul_path'],
+                         'profile/SOUL.md')
+        with self.assertRaises(PlatformError) as error:
+            self.instances.config_update(
+                self.admin, self.scope, instance_id=instance['id'], expected_revision=2,
+                config={'model_config': {'api_key': 'synthetic-secret'}},
+                reason='Reject synthetic secret', operation_id='config-secret')
+        self.assertEqual(error.exception.code, 'CREDENTIAL_CONTENT')
+
         other = self.store.create_scope(self.admin, 'other')
         first = self.instances.register(self.admin, self.scope, profile_id='a', home='/srv/a',
                                        principal_id=self.principal, operation_id='scope-a')

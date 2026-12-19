@@ -37,6 +37,15 @@ class HermesInstances:
                     'INSERT INTO hermes_instances VALUES (?,?,?,?,?,?,?,?,?,?)',
                     (instance_id, scope_id, profile_id, home, principal_id, namespace,
                      'active', 1, now, now))
+                self.store.db.execute(
+                    '''INSERT INTO hermes_instance_revisions
+                       (instance_id,revision,config_json,reason,principal_id,operation_id,created_at)
+                       VALUES (?,?,?,?,?,?,?)''',
+                    (instance_id, 1, encode({
+                        'profile_id': profile_id, 'home': home, 'namespace': namespace,
+                        'soul_path': 'SOUL.md', 'skills_path': 'skills',
+                        'tool_grants': [], 'model_config': {}
+                    }), reason, session.principal_id, operation_id, now))
                 self.store._event(scope_id, 'hermes_instance', instance_id,
                                   1, 'hermes.instance_registered', operation_id)
                 return self.get(session, scope_id, instance_id=instance_id)
@@ -57,7 +66,65 @@ class HermesInstances:
                 fail('HERMES_INSTANCE_PRINCIPAL', 'The caller is not the registered Hermes instance principal.')
             return dict(row)
 
-    def list(self, session, scope_id, *, status=None):
+    def config_get(self, session, scope_id, *, instance_id):
+        with self.store.transaction():
+            instance = self._row(session, scope_id, text(instance_id, 'instance_id', 128))
+            row = self.store.db.execute(
+                'SELECT config_json FROM hermes_instance_revisions WHERE instance_id=? AND revision=?',
+                (instance_id, instance['revision'])).fetchone()
+            if row is None:
+                fail('HERMES_INSTANCE_CONFIG_MISSING', 'Instance configuration history is incomplete.')
+            return {'instance_id': instance_id, 'revision': instance['revision'],
+                    'config': json.loads(row['config_json'])}
+
+    def config_update(self, session, scope_id, *, instance_id, expected_revision,
+                      config, reason, operation_id):
+        self.store._admin(session); revision(expected_revision)
+        if not isinstance(config, dict):
+            fail('INPUT_INVALID', 'Instance config must be an object.')
+        allowed = {'soul_path', 'skills_path', 'tool_grants', 'model_config'}
+        if set(config) - allowed:
+            fail('INPUT_INVALID', 'Only instance-local soul, skills, tool grants and model config may change.')
+        if any('key' in key.lower() or 'token' in key.lower() or 'pass' in key.lower()
+               for key in config.get('model_config', {}) if isinstance(config.get('model_config'), dict)):
+            fail('CREDENTIAL_CONTENT', 'Model config may contain credential references, not credential values.')
+        for key in ('soul_path', 'skills_path'):
+            if key in config:
+                value = text(config[key], key, 512)
+                if value.startswith('/') or value == '..' or value.startswith('../') or '/..' in value:
+                    fail('INPUT_INVALID', 'Instance config paths must stay inside the Hermes home.')
+                config[key] = value
+        if 'tool_grants' in config:
+            if not isinstance(config['tool_grants'], list) or len(config['tool_grants']) > 128:
+                fail('INPUT_INVALID', 'tool_grants must be a bounded list.')
+            config['tool_grants'] = [text(item, 'tool_grants', 128) for item in config['tool_grants']]
+        if 'model_config' in config and not isinstance(config['model_config'], dict):
+            fail('INPUT_INVALID', 'model_config must be an object.')
+        reason = text(reason, 'reason', 1500)
+        with self.store.transaction():
+            def apply():
+                instance = self._row(session, scope_id, text(instance_id, 'instance_id', 128))
+                if instance['revision'] != expected_revision:
+                    fail('REVISION_CONFLICT', 'Hermes instance config changed; read it again.')
+                current = self.config_get(session, scope_id, instance_id=instance_id)['config']
+                merged = {**current, **config}
+                now = self.store.clock(); next_revision = expected_revision + 1
+                self.store.db.execute(
+                    '''INSERT INTO hermes_instance_revisions
+                       (instance_id,revision,config_json,reason,principal_id,operation_id,created_at)
+                       VALUES (?,?,?,?,?,?,?)''',
+                    (instance_id, next_revision, encode(merged), reason, session.principal_id, operation_id, now))
+                self.store.db.execute(
+                    'UPDATE hermes_instances SET revision=?,updated_at=? WHERE scope_id=? AND id=?',
+                    (next_revision, now, scope_id, instance_id))
+                self.store._event(scope_id, 'hermes_instance', instance_id, next_revision,
+                                  'hermes.instance_config_updated', operation_id)
+                return {'instance_id': instance_id, 'revision': next_revision, 'config': merged}
+            return self.store._command(session, scope_id, 'admin', operation_id,
+                                       'hermes.instance_config_update',
+                                       {'instance_id': instance_id, 'expected_revision': expected_revision,
+                                        'config': config, 'reason': reason}, apply)
+
         with self.store.transaction():
             self.store._authorize(session, scope_id, 'read')
             query = 'SELECT * FROM hermes_instances WHERE scope_id=?'
@@ -85,6 +152,18 @@ class HermesInstances:
                 self.store.db.execute(
                     'UPDATE hermes_instances SET home=?,status=?,revision=?,updated_at=? WHERE scope_id=? AND id=?',
                     (new_home, new_status, expected_revision + 1, now, scope_id, instance_id))
+                config_row = self.store.db.execute(
+                    'SELECT config_json FROM hermes_instance_revisions WHERE instance_id=? AND revision=?',
+                    (instance_id, expected_revision)).fetchone()
+                if config_row is not None:
+                    config = json.loads(config_row['config_json'])
+                    config['home'] = new_home
+                    self.store.db.execute(
+                        '''INSERT INTO hermes_instance_revisions
+                           (instance_id,revision,config_json,reason,principal_id,operation_id,created_at)
+                           VALUES (?,?,?,?,?,?,?)''',
+                        (instance_id, expected_revision + 1, encode(config), reason,
+                         session.principal_id, operation_id, now))
                 self.store._event(scope_id, 'hermes_instance', instance_id,
                                   expected_revision + 1, 'hermes.instance_updated', operation_id)
                 return self.get(session, scope_id, instance_id=instance_id)
