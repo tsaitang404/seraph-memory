@@ -16,6 +16,6 @@ pkgbase = seraph-memory
 	optdepends = git: native HTTPS Skill repository reads and explicitly approved publication
 	options = !strip
 	source = seraph-memory-0.3.0-92.tar.gz
-	sha256sums = 872847e4d41754920bf741858f0a137fa82779ca0ed367ce1f85d3ae4ac46bc1
+	sha256sums = 584e00bfa7fbe53b01dc9ecfd16464853aa2c53e1b44a426b090f0fcbc234d1f
 
 pkgname = seraph-memory
