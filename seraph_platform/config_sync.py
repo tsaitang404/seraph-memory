@@ -114,22 +114,31 @@ class ConfigDocuments:
         if type(limit) is not int or not 1<=limit<=100:fail('INPUT_INVALID','Use a bounded page size.')
         with self.store.transaction():
             self.store._authorize(session,scope_id,'read')
-            rows=self.store.db.execute('SELECT id,profile_id,relative_path,note_id,revision FROM plugin_documents WHERE scope_id=? AND id>? ORDER BY id LIMIT ?',(scope_id,after,limit+1)).fetchall()
+            rows=self.store.db.execute('SELECT id,instance_id,profile_id,relative_path,note_id,revision FROM plugin_documents WHERE scope_id=? AND id>? ORDER BY id LIMIT ?',(scope_id,after,limit+1)).fetchall()
             return dict(items=[dict(r) for r in rows[:limit]],has_more=len(rows)>limit,next_after=rows[limit-1]['id'] if len(rows)>limit else None)
     def _baseline(self,session,row,content,local,remote,blob,state,operation):
         rev=row['revision']+1
         self.store.db.execute('INSERT INTO plugin_document_baselines VALUES (?,?,?,?,?,?,?,?,?,?,?)',(row['id'],row['scope_id'],rev,content,local,remote,blob,state,session.principal_id,operation,self.store.clock()))
         self.store.db.execute('UPDATE plugin_documents SET revision=? WHERE id=?',(rev,row['id']))
         self.store._event(row['scope_id'],'plugin_document',row['id'],rev,'plugin.document_synced' if state=='synced' else 'plugin.document_review',operation)
-    def bind(self,session,scope_id,*,profile_id,relative_path,note_id,local_content,remote_content,remote_blob_id,adopt_local=False,cache_id=None,reason,operation_id):
+    def _hermes(self,session,scope_id,instance_id=None,write=False):
+        h=self.plugins.require(session,scope_id,'hermes','files.read',*(['files.write'] if write else []))
+        if instance_id is None:return h
+        from .hermes_instances import HermesInstances
+        instance=HermesInstances(self.store).get(session,scope_id,instance_id=instance_id)
+        if instance['status']!='active':fail('HERMES_INSTANCE_NOT_ACTIVE','The Hermes instance is not active.')
+        h=dict(h);h['instance_id']=instance_id;h['config']={**h['config'],'profile_id':instance['profile_id'],'home':instance['home']}
+        return h
+
+    def bind(self,session,scope_id,*,profile_id,relative_path,note_id,local_content,remote_content,remote_blob_id,adopt_local=False,cache_id=None,instance_id=None,reason,operation_id):
         local=document_text(local_content);remote=note_decode(remote_content);note_id=text(note_id,'note_id',64);remote_blob_id=text(remote_blob_id,'remote_blob_id',200);reason=text(reason,'reason',1500)
         if not re.fullmatch('[A-Za-z0-9]{1,64}',note_id):fail('INPUT_INVALID','Use an exact existing Trilium note identity.')
         if type(adopt_local) is not bool or not adopt_local and local!=remote:fail('DOCUMENT_BASELINE_CONFLICT','Different initial contents require an explicit adoption decision.')
-        payload=dict(profile_id=profile_id,relative_path=relative_path,note_id=note_id,local=local,remote=remote_content,blob=remote_blob_id,adopt_local=adopt_local,cache_id=cache_id,reason=reason)
+        payload=dict(instance_id=instance_id,profile_id=profile_id,relative_path=relative_path,note_id=note_id,local=local,remote=remote_content,blob=remote_blob_id,adopt_local=adopt_local,cache_id=cache_id,reason=reason)
         with self.store.transaction():
             self.store._admin(session)
             def apply():
-                h=self.plugins.require(session,scope_id,'hermes','files.read');self.plugins.require(session,scope_id,'trilium','notes.read')
+                h=self._hermes(session,scope_id,instance_id);self.plugins.require(session,scope_id,'trilium','notes.read')
                 if h['config']['profile_id']!=profile_id:fail('PLUGIN_PROFILE','Use the configured profile.')
                 # Path validation without reading the filesystem in this transaction.
                 validate_path(relative_path)
@@ -144,7 +153,7 @@ class ConfigDocuments:
                 else:
                     if cache_id is not None:fail('DOCUMENT_CACHE_REQUIRED','Only memory files may reuse a cache.')
                     source=self.store.record_source(session,scope_id,system='agent.config/1',external_id=key,content=local,operation_id='config-source:'+digest(operation_id))
-                self.store.db.execute('INSERT INTO plugin_documents VALUES (?,?,?,?,?,?,?,0,?)',(key,scope_id,'hermes',profile_id,relative_path,note_id,source['source_id'],cache_id))
+                self.store.db.execute('INSERT INTO plugin_documents (id,scope_id,plugin_id,profile_id,relative_path,note_id,source_id,revision,cache_id,instance_id) VALUES (?,?,?,?,?,?,?,?,?,?)',(key,scope_id,'hermes',profile_id,relative_path,note_id,source['source_id'],0,cache_id,instance_id))
                 self._baseline(session,self._row(session,scope_id,key),local,local,remote_content,remote_blob_id,'adopt_local' if adopt_local else 'synced',operation_id)
                 return {'document_id':key,'revision':1,'state':'adopt_local' if adopt_local else 'synced'}
             return self.store._command(session,scope_id,'admin',operation_id,'plugin.document_bind',payload,apply)
@@ -183,11 +192,11 @@ class ConfigDocuments:
 
 class DocumentSync:
     """Durable desired-state delivery. Existing files/notes only, no creations."""
-    def __init__(self,store,*,files,remote):
-        self.store=store;self.files=files;self.remote=remote;self.docs=ConfigDocuments(store);self.plugins=self.docs.plugins;self.queue=self.docs.queue
+    def __init__(self,store,*,files,remote,instance_id=None):
+        self.store=store;self.files=files;self.remote=remote;self.instance_id=instance_id;self.docs=ConfigDocuments(store);self.plugins=self.docs.plugins;self.queue=self.docs.queue
     def _authority(self,session,scope,write=False):
         self.store._admin(session);self.store._authorize(session,scope,'write')
-        h=self.plugins.require(session,scope,'hermes','files.read',*(['files.write'] if write else []))
+        h=self.docs._hermes(session,scope, self.instance_id, write=write)
         t=self.plugins.require(session,scope,'trilium','notes.read',*(['notes.write'] if write else []))
         if str(self.files.home)!=h['config']['home']:fail('PLUGIN_PROFILE','The host file adapter is bound to another home.')
         from .trilium_connector import TriliumConnector
@@ -197,7 +206,7 @@ class DocumentSync:
     def enqueue(self,session,scope_id,*,document_id):
         with self.store.transaction():
             h,t=self._authority(session,scope_id);document=self.docs.get(session,scope_id,document_id=document_id)
-            if document['profile_id']!=h['config']['profile_id']:fail('PLUGIN_PROFILE','This document belongs to another profile.')
+            if document['profile_id']!=h['config']['profile_id'] or (self.instance_id is not None and document['instance_id']!=self.instance_id):fail('PLUGIN_PROFILE','This document belongs to another Hermes instance.')
         relative=document['relative_path']
         with self.files.locked(relative):
             local=self.files.read(relative);observation=self.remote.observe(document['note_id']);remote=note_decode(observation.content)
@@ -220,7 +229,7 @@ class DocumentSync:
                 if base['state']=='synced' and local==remote==platform==base['content']:return {'state':'unchanged','document_id':document_id}
                 key=identifier();payload=dict(attempt_id=key)
                 job=self.queue.enqueue(session,scope_id,kind=KIND,dedupe_key='document:'+key,payload=payload,max_attempts=3)
-                self.store.db.execute('INSERT INTO plugin_sync_attempts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(key,document_id,scope_id,current['revision'],digest([h['revision'],t['revision']]),target,local,observation.content,observation.blob_id,document['source']['revision'],session.principal_id,'plugin-sync:'+key,self.store.clock(),job['id']))
+                self.store.db.execute('INSERT INTO plugin_sync_attempts (id,document_id,scope_id,document_revision,configuration_digest,target_content,local_content,remote_content,remote_blob_id,platform_source_revision,principal_id,operation_id,created_at,job_id,instance_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(key,document_id,scope_id,current['revision'],digest([h['revision'],t['revision']]),target,local,observation.content,observation.blob_id,document['source']['revision'],session.principal_id,'plugin-sync:'+key,self.store.clock(),job['id'],self.instance_id or document['instance_id']))
                 return job
     def reconcile(self,session,scope_id,*,attempt_id):
         """Recover an exhausted attempt only after the exact target is observed."""

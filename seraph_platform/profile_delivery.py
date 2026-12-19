@@ -136,8 +136,8 @@ class ProfileApply:
 
     File and note writes remain exclusively in the existing DocumentSync worker.
     """
-    def __init__(self,store,*,files,remote):
-        self.store=store;self.files=files;self.remote=remote;self.queue=JobQueue(store);self.delivery=ProfileDelivery(store)
+    def __init__(self,store,*,files,remote,instance_id=None):
+        self.store=store;self.files=files;self.remote=remote;self.instance_id=instance_id;self.queue=JobQueue(store);self.delivery=ProfileDelivery(store)
 
     def process_one(self,session,scope_id):
         with self.store.transaction():
@@ -153,7 +153,7 @@ class ProfileApply:
                 plan=self.delivery.preview(session,scope_id,preset_id=req['preset_id'])
                 if plan['state']!='metadata_ready' or plan['plan_digest']!=job['payload']['plan']['plan_digest']:fail('PROFILE_PLAN_STALE','Profile selection, configuration or document changed.')
                 from .config_sync import DocumentSync
-                DocumentSync(self.store,files=self.files,remote=self.remote)._authority(session,scope_id,True)
+                DocumentSync(self.store,files=self.files,remote=self.remote,instance_id=self.instance_id)._authority(session,scope_id,True)
                 return plan
         try:
             plan=guard()

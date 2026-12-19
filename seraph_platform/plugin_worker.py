@@ -82,7 +82,7 @@ class NativePluginWorker:
                 rows=self.store.db.execute("""SELECT d.id,d.relative_path,r.content,b.content AS baseline FROM plugin_documents d JOIN sources s ON s.id=d.source_id
                     JOIN source_revisions r ON r.source_id=s.id AND r.revision=s.current_revision
                     JOIN plugin_document_baselines b ON b.document_id=d.id AND b.revision=d.revision
-                    WHERE d.scope_id=? AND d.profile_id=? ORDER BY d.id LIMIT 10001""",(scope,profile)).fetchall()
+                    WHERE d.scope_id=? AND d.profile_id=? AND (? IS NULL OR d.instance_id=?) ORDER BY d.id LIMIT 10001""",(scope,profile,self.instance_id,self.instance_id)).fetchall()
                 if len(rows)>10000:raise PlatformError('PLUGIN_WORKLOAD_TOO_LARGE','Page the configured file profile explicitly.')
             else:rows=[]
         # No database transaction is held while taking Agent locks or reading files.
@@ -107,9 +107,9 @@ class NativePluginWorker:
         binding=host.bind(session,scope,plugin_id='trilium',configuration_revision=t['revision'],capabilities=['notes.read','notes.write'])
         transport=host.trilium_transport(binding,timeout=15)
         remote=TriliumConnector(config['endpoint'],config['instance_id'],config['credential_ref'],lambda _:None,timeout=15,allow_writes=True,host_request=transport.request_json)
-        sync=DocumentSync(self.store,files=self.files_factory(h['config']['home']),remote=remote);out=[]
+        sync=DocumentSync(self.store,files=self.files_factory(h['config']['home']),remote=remote,instance_id=self.instance_id);out=[]
         from .profile_delivery import ProfileApply
-        profile=ProfileApply(self.store,files=sync.files,remote=remote).process_one(session,scope)
+        profile=ProfileApply(self.store,files=sync.files,remote=remote,instance_id=self.instance_id).process_one(session,scope)
         ready=self._priority(session,scope,'document',files=sync.files,profile=h['config']['profile_id'],limit=limit)
         for key in dict.fromkeys([*ready,*self._page(session,scope,'plugin_documents','document_cursor',limit)]):
             try:
