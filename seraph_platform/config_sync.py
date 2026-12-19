@@ -167,6 +167,11 @@ class ConfigDocuments:
                 # Path validation without reading the filesystem in this transaction.
                 validate_path(relative_path)
                 if self.store.db.execute('SELECT 1 FROM plugin_documents WHERE scope_id=? AND ((profile_id=? AND relative_path=?) OR note_id=?)',(scope_id,profile_id,relative_path,note_id)).fetchone():fail('DOCUMENT_BINDING_EXISTS','Reuse the existing document binding.')
+                # A Trilium note has one role in a scope. Knowledge mappings are
+                # shared canonical content; profile documents are instance-private.
+                # Never let a profile binding take over a knowledge note.
+                if self.store.db.execute('SELECT 1 FROM trilium_sync_maps WHERE scope_id=? AND note_id=? LIMIT 1',(scope_id,note_id)).fetchone():
+                    fail('TRILIUM_NOTE_ROLE_CONFLICT','A shared knowledge note cannot be bound as an instance profile document.')
                 key=identifier()
                 if relative_path.startswith('memories/'):
                     if not cache_id:fail('DOCUMENT_CACHE_REQUIRED','Reuse the existing complete L1 cache for a memory file.')

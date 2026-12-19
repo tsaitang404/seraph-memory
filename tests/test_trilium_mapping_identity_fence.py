@@ -11,6 +11,8 @@ from seraph_platform.trilium_identity_review import TriliumIdentityReview
 from seraph_platform.trilium_note_selection_storage import NoteSelections
 from seraph_platform.trilium_sync_identity import TriliumSyncIdentity
 from seraph_platform.trust import EvidenceTrust
+from seraph_platform.plugins import PluginRegistry
+from seraph_platform.config_sync import ConfigDocuments
 import test_platform_core as fixtures
 
 
@@ -40,6 +42,36 @@ class MappingIdentityFenceTests(unittest.TestCase):
  def blocked(self,call):
   with self.assertRaises(PlatformError) as error:call()
   self.assertEqual(error.exception.code,'TRILIUM_IDENTITY_REVIEW_REQUIRED')
+ def test_knowledge_and_profile_note_roles_cannot_cross_bind(self):
+  # A knowledge mapping cannot be claimed by an instance-private profile file.
+  home=self.f.path.parent/'hermes-profile';home.mkdir(mode=0o700)
+  PluginRegistry(self.store).configure(self.session,self.scope,plugin_id='hermes',enabled=True,
+   grants=['files.read'],config={'home':str(home),'profile_id':'fixture'},expected_revision=0,
+   reason='Synthetic profile',operation_id='profile-plugin')
+  PluginRegistry(self.store).configure(self.session,self.scope,plugin_id='trilium',enabled=True,
+   grants=['notes.read'],config={'instance_id':'singleton','endpoint':'http://127.0.0.1:9/custom/seraph-memory','credential_ref':'secret://synthetic'},
+   expected_revision=0,reason='Synthetic note access',operation_id='trilium-plugin')
+  with self.store.transaction():
+   self.store.db.execute('INSERT INTO trilium_notes VALUES (?,?,?,NULL,?)',(self.batch,'firstnote',self.scope,'{}'))
+   self.store.db.execute('INSERT INTO trilium_sync_maps VALUES (?,?,?,?,?,?,1)',('synthetic-profile-role',self.scope,self.batch,'other',self.entity,'firstnote'))
+  with self.assertRaises(PlatformError) as error:
+   ConfigDocuments(self.store).bind(self.session,self.scope,profile_id='fixture',relative_path='SOUL.md',
+    note_id='firstnote',local_content='profile',remote_content='profile',remote_blob_id='blob',
+    reason='Synthetic role conflict',operation_id='profile-note-conflict')
+  self.assertEqual(error.exception.code,'TRILIUM_NOTE_ROLE_CONFLICT')
+
+  # The reverse direction is fenced as well, even if the row was created by
+  # an older profile binding path.
+  source=self.store.record_source(self.session,self.scope,system='agent.config/1',external_id='synthetic-profile-note',
+   content='profile',operation_id='synthetic-profile-source')
+  with self.store.transaction():
+   self.store.db.execute('INSERT INTO plugin_documents (id,scope_id,plugin_id,profile_id,relative_path,note_id,source_id,revision,cache_id,instance_id) VALUES (?,?,?,?,?,?,?,?,?,?)',
+    ('synthetic-profile-document',self.scope,'hermes','fixture','SOUL.md','second-note',source['source_id'],1,None,'hermes-a'))
+  with self.assertRaises(PlatformError) as error:
+   self.sync.bind(self.session,self.scope,instance_id='singleton',entity_id=self.entity,note_id='second-note',
+    note_document=self.document,manual_html='<p>Retained</p>',remote_revision='blob-1',operation_id='knowledge-note-conflict')
+  self.assertEqual(error.exception.code,'TRILIUM_NOTE_ROLE_CONFLICT')
+
  def test_singleton_competition_is_visible_and_blocks_both_notes_after_reopen(self):
   self.retain_second();before=self.store.db.total_changes
   for mapping in (self.mapping,self.peer):

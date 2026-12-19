@@ -66,6 +66,8 @@
 | 共享 Trilium 知识笔记 | Seraph/Trilium 映射 | scope 授权范围 | 通过 Trilium CAS |
 | Hermes 配置 Trilium 笔记 | instance profile | instance-private | 否 |
 
+Trilium note 在一个 Seraph scope 内只能有一个角色。知识映射和 Hermes profile 文档使用同一 note ID 命名空间：绑定 profile 文档时拒绝已存在的知识映射，绑定知识映射时拒绝已存在的 profile 文档。这样两个实例可以各自绑定不同的配置 note，而共享知识 note 不会被某个实例的文件同步流程接管。所有文档同步任务仍携带 `instance_id`，worker 只能 claim 自己实例的任务；冲突保留本地、远端和平台三份内容，恢复必须显式选择并重新验证端点。
+
 ### 2.3 `MEMORY.md` 的分层
 
 `MEMORY.md` 不再被视为共享主数据库，而是一个有明确来源的文件投影：

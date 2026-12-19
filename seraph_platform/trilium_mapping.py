@@ -113,6 +113,11 @@ class TriliumMapping:
             binding = self.legacy.note_targets(session,scope_id,instance_id=instance_id,note_id=note_id)
             if binding['entity_ids'] != [entity_id]:
                 fail('TRILIUM_MAPPING_UNRESOLVED','Use one existing, unambiguous imported identity.')
+            # Profile documents are instance-private and use the same Trilium
+            # note namespace. A note already bound to a Hermes profile cannot
+            # become a shared knowledge mapping through a second entry point.
+            if self.store.db.execute('SELECT 1 FROM plugin_documents WHERE scope_id=? AND note_id=? LIMIT 1',(scope_id,note_id)).fetchone():
+                fail('TRILIUM_NOTE_ROLE_CONFLICT','An instance profile note cannot be used as a shared knowledge note.')
             existing = self.store.db.execute('SELECT id FROM trilium_sync_maps WHERE scope_id=? AND instance_id=? AND (entity_id=? OR note_id=?)',
                                             (scope_id,instance_id,entity_id,note_id)).fetchall()
             if existing:
