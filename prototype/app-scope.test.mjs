@@ -6,7 +6,9 @@ import {createPluginManifestReader} from '../seraph_platform/web_assets/plugin-c
 import {renderRecoveryStatus} from '../seraph_platform/web_assets/recovery-ui.mjs';
 import {createScopeSession,savedScope,saveScope} from '../seraph_platform/web_assets/scope-session.mjs';
 class Node {
- constructor(tag='div',text){this.tagName=tag.toUpperCase();this.textContent=text??'';this.children=[];this.listeners={};this.dataset={};this.classList={toggle(){}};this.value='';}
+ constructor(tag='div',text){this.tagName=tag.toUpperCase();this.textContent=text??'';this.children=[];this.listeners={};this.dataset={};this.classList={toggle(){},contains(){return false;}};this.value='';}
+ setAttribute(name,value){this[name]=value;}
+ focus(){}
  append(...items){for(const item of items){item.parent=this;this.children.push(item);}}
  replaceChildren(...items){this.children=[];this.append(...items);}
  remove(){if(this.parent)this.parent.children=this.parent.children.filter(n=>n!==this);}
@@ -21,9 +23,9 @@ function harness({saved=null,empty=false,deferA=false,blockedStorage=false,rever
  const elements=new Map(),get=selector=>{if(!elements.has(selector))elements.set(selector,new Node());return elements.get(selector);};
  const nav=get('nav');for(const page of ['overview','profiles','caches','memories','graph','skills','documents','plugins']){const n=new Node('button');n.dataset.page=page;nav.append(n);}
  const storage=new Map(saved?[['seraph.selected-scope/fixture',saved]]:[]),bindings=[],sent=[];let resolveA,resolveRecovery,resolvePlugins,pluginDeferredIssued=false;
- const window={addEventListener(){}};Object.defineProperty(window,'sessionStorage',{get(){if(blockedStorage)throw Error('blocked');return {getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)};}});
+ const window={addEventListener(){},scrollTo(){}};Object.defineProperty(window,'sessionStorage',{get(){if(blockedStorage)throw Error('blocked');return {getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)};}});
  function factory(type){return deps=>{const binding={type,deps,manifests:null};bindings.push(binding);return {clear(){binding.manifests=null;},deactivate(){},setPluginManifests(items){binding.manifests=structuredClone(items);},async renderCaches(){const value=await deps.call('memory_cache_list');for(const row of value.items)deps.view.append(new Node('p',row.name));},async render(){},async renderSkills(){}};};}
- const globals={document:{querySelector:get,querySelectorAll:selector=>selector==='[data-page]'?walk(nav).filter(n=>n.dataset.page):walk(nav).filter(n=>n.dataset.pluginPage),createElement:(tag)=>new Node(tag)},window,location:{hash:'#caches'},crypto:{randomUUID:()=> 'fixture-operation'},createScopeSession,savedScope,saveScope,renderRecoveryStatus,createPluginManifestReader,
+ const globals={matchMedia:()=>({matches:false,addEventListener(){}}),document:{body:new Node('body'),addEventListener(){},querySelector:get,querySelectorAll:selector=>selector==='[data-page]'?walk(nav).filter(n=>n.dataset.page):walk(nav).filter(n=>n.dataset.pluginPage),createElement:(tag)=>new Node(tag)},window,location:{hash:'#caches'},crypto:{randomUUID:()=> 'fixture-operation'},createScopeSession,savedScope,saveScope,renderRecoveryStatus,createPluginManifestReader,
   fetch:async(path,options={})=>{const body=options.body?JSON.parse(options.body):undefined;sent.push({path,body});let value;
    if(path==='/api/session')value={username:'fixture',scope_ids:['a','b'],csrf:'synthetic-csrf'};
    else if(path==='/api/scopes')value={username:'fixture',items:empty?[]:(reverseList?[{id:'b',name:'空间 B'},{id:'a',name:'空间 A',recovery_required:recoveryA}]:[{id:'a',name:'空间 A',recovery_required:recoveryA},{id:'b',name:'空间 B'}])};
