@@ -15,11 +15,36 @@ let knowledgeUI,processingUI,settingsUI,profilesUI,pluginsUI,gatewayUI,gitPublic
 const scopes=createScopeSession(request);
 const controllers=()=>[knowledgeUI,processingUI,settingsUI,profilesUI,pluginsUI,gatewayUI,gitPublicationsUI,triliumSyncUI];
 const $=s=>document.querySelector(s), view=$('#view');
+const mobileNav=matchMedia('(max-width:700px)');
+function setSidebar(open,returnFocus=false){
+ const active=open&&mobileNav.matches&&!$('#app').hidden;
+ document.body.classList.toggle('sidebar-open',active);
+ $('#sidebar-open').setAttribute('aria-expanded',String(active));
+ $('#sidebar-backdrop').hidden=!active;
+ if(active)$('#sidebar-close').focus();
+ else if(returnFocus&&mobileNav.matches)$('#sidebar-open').focus();
+}
+$('#sidebar-open').addEventListener('click',()=>setSidebar(true));
+$('#sidebar-close').addEventListener('click',()=>setSidebar(false,true));
+$('#sidebar-backdrop').addEventListener('click',()=>setSidebar(false,true));
+document.addEventListener('keydown',event=>{
+ if(!document.body.classList.contains('sidebar-open'))return;
+ if(event.key==='Escape'){setSidebar(false,true);return;}
+ if(event.key==='Tab'){
+  const controls=[...$('#sidebar').querySelectorAll('button:not(:disabled)')];
+  const first=controls[0],last=controls.at(-1);
+  if(event.shiftKey&&(document.activeElement===first||!$('#sidebar').contains(document.activeElement))){event.preventDefault();last.focus();}
+  else if(!event.shiftKey&&(document.activeElement===last||!$('#sidebar').contains(document.activeElement))){event.preventDefault();first.focus();}
+ }
+});
+$('#sidebar').addEventListener('click',event=>{if(event.target.closest('[data-page]')){setSidebar(false);$('#title').focus({preventScroll:true});}});
+mobileNav.addEventListener('change',()=>setSidebar(false));
+setSidebar(false);
 function element(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;}
 function storage(){try{return window.sessionStorage;}catch{return null;}}
 function renderError(error){if(!identity||error.name==='ScopeChangedError')return;if(error.message==='SCOPE_RECOVERY_REQUIRED'){const current=availableScopes.find(item=>item.id===scope);if(current&&!current.recovery_required){current.recovery_required=true;selectScope(scope).catch(renderError);return;}message('此空间正在恢复核对，知识读取已暂停。请先补齐停止记录并完成校验。',true);return;}if(error.message==='SOURCE_USE_BLOCKED'){message('这些资料已停止使用，不能继续读取。请核对对应维护记录。',true);return;}message(error.message,true);}
 function message(text,error=false){$('#message').textContent=text;$('#message').className=error?'error':'';}
-function loggedOut(){sessionTicket++;renderTicket++;scopes.clear();for(const ui of controllers())ui?.clear();document.querySelectorAll('[data-plugin-page]').forEach(n=>n.remove());identity=null;scope=null;availableScopes=[];$('#scope-selector').replaceChildren();$('#scope-selector').disabled=true;view.replaceChildren();$('#app').hidden=true;$('#login').hidden=false;$('#connection').textContent='未登录';}
+function loggedOut(){setSidebar(false);sessionTicket++;renderTicket++;scopes.clear();for(const ui of controllers())ui?.clear();document.querySelectorAll('[data-plugin-page]').forEach(n=>n.remove());identity=null;scope=null;availableScopes=[];$('#scope-selector').replaceChildren();$('#scope-selector').disabled=true;view.replaceChildren();$('#app').hidden=true;$('#login').hidden=false;$('#connection').textContent='未登录';}
 async function request(path,data,isCurrent=()=>true){const startedIdentity=identity;const options={credentials:'same-origin',cache:'no-store',headers:{}};if(data!==undefined){options.method='POST';options.headers['Content-Type']='application/json';if(identity)options.headers['X-CSRF-Token']=identity.csrf;options.body=JSON.stringify(data);}const response=await fetch(path,options);const body=await response.json();if(!response.ok){if(response.status===401&&!['/auth/login','/api/session','/api/scopes'].includes(path)&&identity===startedIdentity&&isCurrent())loggedOut();throw new Error(body.error||'请求未完成');}return body;}
 function card(title,subtitle){const box=element('article',undefined,'card');box.append(element('h2',title));if(subtitle)box.append(element('p',subtitle));view.append(box);return box;}
 function button(text,fn,active=()=>true){const b=element('button',text);b.addEventListener('click',async()=>{if(!active())return;b.disabled=true;try{await fn();}catch(e){if(active()&&e.name!=='ScopeChangedError'){if(e.message==='SCOPE_RECOVERY_REQUIRED')renderError(e);else message('操作未完成：'+e.message,true);}}finally{b.disabled=false;}});return b;}
@@ -38,8 +63,8 @@ function pluginNavigation(items,context=scopes.current){
   const b=button(label,()=>navigate(page),context.active);b.dataset.page=page;b.dataset.pluginPage=page;b.classList.toggle('active',location.hash==='#'+page);host.insertBefore(b,host.querySelector('[data-page="plugins"]'));
  }
 }
-function navigate(next){if(location.hash!=='#'+next)location.hash=next;else{page=next;render().catch(renderError);}}
-window.addEventListener('hashchange',()=>{page=location.hash.slice(1)||'overview';if(identity)render().catch(renderError);});
+function navigate(next){setSidebar(false);window.scrollTo(0,0);if(location.hash!=='#'+next)location.hash=next;else{page=next;render().catch(renderError);}}
+window.addEventListener('hashchange',()=>{setSidebar(false);page=location.hash.slice(1)||'overview';if(identity)render().catch(renderError);});
 async function selectScope(next){
  if(!identity||!availableScopes.some(item=>item.id===next))return;
  const context=scopes.select(identity,next,availableScopes.map(item=>item.id));scope=next;renderTicket++;
