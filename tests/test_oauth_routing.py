@@ -9,7 +9,7 @@ from seraph_platform.web_server import website
 
 class OAuthRoutingTests(unittest.TestCase):
     def setUp(self):
-        self.f=routing_fixtures.RoutingTests();self.f.setUp();self.addCleanup(self.f.doCleanups)
+        self.f=routing_fixtures.RoutingTests();self.addCleanup(self.f.doCleanups);self.f.setUp()
         self.a=WebAccounts(Path(self.f.http.temp.name)/'oauth-accounts.db',clock=lambda:self.f.http.now);self.addCleanup(self.a.close)
         self.a.create('caller','fictional-password-123',principal_id=self.f.agent.principal_id,scope_ids=[self.f.scope]);self.identity=self.a.session(self.a.login('caller','fictional-password-123'))
         self.o=OAuthStore(self.f.store,self.a,issuer='https://fictional.invalid',owner_principal_id=self.f.owner.principal_id,allow_registration=True);self.addCleanup(self.o.close)

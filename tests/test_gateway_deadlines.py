@@ -1,6 +1,6 @@
 from test_schema_fixture import without_forgetting_schema
 """Actual local TLS slow headers/JSON/SSE, subprocess admission and independent DELETE receipts."""
-import json,multiprocessing,os,socket,socketserver,struct,threading,time,unittest
+import fcntl,json,multiprocessing,os,socket,socketserver,struct,threading,time,unittest
 from unittest.mock import patch
 import test_gateway as fixtures
 import test_gateway_routing as routing_fixtures
@@ -16,9 +16,58 @@ def blocked_dns(channel,parent_pid,guard_fd):
 def partial_frame(channel,parent_pid,guard_fd):
     gateway_wire._secure_child(parent_pid);channel.send_bytes(b'{"event":"ready"}');channel.recv_bytes(524288);os.write(channel.fileno(),struct.pack('!i',100)+b'{');threading.Event().wait(30)
 
+class SparseDescriptorTests(unittest.TestCase):
+    def high_socket(self):
+        low,peer=socket.socketpair()
+        try:fd=fcntl.fcntl(low.fileno(),fcntl.F_DUPFD,2048)
+        finally:low.close()
+        channel=socket.socket(fileno=fd)
+        self.addCleanup(peer.close);self.addCleanup(channel.close)
+        channel.setblocking(False)
+        self.assertGreaterEqual(channel.fileno(),2048)
+        return channel,peer
+
+    def test_high_descriptor_reads_complete_frame_and_detects_eof(self):
+        channel,peer=self.high_socket()
+        body=b'{"event":"ready"}'
+        peer.sendall(struct.pack('!i',len(body))+body)
+        self.assertEqual(gateway_wire._read(channel,time.monotonic()+1),{'event':'ready'})
+        peer.sendall(struct.pack('!i',20)+b'{');peer.close()
+        with self.assertRaises(PlatformError) as error:
+            gateway_wire._read(channel,time.monotonic()+1)
+        self.assertEqual(error.exception.code,'GATEWAY_TRANSPORT_ERROR')
+
+    def test_high_descriptor_partial_frame_obeys_absolute_deadline(self):
+        channel,peer=self.high_socket()
+        peer.sendall(struct.pack('!i',20)+b'{')
+        started=time.monotonic()
+        with self.assertRaises(PlatformError) as error:
+            gateway_wire._read(channel,started+.08)
+        self.assertEqual(error.exception.code,'GATEWAY_DEADLINE')
+        self.assertLess(time.monotonic()-started,.8)
+
+    def test_high_descriptor_writes_complete_frame(self):
+        channel,peer=self.high_socket()
+        gateway_wire._write(channel,{'event':'ready'},time.monotonic()+1)
+        data=peer.recv(4096)
+        size=struct.unpack('!i',data[:4])[0]
+        self.assertEqual(json.loads(data[4:]),{'event':'ready'})
+        self.assertEqual(size,len(data)-4)
+
+    def test_high_descriptor_write_timeout_when_peer_does_not_read(self):
+        channel,peer=self.high_socket()
+        while True:
+            try:channel.send(b'x'*65536)
+            except BlockingIOError:break
+        started=time.monotonic()
+        with self.assertRaises(PlatformError) as error:
+            gateway_wire._write(channel,{'event':'ready'},started+.08)
+        self.assertEqual(error.exception.code,'GATEWAY_DEADLINE')
+        self.assertLess(time.monotonic()-started,.8)
+
 class DeadlineTests(unittest.TestCase):
     def setUp(self):
-        self.f=fixtures.GatewayTests();self.f.setUp();self.addCleanup(self.f.doCleanups);self.f.f.remote.server.handle_error=lambda *args:None;self.release=threading.Event();self.addCleanup(self.release.set)
+        self.f=fixtures.GatewayTests();self.addCleanup(self.f.doCleanups);self.f.setUp();self.f.f.remote.server.handle_error=lambda *args:None;self.release=threading.Event();self.addCleanup(self.release.set)
     def client(self,timeout=1,cleanup_timeout=.5):return MCPUpstreamClient(self.f.config,resolve_secret=lambda ref:self.f.f.remote.token,ca_file=self.f.f.cert,timeout=timeout,cleanup_timeout=cleanup_timeout)
     def error(self,fn,code):
         started=time.monotonic()
@@ -81,7 +130,7 @@ class DeadlineTests(unittest.TestCase):
 
 class RoutedDeadlineTests(unittest.TestCase):
     def setUp(self):
-        self.f=routing_fixtures.RoutingTests();self.f.setUp();self.addCleanup(self.f.doCleanups);self.f.f.f.remote.server.handle_error=lambda *args:None;self.release=threading.Event();self.addCleanup(self.release.set);self.f.policy('inspect','write')
+        self.f=routing_fixtures.RoutingTests();self.addCleanup(self.f.doCleanups);self.f.setUp();self.f.f.f.remote.server.handle_error=lambda *args:None;self.release=threading.Event();self.addCleanup(self.release.set);self.f.policy('inspect','write')
     def test_after_issue_timeout_is_unknown_and_does_not_replay_or_consume_another_approval(self):
         original=self.f.f.on_call
         def delayed(params):result=original(params);self.release.wait(3);return result

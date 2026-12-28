@@ -11,7 +11,7 @@ import test_hermes_legacy_tools as fixtures
 
 class LegacyEntityToolTests(unittest.TestCase):
     def setUp(self):
-        self.f=fixtures.LegacyAliasTests();self.f.setUp();self.addCleanup(self.f.doCleanups)
+        self.f=fixtures.LegacyAliasTests();self.addCleanup(self.f.doCleanups);self.f.setUp()
         self.store,self.agent,self.scope=self.f.store,self.f.session,self.f.scope
         self.owner=self.f.base.f.admin;self.provider=self.f.provider;self.client=self.f.client
         self.entities=LegacyEntityTools(self.store)

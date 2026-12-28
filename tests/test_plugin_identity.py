@@ -37,20 +37,20 @@ class PluginIdentityTests(unittest.TestCase):
   self.worker._priority(self.session,self.scope,'graph');self.link()
   mapping=self.store.db.execute('SELECT id FROM trilium_sync_maps WHERE entity_id=?',(self.mapped,)).fetchone()[0]
   self.assertEqual(self.worker._priority(self.session,self.scope,'graph'),[mapping])
-  self.worker._save(self.scope,'graph_inflight',[]);self.worker._save(self.scope,'graph_pending',[])
+  self.worker._save(self.session,self.scope,'graph_inflight',[]);self.worker._save(self.session,self.scope,'graph_pending',[])
   self.release();self.assertEqual(self.worker._priority(self.session,self.scope,'graph'),[mapping])
  def test_plugin_reports_review_hold_before_any_remote_observation(self):
   self.worker._priority(self.session,self.scope,'graph');self.link();calls=len(self.f.f.remote.calls)
   result=self.worker.graphs(self.session,self.scope)
   self.assertEqual(result['checked'][0]['error_code'],'TRILIUM_IDENTITY_REVIEW_REQUIRED');self.assertEqual(len(self.f.f.remote.calls),calls)
  def test_missing_history_does_not_advance_plugin_cursor(self):
-  self.worker._priority(self.session,self.scope,'graph');cursor=self.worker._state(self.scope,'graph_signal_cursor',None)
+  self.worker._priority(self.session,self.scope,'graph');cursor=self.worker._state(self.session,self.scope,'graph_signal_cursor',None)
   with self.store.transaction():self.store._event(self.scope,'entity',self.alias,1,'entity.identity_changed','synthetic-missing-history')
   before=self.store.db.total_changes
   for call in (lambda:self.binding.events(event_types=['entity.identity_changed']),lambda:self.worker._priority(self.session,self.scope,'graph')):
    with self.assertRaises(PlatformError) as error:call()
    self.assertEqual(error.exception.code,'ENTITY_REDIRECT_INTEGRITY')
-  self.assertEqual(self.worker._state(self.scope,'graph_signal_cursor',None),cursor);self.assertEqual(before,self.store.db.total_changes)
+  self.assertEqual(self.worker._state(self.session,self.scope,'graph_signal_cursor',None),cursor);self.assertEqual(before,self.store.db.total_changes)
 
 class NoGraphCapabilityTests(unittest.TestCase):
  def test_new_identity_operations_require_existing_graph_capability(self):

@@ -97,7 +97,7 @@ class _ReadAuthoritySnapshot:
 
 
 class PlatformStore:
-    SCHEMA_VERSION = '99'
+    SCHEMA_VERSION = '100'
 
     def __init__(self, path, *, clock=time.time):
         # Explicit path only. Native versioned migrations never discover or
@@ -243,7 +243,7 @@ class PlatformStore:
             elif 'platform_meta' not in tables:
                 fail('DATABASE_INCOMPATIBLE', 'Existing database is not a Seraph platform database; nothing was migrated.')
             version = self.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()
-            if not version or version[0] not in ('1','2','3','4','5','6','7','8','9','10','11','12','13','14','15','16','17','18','19','20','21','22','23','24','25','26','27','28','29','30','31','32','33','34','35','36','37','38','39','40','41','42','43','44','45','46','47','48','49','50','51','52','53','54','55','56','57','58','59','60','61','62','63','64','65','66','67','68','69','70','71','72','73','74','75','76','77','78','79','80','81','82','83','84','85','86','87','88','89','90','91','92','93','94','95','96','97','98','99'):
+            if not version or version[0] not in ('1','2','3','4','5','6','7','8','9','10','11','12','13','14','15','16','17','18','19','20','21','22','23','24','25','26','27','28','29','30','31','32','33','34','35','36','37','38','39','40','41','42','43','44','45','46','47','48','49','50','51','52','53','54','55','56','57','58','59','60','61','62','63','64','65','66','67','68','69','70','71','72','73','74','75','76','77','78','79','80','81','82','83','84','85','86','87','88','89','90','91','92','93','94','95','96','97','98','99','100'):
                 fail('SCHEMA_VERSION', 'Unsupported platform schema version.')
             checksum = self.db.execute("SELECT value FROM platform_meta WHERE key='schema_digest'").fetchone()
             if not checksum or checksum[0] != schema_digest:
@@ -254,7 +254,7 @@ class PlatformStore:
                     fail('DATABASE_FOREIGN_KEYS', 'Existing foreign-key errors require explicit repair before migration.')
                 if self.db.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
                     fail('DATABASE_INTEGRITY', 'Existing database integrity must be restored before migration.')
-            for number in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99):
+            for number in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100):
                 extra_sql = Path(__file__).with_name(f'migration_v{number}.sql').read_text()
                 extra_digest = hashlib.sha256(extra_sql.encode()).hexdigest()
                 if current < number:
@@ -302,6 +302,14 @@ class PlatformStore:
                                         (f'migration_{number}_digest',)).fetchone()
                 if not extra or extra[0] != extra_digest:
                     fail('SCHEMA_VERSION', 'Unexpected migration definition.')
+            from .read_mutation_tracking import _tracking
+            instance_tables=('hermes_instances','hermes_instance_runtime_state','hermes_instance_events',
+                             'hermes_memory_projections','hermes_instance_revisions','hermes_instance_migrations')
+            expected_instance_triggers=dict(_tracking(instance_tables))
+            actual_instance_triggers=dict(self.db.execute(
+                "SELECT name,sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'read_mutation_track_hermes_%'"))
+            if actual_instance_triggers!=expected_instance_triggers:
+                fail('SCHEMA_VERSION','Hermes instance mutation tracking is missing or incompatible.')
             from .assertion_identity_links import verify_schema as verify_assertion_identity_schema
             verify_assertion_identity_schema(self)
             from .review_reset_schema import verify as verify_review_schema

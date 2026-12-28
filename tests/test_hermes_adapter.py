@@ -1,8 +1,11 @@
+import hashlib
 import json
+import secrets
 import unittest
 import test_platform_service as fixtures
 from seraph_platform.client import PlatformClient, ClientError
 from seraph_platform.hermes_adapter import NativeHermesProvider
+from seraph_platform.service import Credential
 
 
 class HermesAdapterTests(unittest.TestCase):
@@ -18,6 +21,34 @@ class HermesAdapterTests(unittest.TestCase):
         value = json.loads(self.provider.handle_tool_call('seraph_' + name, arguments))
         self.assertNotIn('error', value)
         return value['result']
+
+    def test_full_live_catalog_adapts_with_migration_target_identity(self):
+        fixture = self.fixture
+        token = secrets.token_urlsafe(32)
+        owner = Credential(hashlib.sha256(token.encode()).hexdigest(),
+                           fixture.owner.principal_id, frozenset({fixture.scope}),
+                           fixture.now + 3600)
+        fixture.service.credentials = (*fixture.service.credentials, owner)
+        client = PlatformClient(f'http://127.0.0.1:{fixture.server.server_port}',
+                                fixture.scope, 'secret://owner', lambda _: token)
+        raw = client.tools()['tools']
+        self.assertEqual(len(fixture.service.tools), 394)
+        self.assertEqual(len(raw), len(fixture.service.native_descriptors(owner)))
+        provider = NativeHermesProvider(client)
+        provider.initialize('full-catalog')
+        schemas = provider.get_tool_schemas()
+        self.assertEqual(len(schemas), len(raw))
+        by_name = {schema['name']: schema['parameters'] for schema in schemas}
+        for name in ('preview', 'apply'):
+            schema = by_name['seraph_hermes_instance_migration_' + name]
+            self.assertIn('worker_principal_id', schema['required'])
+            self.assertNotIn('principal_id', schema['properties'])
+            self.assertNotIn('scope_id', schema['properties'])
+        self.assertTrue(all({'session', 'principal_id', 'scope_id'}.isdisjoint(
+            schema['parameters']['properties']) for schema in schemas))
+        self.assertEqual(json.loads(provider.handle_tool_call(
+            'seraph_hermes_instance_migration_preview',
+            {'principal_id': fixture.owner.principal_id})), {'error': 'CLIENT_ARGUMENTS'})
 
     def test_lifecycle_native_write_replay_and_prefetch_boundary(self):
         self.assertEqual(self.provider.system_prompt_block(), '')

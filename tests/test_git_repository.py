@@ -116,4 +116,4 @@ class RepositoryTests(unittest.TestCase):
         result=worker.step(self.owner,self.scope)
         self.assertEqual(result['git']['state'],'succeeded');self.assertEqual(set(result['git']),{'state','job_id','error_code'})
         serialized=json.dumps(result);self.assertNotIn('proof',serialized);self.assertNotIn(password,serialized)
-        self.assertNotIn('proof',json.dumps(worker._state(self.scope,'last_step',{})))
+        self.assertNotIn('proof',json.dumps(worker._state(self.owner,self.scope,'last_step',{})))

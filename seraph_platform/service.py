@@ -451,8 +451,8 @@ class ToolService:
             'hermes_instance_config_get': (self.hermes_instances.config_get, 'Read the versioned instance-local SOUL, skills, tool grant and model configuration.'),
             'hermes_instance_runtime_config': (self.hermes_instances.runtime_config, 'Resolve the fenced local runtime binding for the active Hermes instance worker.'),
             'hermes_instance_config_update': (self.hermes_instances.config_update, 'Administrator-only revision-checked update of one Hermes instance-local configuration.'),
-            'hermes_instance_migration_preview': (self.hermes_migration.preview, 'Read-only source-fingerprinted preview of converting legacy single-Hermes ownership to one instance.'),
-            'hermes_instance_migration_apply': (self.hermes_migration.apply, 'Administrator-only CAS apply of a reviewed legacy Hermes migration plan with durable audit.'),
+            'hermes_instance_migration_preview': (self._hermes_migration_preview, 'Administrator-only read-only source-fingerprinted preview of legacy Hermes ownership for a target worker.'),
+            'hermes_instance_migration_apply': (self._hermes_migration_apply, 'Administrator-only CAS apply of a reviewed legacy Hermes migration plan for a target worker with durable audit.'),
             'hermes_instance_migration_rollback': (self.hermes_migration.rollback, 'Administrator-only guarded rollback of a legacy Hermes migration when no post-migration changes occurred.'),
 
             'trilium_identity_review_sources': (self.trilium_identity_review.sources, 'Administrator-only bounded scoped inventory of existing current source revisions for one exact note mapping revision. Returns IDs, eligibility and reasons only, never source bodies, origin references or credentials. Eligibility is informational and staging revalidates current independent verification and quarantine. Does not attest, write or contact Trilium.'),
@@ -735,6 +735,22 @@ class ToolService:
         from .upstream_activation import ActivatedResolver
         self.upstream_authorization=ActivatedResolver(vault,providers,static_fallback=self.gateway_router._resolver)
         self.gateway_router._resolver=self.upstream_authorization
+    # The public target identity is separate from the authenticated caller.
+    def _hermes_migration_preview(self, session, scope_id, *, profile_id, home,
+                                  worker_principal_id, namespace=None):
+        return self.hermes_migration.preview(
+            session, scope_id, profile_id=profile_id, home=home,
+            principal_id=worker_principal_id, namespace=namespace)
+
+    def _hermes_migration_apply(self, session, scope_id, *, profile_id, home,
+                                worker_principal_id, expected_plan_digest, reason,
+                                operation_id, namespace=None):
+        return self.hermes_migration.apply(
+            session, scope_id, profile_id=profile_id, home=home,
+            principal_id=worker_principal_id, namespace=namespace,
+            expected_plan_digest=expected_plan_digest, reason=reason,
+            operation_id=operation_id)
+
     def _oauth_activation_preview(self,session,scope_id,*,upstream_id):
         if self.upstream_authorization is None:fail('GATEWAY_OAUTH_HOST_REQUIRED','Prepare the existing provider in the native host first')
         return self.upstream_authorization.activation_preview(session,scope_id,upstream_id=upstream_id)

@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 from seraph_platform import PlatformStore, Session, PlatformError, HermesInstances
 from seraph_platform.plugin_worker import NativePluginWorker
+from test_schema_fixture import without_instance_mutation_schema
 
 
 class HermesInstanceTests(unittest.TestCase):
@@ -57,6 +58,7 @@ class HermesInstanceTests(unittest.TestCase):
         import sqlite3
         with sqlite3.connect(path) as old:
             self.store.db.backup(old)
+            without_instance_mutation_schema(old)
             old.execute('DROP TABLE hermes_instance_revisions')
             old.execute('DROP TABLE hermes_instance_migrations')
             old.execute("DELETE FROM platform_meta WHERE key LIKE 'migration_' || '98' || '_digest' OR key LIKE 'migration_' || '99' || '_digest'")

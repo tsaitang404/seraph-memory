@@ -11,7 +11,7 @@ import test_legacy_fact_tools as fixtures
 
 class LegacyAliasTests(unittest.TestCase):
     def setUp(self):
-        self.base=fixtures.LegacyFactReadTests();self.base.setUp();self.addCleanup(self.base.doCleanups)
+        self.base=fixtures.LegacyFactReadTests();self.addCleanup(self.base.doCleanups);self.base.setUp()
         self.store,self.session,self.scope=self.base.store,self.base.session,self.base.scope
         token='synthetic-legacy-alias-token-123456789'
         credential=Credential(hashlib.sha256(token.encode()).hexdigest(),self.session.principal_id,

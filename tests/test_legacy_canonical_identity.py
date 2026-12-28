@@ -4,7 +4,7 @@ import test_legacy_entity_tools as fixtures
 
 class LegacyCanonicalTests(unittest.TestCase):
  def setUp(self):
-  h=self.h=fixtures.LegacyEntityToolTests();h.setUp();self.addCleanup(h.doCleanups)
+  h=self.h=fixtures.LegacyEntityToolTests();self.addCleanup(h.doCleanups);h.setUp()
   self.original=h.read();self.source=self.original['native_entity_id'];self.store=h.store
   self.target=self.store.create_entity(h.owner,h.scope,namespace='fixture-canonical',external_key='target',type_key='service',name='Canonical service',operation_id='legacy-canonical-target')['entity_id']
  def redirect(self):
@@ -83,7 +83,7 @@ class NoteCanonicalTests(unittest.TestCase):
  def test_note_overlay_preserves_old_binding_with_identity_review(self):
   import test_legacy_access as access_fixtures
   from seraph_platform.entity_redirects import EntityRedirects
-  f=access_fixtures.LegacyTests();f.setUp();self.addCleanup(f.doCleanups);f.apply()
+  f=access_fixtures.LegacyTests();self.addCleanup(f.doCleanups);f.setUp();f.apply()
   original=f.access.note_targets(f.agent,f.scope,instance_id='fixture',note_id='unbound');source=original['entity_ids'][0]
   target=f.store.create_entity(f.session,f.scope,namespace='note-canonical',external_key='target',type_key='service',name='Target',operation_id='note-target')['entity_id']
   with f.store.transaction():
@@ -98,7 +98,7 @@ class NoteCanonicalTests(unittest.TestCase):
  def test_note_assertion_binding_adds_metadata_without_exposing_body(self):
   import test_legacy_access as access_fixtures
   from seraph_platform.entity_redirects import EntityRedirects
-  f=access_fixtures.LegacyTests();f.setUp();self.addCleanup(f.doCleanups);f.apply()
+  f=access_fixtures.LegacyTests();self.addCleanup(f.doCleanups);f.setUp();f.apply()
   source=f.resolve()['targets'][0]['id']
   target=f.store.create_entity(f.session,f.scope,namespace='note-assertion',external_key='target',type_key='service',name='Target',operation_id='note-assertion-target')['entity_id']
   evidence=f.store.record_source(f.session,f.scope,system='synthetic',external_id='note',content='SYNTHETIC_PRIVATE_NOTE_BODY',operation_id='note-evidence')

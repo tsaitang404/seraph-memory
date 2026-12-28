@@ -8,7 +8,7 @@ from seraph_platform.context_prefetch import prefetch
 
 class ContextPrefetchTests(unittest.TestCase):
     def setUp(self):
-        self.h=fixtures.ResidentTests();self.h.setUp();self.addCleanup(self.h.doCleanups);f=self.f=self.h.f;f.store.clock=time.time
+        self.h=fixtures.ResidentTests();self.addCleanup(self.h.doCleanups);self.h.setUp();f=self.f=self.h.f;f.store.clock=time.time
         token=secrets.token_urlsafe(32);service=ToolService(f.store,[Credential(hashlib.sha256(token.encode()).hexdigest(),f.agent.principal_id,frozenset({f.scope}),time.time()+300)])
         self.server=local_server(service);self.thread=threading.Thread(target=self.server.serve_forever,kwargs={'poll_interval':.01},daemon=True);self.thread.start();self.addCleanup(self.stop)
         self.client=PlatformClient('http://127.0.0.1:'+str(self.server.server_port),f.scope,'secret://prefetch-fixture',lambda _:token)

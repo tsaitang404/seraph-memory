@@ -192,10 +192,10 @@ class SyncAdmissionTests(unittest.TestCase):
     def test_invalid_review_event_never_advances_native_worker_cursor(self):
         from seraph_platform.plugin_worker import NativePluginWorker
         worker=NativePluginWorker(self.store,resolver=lambda _:self.h.remote.token)
-        worker._priority(self.session,self.scope,'graph');cursor=worker._state(self.scope,'graph_signal_cursor',None)
+        worker._priority(self.session,self.scope,'graph');cursor=worker._state(self.session,self.scope,'graph_signal_cursor',None)
         with self.store.transaction():self.store._event(self.scope,'trilium_mapping',self.mapping,2,'trilium.identity_review_confirmed','missing-confirmation')
         with self.assertRaises(PlatformError) as error:worker._priority(self.session,self.scope,'graph')
-        self.assertEqual(error.exception.code,'MAPPING_INTEGRITY');self.assertEqual(worker._state(self.scope,'graph_signal_cursor',None),cursor)
+        self.assertEqual(error.exception.code,'MAPPING_INTEGRITY');self.assertEqual(worker._state(self.session,self.scope,'graph_signal_cursor',None),cursor)
 
     def test_confirmation_row_without_native_receipt_never_unlocks(self):
         # Synthetic retained rows satisfy the SQL constraints but were never a
@@ -212,10 +212,10 @@ class SyncAdmissionTests(unittest.TestCase):
         self.assertTrue(self.h.interlock()['blocked'])
         from seraph_platform.plugin_worker import NativePluginWorker
         worker=NativePluginWorker(self.store,resolver=lambda _:self.h.remote.token)
-        worker._priority(self.session,self.scope,'graph');cursor=worker._state(self.scope,'graph_signal_cursor',None)
+        worker._priority(self.session,self.scope,'graph');cursor=worker._state(self.session,self.scope,'graph_signal_cursor',None)
         with self.store.transaction():self.store._event(self.scope,'trilium_mapping',self.mapping,2,'trilium.identity_review_confirmed','confirm-review')
         with self.assertRaises(PlatformError) as error:worker._priority(self.session,self.scope,'graph')
-        self.assertEqual(error.exception.code,'MAPPING_INTEGRITY');self.assertEqual(worker._state(self.scope,'graph_signal_cursor',None),cursor)
+        self.assertEqual(error.exception.code,'MAPPING_INTEGRITY');self.assertEqual(worker._state(self.session,self.scope,'graph_signal_cursor',None),cursor)
 
     def test_release_to_singleton_invalidates_review_instead_of_bypassing_the_fence(self):
         self.ready()

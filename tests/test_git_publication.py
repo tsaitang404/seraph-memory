@@ -118,7 +118,7 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(worker.git(self.owner,self.scope)['state'],'succeeded');self.write_grant();self.approve(key)
         result=worker.step(self.owner,self.scope)
         self.assertEqual(result['git']['state'],'succeeded');self.assertEqual(self.state(key)['phase'],'confirmed')
-        self.assertNotIn('proof',json.dumps(result));self.assertNotIn(self.f.password,json.dumps(worker._state(self.scope,'last_step',{})))
+        self.assertNotIn('proof',json.dumps(result));self.assertNotIn(self.f.password,json.dumps(worker._state(self.owner,self.scope,'last_step',{})))
     def test_expired_native_tasks_do_not_remain_running_forever(self):
         from seraph_platform.plugin_worker import NativePluginWorker
         key=self.request()['publication_id'];queue=JobQueue(self.store)

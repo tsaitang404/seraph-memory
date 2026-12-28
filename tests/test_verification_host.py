@@ -7,7 +7,7 @@ from test_model_transport import configuration
 
 class VerificationHostTests(unittest.TestCase):
     def setUp(self):
-        self.f=VerificationModelTests();self.f.setUp();self.addCleanup(self.f.doCleanups)
+        self.f=VerificationModelTests();self.addCleanup(self.f.doCleanups);self.f.setUp()
         self.fixture=self.f.f.f.fixture;root=Path(self.fixture.temp.name)
         self.secrets=root/'api-secrets.json';self.secrets.write_text(json.dumps({'secret://agent':self.fixture.token}));self.secrets.chmod(0o600)
         self.journal=root/'host-reports.db';self.config=root/'host.json'
@@ -135,11 +135,14 @@ class VerificationHostTests(unittest.TestCase):
         self.assertFalse(data['assessment_applied'])
 
     def test_foreground_loop_sigterm_drains_and_exits_without_model_call(self):
-        import select
+        import selectors
         self.fixture.store.db.execute("UPDATE jobs SET state='superseded' WHERE kind='knowledge.verify'")
         process=subprocess.Popen(self.host_command('run','--enable-model-network','--poll-seconds','60'),cwd=Path(__file__).resolve().parents[1],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         try:
-            self.assertTrue(select.select([process.stdout],[],[],10)[0],'Worker did not emit a bounded step')
+            assert process.stdout is not None
+            with selectors.DefaultSelector() as selector:
+                selector.register(process.stdout,selectors.EVENT_READ)
+                self.assertTrue(selector.select(10),'Worker did not emit a bounded step')
             first=json.loads(process.stdout.readline());self.assertEqual(first['state'],'idle')
             process.terminate();stdout,stderr=process.communicate(timeout=10)
             self.assertEqual(process.returncode,0,stderr)

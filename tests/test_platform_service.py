@@ -135,6 +135,39 @@ class ServiceTests(unittest.TestCase):
         self.thread.start()
         self.addCleanup(self.stop)
 
+    def test_migration_http_worker_target_does_not_change_authenticated_caller(self):
+        from seraph_platform.plugins import PluginRegistry
+        home = str(Path(self.temp.name) / 'hermes')
+        PluginRegistry(self.store).configure(
+            self.owner, self.scope, plugin_id='hermes', enabled=True,
+            grants=['files.read', 'files.write'],
+            config={'profile_id':'legacy', 'home':home}, expected_revision=0,
+            reason='Synthetic migration', operation_id='migration-plugin')
+        admin_token = secrets.token_urlsafe(32)
+        self.service.credentials = (*self.service.credentials, Credential(
+            hashlib.sha256(admin_token.encode()).hexdigest(), self.owner.principal_id,
+            frozenset({self.scope}), self.now + 3600))
+        name = 'hermes_instance_migration_preview'
+        arguments = dict(scope_id=self.scope, profile_id='legacy', home=home,
+                         worker_principal_id=self.agent.principal_id)
+        request = lambda tool, args, token: self.request(
+            {'name':tool, 'arguments':args}, token=token)
+        self.assertEqual(request(name, arguments, self.token)[0], 403)
+        self.assertEqual(request(name, {**arguments, 'principal_id':self.owner.principal_id}, admin_token),
+                         (400, {'error':'INPUT_INVALID'}))
+        status, preview = request(name, arguments, admin_token)
+        self.assertEqual(status, 200)
+        self.assertEqual(preview['result']['principal_id'], self.agent.principal_id)
+        applied = request('hermes_instance_migration_apply', dict(
+            arguments, expected_plan_digest=preview['result']['plan_digest'],
+            reason='Adopt worker', operation_id='migration-apply'), admin_token)
+        self.assertEqual(applied[0], 200)
+        row = self.store.db.execute(
+            'SELECT i.principal_id, m.principal_id FROM hermes_instances i '
+            'JOIN hermes_instance_migrations m ON i.id=m.instance_id WHERE m.id=?',
+            (applied[1]['result']['migration_id'],)).fetchone()
+        self.assertEqual(tuple(row), (self.agent.principal_id, self.owner.principal_id))
+
     def test_profile_tools_use_caller_identity_and_keep_configuration_out_of_memory(self):
         status,created=self.request({'name':'profile_preset_create','arguments':{'scope_id':self.scope,'name':'Work','description':'','operation_id':'profile-create'}})
         self.assertEqual(status,200);preset=created['result']['preset_id']

@@ -9,7 +9,7 @@ from seraph_platform.gateway import tool_name
 
 class RoutingTests(unittest.TestCase):
     def setUp(self):
-        self.f=fixtures.GatewayTests();self.f.setUp();self.addCleanup(self.f.doCleanups)
+        self.f=fixtures.GatewayTests();self.addCleanup(self.f.doCleanups);self.f.setUp()
         self.store=self.f.store;self.owner=self.f.owner;self.scope=self.f.scope;self.agent=self.f.f.f.agent;self.http=self.f.f.f
         self.f.registry.configure(self.owner,self.scope,plugin_id='gateway',enabled=True,grants=['upstreams.read','upstreams.configure','tools.verify','tools.route','tools.write'],config={},expected_revision=1,reason='Explicit synthetic routing grant',operation_id='routing-grants')
         self.discovery=self.f.discover()['job_id'];self.assertEqual(self.f.process()['state'],'succeeded');self.routing=GatewayRouting(self.store);self.counter=0

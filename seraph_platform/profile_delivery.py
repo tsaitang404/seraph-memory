@@ -156,7 +156,7 @@ class ProfileApply:
                 plan=self.delivery.preview(session,scope_id,preset_id=req['preset_id'],instance_id=self.instance_id)
                 if plan['state']!='metadata_ready' or plan['plan_digest']!=job['payload']['plan']['plan_digest']:fail('PROFILE_PLAN_STALE','Profile selection, configuration or document changed.')
                 from .config_sync import DocumentSync
-                DocumentSync(self.store,files=self.files,remote=self.remote,instance_id=self.instance_id)._authority(session,scope_id,True)
+                DocumentSync(self.store,files=self.files,remote=self.remote,instance_id=self.instance_id)._authority(session,scope_id,write=True)
                 return plan
         try:
             plan=guard()

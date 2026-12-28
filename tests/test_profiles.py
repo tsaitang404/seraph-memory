@@ -81,7 +81,7 @@ class ProfileTests(RetrievalTests):
     def test_import_reuses_synced_binding_snapshot_without_external_writes(self):
         from seraph_platform.config_sync import note_encode
         source=self.store.record_source(self.admin,self.scope,system='agent.config/1',external_id='existing-soul',content='Existing synthetic persona',operation_id='original-source')
-        self.store.db.execute('INSERT INTO plugin_documents VALUES (?,?,?,?,?,?,?,1,NULL)',('existing-document',self.scope,'hermes','fixture-profile','SOUL.md','ExistingNote',source['source_id']))
+        self.store.db.execute('INSERT INTO plugin_documents (id,scope_id,plugin_id,profile_id,relative_path,note_id,source_id,revision,cache_id) VALUES (?,?,?,?,?,?,?,1,NULL)',('existing-document',self.scope,'hermes','fixture-profile','SOUL.md','ExistingNote',source['source_id']))
         self.store.db.execute('INSERT INTO plugin_document_baselines VALUES (?,?,1,?,?,?,?,?,?,?,?)',('existing-document',self.scope,'Existing synthetic persona','Existing synthetic persona',note_encode('Existing synthetic persona'),'blob-1','synced',self.admin.principal_id,'baseline',self.store.clock()))
         args=dict(preset_id=self.preset,documents=[{'document_id':'existing-document','source_revision':1,'document_revision':1}],visibility='private',expected_revision=1,reason='Import selected existing binding',operation_id='import')
         receipt=self.profiles.import_documents(self.agent,self.scope,**args)

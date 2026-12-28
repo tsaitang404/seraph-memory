@@ -1,0 +1,89 @@
+"""v100 ordinary mutation tracking and historical fixture safety."""
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import patch
+import sqlite3
+import tempfile
+import unittest
+
+from seraph_platform import PlatformStore, PlatformError
+from test_schema_fixture import (INSTANCE_TABLES, INSTANCE_MUTATION_OBJECTS,
+                                 without_instance_mutation_schema, without_instance_schema,
+                                 assert_current_schema)
+
+
+ROWS = {
+    'hermes_instances': ('id,scope_id,profile_id,home,principal_id,namespace,status,revision,created_at,updated_at',
+                         ('instance','scope','profile','/synthetic','principal','synthetic','active',1,1.,1.)),
+    'hermes_instance_runtime_state': ('scope_id,instance_id,plugin_id,key,value_json,revision,updated_at',
+                                      ('scope','instance','plugin','key','{}',1,1.)),
+    'hermes_instance_events': ('id,scope_id,instance_id,kind,payload_json,operation_id,created_at',
+                               ('event','scope','instance','synthetic','{}','event-op',1.)),
+    'hermes_memory_projections': ('id,scope_id,instance_id,cache_id,relative_path,cache_revision,file_hash,state,revision,updated_at',
+                                  ('projection','scope','instance','cache','memory.md',1,'hash','bound',1,1.)),
+    'hermes_instance_revisions': ('instance_id,revision,config_json,reason,principal_id,operation_id,created_at',
+                                  ('instance',1,'{}','synthetic','principal','revision-op',1.)),
+    'hermes_instance_migrations': ('id,scope_id,profile_id,home,namespace,instance_id,plan_digest,state,document_snapshot_json,attempt_ids_json,runtime_snapshot_json,principal_id,operation_id,reason,created_at',
+                                   ('migration','scope','profile','/synthetic','synthetic','instance','hash','applied','[]','[]','{}','principal','migration-op','synthetic',1.)),
+}
+
+
+class InstanceMutationMigrationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
+        self.path=Path(self.tmp.name)/'platform.db'
+        with closing(PlatformStore(self.path)) as store:
+            assert_current_schema(self,store)
+        self.old=Path(self.tmp.name)/'v99.db'
+        with closing(sqlite3.connect(self.path)) as source,closing(sqlite3.connect(self.old)) as db:
+            source.backup(db);without_instance_mutation_schema(db)
+            db.execute("UPDATE platform_meta SET value='99' WHERE key='schema_version'")
+            db.commit()
+
+    def test_v99_upgrade_is_idempotent_and_tracks_each_table_and_operation(self):
+        with closing(PlatformStore(self.old)) as store:
+            assert_current_schema(self,store)
+            self.assertEqual({r[0] for r in store.db.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'read_mutation_track_hermes_%'")},INSTANCE_MUTATION_OBJECTS)
+            with store.transaction():
+                store.db.execute('PRAGMA defer_foreign_keys=ON')
+                for table in INSTANCE_TABLES:
+                    columns,values=ROWS[table]
+                    store.db.execute('INSERT INTO '+table+' ('+columns+') VALUES ('+','.join('?' for _ in values)+')',values)
+                for table in reversed(INSTANCE_TABLES):
+                    column=ROWS[table][0].split(',')[0]
+                    store.db.execute('UPDATE '+table+' SET '+column+'='+column)
+                    store.db.execute('DELETE FROM '+table)
+            events=[tuple(r) for r in store.db.execute("SELECT table_name,operation FROM read_mutation_events WHERE table_name LIKE 'hermes_%' ORDER BY sequence")]
+            self.assertEqual(events,[(table,'INSERT') for table in INSTANCE_TABLES]+
+                             [(table,operation) for table in reversed(INSTANCE_TABLES) for operation in ('UPDATE','DELETE')])
+            self.assertEqual(store.db.execute('PRAGMA foreign_key_check').fetchall(),[])
+        with closing(PlatformStore(self.old)) as reopened:assert_current_schema(self,reopened)
+
+    def test_interrupted_upgrade_rolls_back_schema_version_digest_and_rows(self):
+        with closing(sqlite3.connect(self.old)) as db:before=list(db.iterdump())
+        native=Path.read_text
+        def broken(path,*args,**kwargs):
+            text=native(path,*args,**kwargs)
+            return text+'\nCREATE TABLE incomplete_mutation(' if path.name=='migration_v100.sql' else text
+        with patch.object(Path,'read_text',broken),self.assertRaises(PlatformError) as error:
+            PlatformStore(self.old)
+        self.assertIn('Incomplete migration statement',str(error.exception))
+        with closing(sqlite3.connect(self.old)) as db:self.assertEqual(list(db.iterdump()),before)
+
+    def test_missing_or_tampered_trigger_refuses_reopen(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute('DROP TRIGGER read_mutation_track_hermes_instances_insert');db.commit()
+            before=list(db.iterdump())
+        with self.assertRaises(PlatformError) as error:PlatformStore(self.path)
+        self.assertEqual(error.exception.code,'SCHEMA_VERSION')
+        with closing(sqlite3.connect(self.path)) as db:self.assertEqual(list(db.iterdump()),before)
+
+    def test_historical_reverse_refuses_nonempty_instance_history(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            columns,values=ROWS['hermes_instances']
+            db.execute('INSERT INTO hermes_instances ('+columns+') VALUES ('+','.join('?' for _ in values)+')',values)
+            db.commit()
+            with self.assertRaisesRegex(RuntimeError,'Never remove nonempty Hermes instance history'):
+                without_instance_schema(db)
+            db.rollback()
+            self.assertEqual(db.execute('SELECT count(*) FROM hermes_instances').fetchone()[0],1)

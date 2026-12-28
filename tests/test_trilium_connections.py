@@ -58,9 +58,11 @@ class ConnectionTests(unittest.TestCase):
     def test_schema17_upgrade_preserves_existing_mapping(self):
         # Reverse the parent rebuild before the existing historical fixture's
         # transaction, never as a supported runtime downgrade operation.
-        from test_schema_fixture import without_mapping_multiplicity_schema
+        from test_schema_fixture import without_mapping_multiplicity_schema,without_instance_schema
         self.fixture.store.db.execute('PRAGMA foreign_keys=OFF')
-        try:without_mapping_multiplicity_schema(self.fixture.store.db)
+        try:
+            without_instance_schema(self.fixture.store.db)
+            without_mapping_multiplicity_schema(self.fixture.store.db)
         finally:self.fixture.store.db.execute('PRAGMA foreign_keys=ON')
         with self.fixture.store.transaction():
             self.fixture.store.db.execute('DROP TABLE trilium_adoption_cancellations');self.fixture.store.db.execute('DROP TABLE trilium_adoption_confirmations');self.fixture.store.db.execute('DROP TABLE trilium_adoption_attempts');self.fixture.store.db.execute('DROP TABLE trilium_adoptions')
@@ -94,12 +96,6 @@ class ConnectionTests(unittest.TestCase):
             self.fixture.store.db.execute('DROP TABLE scope_maintenance_heads')
             self.fixture.store.db.execute('DROP TABLE scope_maintenance_revisions')
             self.fixture.store.db.execute("DELETE FROM platform_meta WHERE key='migration_24_digest'")
-            # This fixture intentionally replays the schema-17 upgrade path.
-            # Remove the later multi-instance tables and their migration markers
-            # so current schema additions are rebuilt in order on reopen.
-            for instance_table in ('hermes_instance_migrations','hermes_memory_projections','hermes_instance_revisions','hermes_instance_events','hermes_instance_runtime_state','hermes_instances'):
-                self.fixture.store.db.execute('DROP TABLE IF EXISTS '+instance_table)
-            self.fixture.store.db.execute("DELETE FROM platform_meta WHERE key LIKE 'migration_95_%' OR key LIKE 'migration_96_%' OR key LIKE 'migration_97_%' OR key LIKE 'migration_98_%' OR key LIKE 'migration_99_%'")
             self.fixture.store.db.execute('DROP TABLE legacy_fact_superseded_sources')
             self.fixture.store.db.execute('DROP TABLE legacy_fact_edit_parts')
             self.fixture.store.db.execute('DROP TABLE legacy_fact_edits')

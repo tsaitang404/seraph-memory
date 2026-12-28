@@ -76,9 +76,47 @@ SOURCE_REVIEW_HISTORY_OBJECTS={'evidence_source_review_history_events'}
 SCOPE_CURRENT_OBJECTS={'assertions_scope_current'}
 # Explicit inventory of tables introduced after Core84. Historical migration
 # tests still compare every original business row and every newly added table.
-POST_84_TABLES={'assertion_identity_link_heads','assertion_identity_link_revisions'}|COALESCENCE_EVIDENCE_TABLES|COALESCENCE_ADOPTION_TABLES|COALESCENCE_ADOPTION_STATE_TABLES|COALESCENCE_EXTENSION_TABLES|EVIDENCE_APPEND_SCAN_TABLES
+INSTANCE_TABLES=('hermes_instances','hermes_instance_runtime_state','hermes_instance_events','hermes_memory_projections','hermes_instance_revisions','hermes_instance_migrations')
+INSTANCE_MUTATION_OBJECTS={'read_mutation_track_'+table+'_'+op for table in INSTANCE_TABLES for op in ('insert','update','delete')}
+INSTANCE_OBJECTS=set(INSTANCE_TABLES)|INSTANCE_MUTATION_OBJECTS|{
+    'hermes_instances_principal','hermes_instance_events_cursor','plugin_documents_instance',
+    'plugin_attempts_instance','hermes_memory_projection_cache','hermes_instance_revision_scope',
+    'hermes_instance_migrations_scope',
+}|{'sqlite_autoindex_'+table+'_'+str(i) for table,count in (
+    ('hermes_instances',4),('hermes_instance_runtime_state',1),('hermes_instance_events',1),
+    ('hermes_memory_projections',2),('hermes_instance_revisions',1),('hermes_instance_migrations',3))
+    for i in range(1,count+1)}
+POST_84_TABLES={'assertion_identity_link_heads','assertion_identity_link_revisions'}|COALESCENCE_EVIDENCE_TABLES|COALESCENCE_ADOPTION_TABLES|COALESCENCE_ADOPTION_STATE_TABLES|COALESCENCE_EXTENSION_TABLES|EVIDENCE_APPEND_SCAN_TABLES|set(INSTANCE_TABLES)
+
+def without_instance_mutation_schema(connection):
+    if connection.execute("SELECT 1 FROM platform_meta WHERE key='migration_100_digest'").fetchone():
+        for name in sorted(INSTANCE_MUTATION_OBJECTS):connection.execute('DROP TRIGGER "'+name+'"')
+        connection.execute("DELETE FROM platform_meta WHERE key='migration_100_digest'")
+
+def without_instance_schema(connection):
+    """Reverse v100-v95 on an empty isolated test copy, never discard history."""
+    present={table for table in INSTANCE_TABLES if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone()}
+    columns_to_drop={table for table in ('plugin_documents','plugin_sync_attempts')
+                     if 'instance_id' in {row[1] for row in connection.execute('PRAGMA table_info('+table+')')}}
+    if (present or columns_to_drop) and connection.execute('PRAGMA foreign_keys').fetchone()[0]:
+        raise RuntimeError('Reverse only isolated FK-off historical test copies')
+    for table in present:
+        if connection.execute('SELECT 1 FROM '+table+' LIMIT 1').fetchone():
+            raise RuntimeError('Never remove nonempty Hermes instance history from a historical fixture')
+    for table in ('plugin_documents','plugin_sync_attempts'):
+        if 'instance_id' in {row[1] for row in connection.execute('PRAGMA table_info('+table+')')} and connection.execute('SELECT 1 FROM '+table+' WHERE instance_id IS NOT NULL LIMIT 1').fetchone():
+            raise RuntimeError('Never remove bound instance history from a historical fixture')
+    without_instance_mutation_schema(connection)
+    for table in reversed(INSTANCE_TABLES):connection.execute('DROP TABLE IF EXISTS '+table)
+    for table in ('plugin_documents','plugin_sync_attempts'):
+        columns={row[1] for row in connection.execute('PRAGMA table_info('+table+')')}
+        if 'instance_id' in columns:
+            connection.execute('DROP INDEX IF EXISTS '+('plugin_documents_instance' if table=='plugin_documents' else 'plugin_attempts_instance'))
+            connection.execute('ALTER TABLE '+table+' DROP COLUMN instance_id')
+    connection.execute("DELETE FROM platform_meta WHERE key IN ('migration_95_digest','migration_96_digest','migration_97_digest','migration_98_digest','migration_99_digest')")
 
 def without_scope_current_lookup(connection):
+    without_instance_schema(connection)
     if connection.execute("SELECT 1 FROM platform_meta WHERE key='migration_94_digest'").fetchone():
         connection.execute('DROP INDEX assertions_scope_current')
         connection.execute("DELETE FROM platform_meta WHERE key='migration_94_digest'")

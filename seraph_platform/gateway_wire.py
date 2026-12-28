@@ -1,5 +1,5 @@
 """Bounded native network worker. No credential values in argv, files or errors."""
-import ctypes,json,multiprocessing,os,select,signal,ssl,struct,sys,time,urllib.request,urllib.error
+import ctypes,json,multiprocessing,os,selectors,signal,ssl,struct,sys,time,urllib.request,urllib.error
 try:
     import resource
 except ImportError:
@@ -40,17 +40,19 @@ def _remaining(deadline):
 
 def _read(channel,deadline):
     fd=channel.fileno();data=bytearray();length=4;header=True
-    while len(data)<length:
-        if not select.select([fd],[],[],_remaining(deadline))[0]:fail('GATEWAY_DEADLINE','MCP transport exceeded its total budget.')
-        try:part=os.read(fd,min(65536,length-len(data)))
-        except BlockingIOError:continue
-        if not part:fail('GATEWAY_TRANSPORT_ERROR','Network worker ended before a complete reply.')
-        data.extend(part)
-        if header and len(data)==4:
-            header=False
-            size=struct.unpack('!i',data)[0]
-            if not 1<=size<=MAX_FRAME:fail('GATEWAY_PROCESS_PROTOCOL','Invalid network worker frame.')
-            data.clear();length=size
+    with selectors.DefaultSelector() as selector:
+        selector.register(fd,selectors.EVENT_READ)
+        while len(data)<length:
+            if not selector.select(_remaining(deadline)):fail('GATEWAY_DEADLINE','MCP transport exceeded its total budget.')
+            try:part=os.read(fd,min(65536,length-len(data)))
+            except BlockingIOError:continue
+            if not part:fail('GATEWAY_TRANSPORT_ERROR','Network worker ended before a complete reply.')
+            data.extend(part)
+            if header and len(data)==4:
+                header=False
+                size=struct.unpack('!i',data)[0]
+                if not 1<=size<=MAX_FRAME:fail('GATEWAY_PROCESS_PROTOCOL','Invalid network worker frame.')
+                data.clear();length=size
     try:result=strict_json(bytes(data).decode())
     except (ValueError,UnicodeError):fail('GATEWAY_PROCESS_PROTOCOL','Invalid network worker response.')
     if not isinstance(result,dict):fail('GATEWAY_PROCESS_PROTOCOL','Expected a network worker envelope.')
@@ -60,12 +62,14 @@ def _write(channel,value,deadline):
     body=_encode(value)
     if len(body)>524288:fail('GATEWAY_ARGUMENTS','Network request exceeds the transport envelope budget.')
     data=memoryview(struct.pack('!i',len(body))+body);fd=channel.fileno()
-    while data:
-        if not select.select([],[fd],[],_remaining(deadline))[1]:fail('GATEWAY_DEADLINE','Network worker admission exceeded its total budget.')
-        try:n=os.write(fd,data)
-        except BlockingIOError:continue
-        if n<=0:fail('GATEWAY_TRANSPORT_ERROR','Network worker admission failed.')
-        data=data[n:]
+    with selectors.DefaultSelector() as selector:
+        selector.register(fd,selectors.EVENT_WRITE)
+        while data:
+            if not selector.select(_remaining(deadline)):fail('GATEWAY_DEADLINE','Network worker admission exceeded its total budget.')
+            try:n=os.write(fd,data)
+            except BlockingIOError:continue
+            if n<=0:fail('GATEWAY_TRANSPORT_ERROR','Network worker admission failed.')
+            data=data[n:]
 
 
 def _message(response,token):
