@@ -41,6 +41,8 @@ jobs:
       - name: Install package build tools
         run: pacman -Sy --noconfirm python python-idna python-yaml nodejs npm git openssl libarchive zstd
       - uses: actions/checkout@v4
+      - name: Trust checked-out workspace for Git in container
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Build source and package
         run: python scripts/build_arch_package.py --force
       - name: Verify package
