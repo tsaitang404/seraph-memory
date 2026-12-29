@@ -35,7 +35,9 @@ jobs:
   package:
     needs: test
     runs-on: ubuntu-latest
-    container: archlinux:base-devel
+    container:
+      image: archlinux:base-devel
+      options: --ulimit nofile=4096:4096
     timeout-minutes: 90
     steps:
       - name: Install package build tools
@@ -43,6 +45,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Trust checked-out workspace for Git in container
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Initialize container identity and descriptor capacity
+        run: |
+          if ! test -s /etc/machine-id; then
+            python -c 'import os,pathlib;pathlib.Path("/etc/machine-id").write_text(os.urandom(16).hex()+"\n")'
+          fi
+          python -c 'import fcntl,os,resource;soft,hard=resource.getrlimit(resource.RLIMIT_NOFILE);assert soft>2048 and hard>2048,(soft,hard);assert len(open("/etc/machine-id").read().strip())==32;fd=os.open("/dev/null",os.O_RDONLY);high=fcntl.fcntl(fd,fcntl.F_DUPFD,2048);os.close(high);os.close(fd)'
       - name: Build source and package
         run: |
           useradd --create-home --shell /bin/bash seraph-builder
