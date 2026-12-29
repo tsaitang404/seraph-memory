@@ -44,7 +44,10 @@ jobs:
       - name: Trust checked-out workspace for Git in container
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - name: Build source and package
-        run: python scripts/build_arch_package.py --force
+        run: |
+          useradd --create-home --shell /bin/bash seraph-builder
+          chown -R seraph-builder:seraph-builder "$GITHUB_WORKSPACE"
+          runuser -u seraph-builder -- python scripts/build_arch_package.py --force
       - name: Verify package
         shell: bash
         run: |
