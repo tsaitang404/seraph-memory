@@ -7,8 +7,8 @@ pkgdesc='Independent memory platform core and offline migration tools (preview)'
 arch=('x86_64')
 url='https://github.com/tsaitang404/seraph-memory'
 license=('MIT')
-_py_minor=$(/usr/bin/python -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
-_py_next=$(/usr/bin/python -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor+1}")')
+_py_minor=$(python -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
+_py_next=$(python -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor+1}")')
 depends=("python>=${_py_minor}" "python<${_py_next}" 'python-idna>=3.20')
 checkdepends=('nodejs' 'python-yaml' 'git' 'openssl')
 optdepends=('nodejs: generate optional Trilium backend script modules' 'git: native HTTPS Skill repository reads and explicitly approved publication')
@@ -18,12 +18,12 @@ sha256sums=('584e00bfa7fbe53b01dc9ecfd16464853aa2c53e1b44a426b090f0fcbc234d1f')
 
 build() {
   cd "${srcdir}/${pkgname}-${pkgver}"
-  /usr/bin/python scripts/build_numeric_kernel.py --output-dir build/native
+  python scripts/build_numeric_kernel.py --output-dir build/native
 }
 
 check() {
   cd "${srcdir}/${pkgname}-${pkgver}"
-  /usr/bin/python -m unittest discover -s tests -p 'test_*.py' -q
+  python -m unittest discover -s tests -p 'test_*.py' -q
   node --test integrations/trilium/*.test.mjs
   node --test prototype/*.test.mjs
 }
@@ -38,7 +38,7 @@ package() {
   for _file in build/native/_numeric_products*.so; do
     install -Dm755 "${_file}" "${pkgdir}/${_site}/seraph_platform/${_file##*/}"
   done
-  /usr/bin/python -m compileall -q --invalidation-mode checked-hash \
+  python -m compileall -q --invalidation-mode checked-hash \
     -d "/${_site}/seraph_platform" "${pkgdir}/${_site}/seraph_platform"
   install -Dm755 packaging/arch/seraph-memory-migrate "${pkgdir}/usr/bin/seraph-memory-migrate"
   install -Dm755 packaging/arch/seraph-memory-web "${pkgdir}/usr/bin/seraph-memory-web"

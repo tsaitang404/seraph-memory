@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import signal
 import shutil
 import socket
@@ -35,11 +36,22 @@ class NumericPackageStagingTests(unittest.TestCase):
             # Explicit synthetic marker, never a sealed release manifest.
             (source/'RELEASE-MANIFEST.json').write_text(json.dumps({'synthetic_staging_only':True}))
             destination=work/'package';destination.mkdir()
+            # Model setup-python/virtualenv selecting a different Python from
+            # /usr/bin/python. Every recipe phase must honor that interpreter.
+            bin_dir=work/'bin';bin_dir.mkdir()
+            calls=work/'python-calls.log'
+            launcher=bin_dir/'python'
+            launcher.write_text('#!/bin/sh\nprintf "called\\n" >> '+shlex.quote(str(calls))+
+                                '\nexec '+shlex.quote(sys.executable)+' "$@"\n')
+            launcher.chmod(0o755)
             environment={**os.environ,'srcdir':str(source.parent),'pkgdir':str(destination),
+                         'PATH':str(bin_dir)+os.pathsep+os.environ['PATH'],
                          'TMPDIR':str(work),'CC':'cc','CFLAGS':'-O2 -Wall -Wextra -Werror','CPPFLAGS':'','LDFLAGS':''}
             result=subprocess.run(['bash','-e','-c','source "$1"; build; package','recipe',str(recipe)],
                                   cwd=work,env=environment,capture_output=True,text=True,timeout=60)
             self.assertEqual(result.returncode,0,result.stderr[-2000:])
+            self.assertTrue(calls.is_file(),'Recipe bypassed the selected Python')
+            self.assertEqual(calls.read_text().splitlines(),['called']*4)
             site=destination/f'usr/lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages'
             binaries=list((site/'seraph_platform').glob('_numeric_products*.so'))
             self.assertEqual(len(binaries),1)
