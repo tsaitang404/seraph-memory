@@ -20,12 +20,22 @@ class PackageShardTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'shards differ from discovery'):
                 runner.plan(3)
 
-    def test_failed_shard_is_observable(self):
+    def test_changed_discovery_is_rejected_before_running(self):
         with tempfile.TemporaryDirectory() as directory:
-            status, count, output = runner.run_shard(0, ['test_no_such_package_module'], directory)
+            status, count, output = runner.run_shard(0, [], directory, '0' * 64)
         self.assertNotEqual(status, 0)
-        self.assertEqual(count, 1)
-        self.assertIn('FAILED', output)
+        self.assertIsNone(count)
+        self.assertIn('shard discovery digest differs from parent', output)
+
+    def test_selection_keeps_duplicate_case_ids_and_rejects_missing_cases(self):
+        case = unittest.FunctionTestCase(lambda: None)
+        case.id = lambda: 'test_example.Case.test_one'
+        another = unittest.FunctionTestCase(lambda: None)
+        another.id = lambda: 'test_other.Case.test_two'
+        original = [case, another, case]
+        selected = runner.selected_cases(original, ['test_example'])
+        self.assertEqual(len(selected), 2)
+        self.assertNotEqual(runner.digest(selected), runner.digest([case]))
 
 
 if __name__ == '__main__':

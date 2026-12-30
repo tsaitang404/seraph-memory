@@ -55,7 +55,8 @@ jobs:
         run: |
           useradd --create-home --shell /bin/bash seraph-builder
           chown -R seraph-builder:seraph-builder "$GITHUB_WORKSPACE"
-          runuser -u seraph-builder -- python scripts/build_arch_package.py --force
+          setpriv --reuid seraph-builder --regid seraph-builder --init-groups python -c 'import fcntl,os,resource;soft,hard=resource.getrlimit(resource.RLIMIT_NOFILE);assert soft>2048 and hard>2048,(soft,hard);fd=os.open("/dev/null",os.O_RDONLY);high=fcntl.fcntl(fd,fcntl.F_DUPFD,2048);os.close(high);os.close(fd)'
+          setpriv --reuid seraph-builder --regid seraph-builder --init-groups python scripts/build_arch_package.py --force
       - name: Verify package
         shell: bash
         run: |
