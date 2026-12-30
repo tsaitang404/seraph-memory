@@ -226,8 +226,18 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
         review_trend = confidence_trend(store,scope_id,assertion_ids,visible_source_versions,start=start,end=end)
         coverage = recall_coverage(store,session,scope_id,assertion_ids,visible_source_versions,
                                    start=start,end=end)
+        from .observability_graph import snapshot as graph_snapshot
+        graph_candidates = set()
+        for sid, rev in visible_source_versions:
+            graph_candidates.update(row['assertion_id'] for row in store.db.execute('''
+                SELECT assertion_id FROM assertion_evidence
+                WHERE scope_id=? AND source_id=? AND source_revision=?''', (scope_id,sid,rev)))
+            if len(graph_candidates) > 500:
+                fail('LIMIT_EXCEEDED', 'Narrow the source cohort for graph history.')
+        graph = graph_snapshot(store,scope_id,graph_candidates,visible_source_versions,start=start,end=end)
         return {'scope_id': scope_id, 'instance_id': instance_id,
                 'projections': projections, 'promotion': promotion, 'recall_coverage': coverage,
+                'graph_changes': graph,
                 'review_trend_utc': review_trend,
                 'review_trend_definition': 'Daily UTC cutoff of retained assertion and review versions in the selected source cohort. Every retained candidate revision must remain visible now. Evidence links have no attachment timestamp, so historical evidence membership and historical instance ownership cannot be reconstructed; current bindings only fence the present view.',
                 'available_instances': sorted(allowed_instances),

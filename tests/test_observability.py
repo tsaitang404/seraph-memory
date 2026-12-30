@@ -446,3 +446,52 @@ class ObservabilityTests(PlatformCase):
         self.assertFalse(history[1]['end_observed'])
         self.assertTrue(history[2]['end_observed'])
         self.assertEqual(history[3]['duration_seconds'],2)
+
+    def test_graph_events_are_deduplicated_time_bounded_and_instance_fenced(self):
+        first = HermesInstances(self.store).register(self.admin,self.scope,profile_id='graph-one',
+            home='/synthetic/one',principal_id=self.agent.principal_id,operation_id=self.op())
+        second = HermesInstances(self.store).register(self.admin,self.scope,profile_id='graph-two',
+            home='/synthetic/two',principal_id=self.worker.principal_id,operation_id=self.op())
+        cache = MemoryCache(self.store)
+        common = cache.create(self.admin,self.scope,name='graph-common',content='common',
+            auto_compress=False,operation_id=self.op())['cache_id']
+        secret = cache.create(self.admin,self.scope,name='graph-secret',content='secret',
+            auto_compress=False,operation_id=self.op())['cache_id']
+        self.bind(common,first,'graph-first'); self.bind(common,second,'graph-shared')
+        self.bind(secret,second,'graph-secret')
+        source = self.store.db.execute('SELECT source_id FROM memory_caches WHERE id=?',(common,)).fetchone()[0]
+        private_source = self.store.db.execute('SELECT source_id FROM memory_caches WHERE id=?',(secret,)).fetchone()[0]
+        a = self.store.create_entity(self.admin,self.scope,namespace='test',external_key='graph-a',
+            type_key='host',name='A',operation_id=self.op())['entity_id']
+        b = self.store.create_entity(self.admin,self.scope,namespace='test',external_key='graph-b',
+            type_key='service',name='B',operation_id=self.op())['entity_id']
+        body = {'kind':'fact','text':'synthetic graph relation','subject_id':a,
+                'predicate':'runs','object_entity_id':b}
+        relation = self.store.create_assertion(self.admin,self.scope,body=body,
+            source_id=source,source_revision=1,operation_id=self.op())['assertion_id']
+        mixed = self.store.create_assertion(self.admin,self.scope,body=dict(body,text='mixed graph relation',predicate='serves'),
+            source_id=source,source_revision=1,operation_id=self.op())['assertion_id']
+        self.store.db.execute('INSERT INTO assertion_evidence VALUES (?,?,?,?,?)',
+            (mixed,1,self.scope,private_source,1))
+        initial_at = self.clock()
+        self.clock.now += 10
+        self.store.revise_entity(self.admin,self.scope,a,name='A2',description='updated',
+            expected_revision=1,reason='synthetic',operation_id=self.op())
+        self.store.revise_assertion(self.admin,self.scope,relation,body=dict(body,text='updated relation'),
+            source_id=source,source_revision=1,expected_revision=1,reason='synthetic',operation_id=self.op())
+        self.store.accept(self.admin,self.scope,relation,assertion_revision=2,expected_assertion_revision=2,
+            expected_acceptance_revision=0,reason='synthetic',operation_id=self.op())
+        result = snapshot(self.store,self.agent,self.scope,instance_id=first['id'])['graph_changes']
+        self.assertEqual([(e['kind'],e['change']) for e in result['events']],
+            [('entity_revision','added'),('entity_revision','added'),('relation_revision','added'),
+             ('entity_revision','updated'),('relation_acceptance','accepted'),('relation_revision','updated')])
+        self.assertNotIn(mixed,str(result)); self.assertNotIn(secret,str(result))
+        self.assertEqual(len(snapshot(self.store,self.admin,self.scope)['graph_changes']['events']),7)
+        later = snapshot(self.store,self.agent,self.scope,instance_id=first['id'],
+                         start=initial_at+10,end=initial_at+11)['graph_changes']
+        self.assertEqual(len(later['events']),3)
+        self.assertEqual(len(snapshot(self.store,self.agent,self.scope,instance_id=first['id'],
+                         start=initial_at+11,end=initial_at+12)['graph_changes']['events']),0)
+        self.assertEqual(snapshot(self.store,self.worker,self.scope,instance_id=second['id'])
+                         ['graph_changes']['event_counts'],snapshot(self.store,self.admin,self.scope)
+                         ['graph_changes']['event_counts'])
