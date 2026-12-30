@@ -9,7 +9,7 @@ import unittest
 from seraph_platform import PlatformStore, PlatformError
 from test_schema_fixture import (INSTANCE_TABLES, INSTANCE_MUTATION_OBJECTS,
                                  without_instance_mutation_schema, without_instance_schema,
-                                 assert_current_schema)
+                                 without_extraction_event_schema, assert_current_schema)
 
 
 ROWS = {
@@ -80,6 +80,24 @@ class InstanceMutationMigrationTests(unittest.TestCase):
             PlatformStore(self.old)
         with closing(sqlite3.connect(self.old)) as db:self.assertEqual(list(db.iterdump()),before)
         with closing(PlatformStore(self.old)) as upgraded:assert_current_schema(self,upgraded)
+
+    def test_populated_v100_job_is_not_backfilled_and_future_transitions_are_recorded(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            without_extraction_event_schema(db)
+            db.execute("UPDATE platform_meta SET value='100' WHERE key='schema_version'")
+            db.execute("INSERT INTO workspaces (id,name) VALUES ('synthetic-workspace','Synthetic')")
+            db.execute("INSERT INTO scopes (id,workspace_id,name) VALUES ('synthetic-scope','synthetic-workspace','Synthetic')")
+            db.execute("""INSERT INTO jobs (id,scope_id,kind,dedupe_key,input_digest,payload_json,
+                input_versions_json,state,attempts,max_attempts,run_after,created_at,updated_at)
+                VALUES ('old-job','synthetic-scope','knowledge.extract','old-key','digest','{}','[]',
+                        'failed',1,3,0,1,2)""")
+            db.commit()
+        with closing(PlatformStore(self.path)) as store:
+            self.assertEqual(store.db.execute('SELECT count(*) FROM extraction_job_events').fetchone()[0],0)
+            store.db.execute("UPDATE jobs SET state='queued',updated_at=3 WHERE id='old-job'")
+            self.assertEqual([tuple(r) for r in store.db.execute('SELECT event,attempt,at FROM extraction_job_events')],
+                             [('queued',1,3.0)])
+            self.assertEqual(store.db.execute('SELECT state FROM jobs WHERE id=\'old-job\'').fetchone()[0],'queued')
 
     def test_missing_or_tampered_trigger_refuses_reopen(self):
         with closing(sqlite3.connect(self.path)) as db:

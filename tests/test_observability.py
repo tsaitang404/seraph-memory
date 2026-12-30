@@ -188,3 +188,24 @@ class ObservabilityTests(PlatformCase):
         self.assertEqual(len(self.store.db.execute('SELECT * FROM extraction_job_events WHERE job_id=?',(job['id'],)).fetchall()),5)
         with self.assertRaisesRegex(Exception,'immutable record'):
             self.store.db.execute('DELETE FROM extraction_job_events WHERE job_id=?',(job['id'],))
+
+    def test_expired_lease_reclaim_does_not_invent_end_or_duration(self):
+        instance = HermesInstances(self.store).register(self.admin,self.scope,profile_id='reclaim',home='/synthetic/reclaim',
+            principal_id=self.agent.principal_id,operation_id=self.op())
+        cache = MemoryCache(self.store).create(self.admin,self.scope,name='reclaim',content='x',
+            auto_compress=False,operation_id=self.op())['cache_id']
+        self.bind(cache,instance,'reclaim')
+        source = self.store.db.execute('SELECT source_id FROM memory_caches WHERE id=?',(cache,)).fetchone()[0]
+        with patch.object(JobQueue,'_input_current',return_value=True):
+            job = self.queue.enqueue(self.admin,self.scope,kind='knowledge.extract',dedupe_key='reclaim',
+                payload={'source_id':source,'source_revision':1},input_versions=[])
+            self.queue.claim(self.worker,self.scope,job_id=job['id'],lease_seconds=5)
+            self.clock.now += 6
+            second = self.queue.claim(self.worker,self.scope,job_id=job['id'],lease_seconds=5)
+            self.clock.now += 2
+            self.queue.complete(self.worker,self.scope,job['id'],second['fencing_token'],result={'ingested':[],'review':[]})
+        history = snapshot(self.store,self.agent,self.scope,instance_id=instance['id'])['extraction_jobs'][0]['attempt_history']
+        self.assertEqual([e['event'] for e in history],['created','claim','claim','succeeded'])
+        self.assertFalse(history[1]['end_observed'])
+        self.assertTrue(history[2]['end_observed'])
+        self.assertEqual(history[3]['duration_seconds'],2)

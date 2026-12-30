@@ -141,10 +141,14 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
                 started = {}
                 for event in history:
                     if event['event'] == 'claim':
-                        started[event['attempt']] = event['at']
+                        event['end_observed'] = False
+                        started[event['attempt']] = event
                     elif event['event'] in ('retry_wait','succeeded','failed','cancelled','superseded'):
-                        origin = started.pop(event['attempt'], None)
-                        event['duration_seconds'] = max(0, event['at'] - origin) if origin is not None else None
+                        claim = started.pop(event['attempt'], None)
+                        if claim is not None:
+                            claim['end_observed'] = True
+                        elapsed = event['at'] - claim['at'] if claim is not None else None
+                        event['duration_seconds'] = elapsed if elapsed is not None and elapsed >= 0 else None
                 extraction_jobs.append({
                     'job_id': row['id'], 'source_id': source_id, 'source_revision': source_revision,
                     'state': row['state'], 'attempts_total': row['attempts'],
