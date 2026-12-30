@@ -23,7 +23,7 @@ build() {
 
 check() {
   cd "${srcdir}/${pkgname}-${pkgver}"
-  python -m unittest discover -s tests -p 'test_*.py' -q
+  python scripts/run_package_tests.py --jobs 3
   node --test integrations/trilium/*.test.mjs
   node --test prototype/*.test.mjs
 }
