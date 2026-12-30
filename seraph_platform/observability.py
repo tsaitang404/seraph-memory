@@ -97,10 +97,45 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
                 SELECT assertion_id FROM assertion_evidence
                 WHERE scope_id=? AND source_id=? AND source_revision=?''',
                 (scope_id, source_id, source_revision)))
+        # Resolve jobs through the exact visible source revision. Never scan a
+        # principal's other jobs: a principal can operate several instances.
+        extraction_jobs = []
+        job_candidates = set()
+        for source_id, source_revision in sorted(linked):
+            rows = store.db.execute('''SELECT id,state,attempts,created_at,updated_at,error_code,
+                    coalesce(json_array_length(result_json,'$.review'),0) AS review_count,
+                    coalesce(json_array_length(result_json,'$.ingested'),0) AS ingested_count
+                FROM jobs WHERE scope_id=? AND kind='knowledge.extract'
+                  AND json_valid(payload_json)
+                  AND json_extract(payload_json,'$.source_id')=?
+                  AND json_extract(payload_json,'$.source_revision')=?
+                ORDER BY created_at,id LIMIT 501''', (scope_id, source_id, source_revision)).fetchall()
+            if len(rows) > 500:
+                fail('LIMIT_EXCEEDED', 'Too many extraction tasks for one source version.')
+            for row in rows:
+                claims = store.db.execute('''SELECT DISTINCT assertion_id FROM extraction_claims
+                    WHERE scope_id=? AND job_id=? ORDER BY assertion_id''',
+                    (scope_id, row['id'])).fetchall()
+                ids = [claim['assertion_id'] for claim in claims]
+                job_candidates.update(ids)
+                extraction_jobs.append({
+                    'job_id': row['id'], 'source_id': source_id, 'source_revision': source_revision,
+                    'state': row['state'], 'attempts_total': row['attempts'],
+                    'queued_at': row['created_at'], 'last_updated_at': row['updated_at'],
+                    'error_code': row['error_code'], 'review_count': row['review_count'],
+                    'ingested_count': row['ingested_count'], 'candidate_ids': ids,
+                    'attempt_durations': None, 'attempt_history_available': False})
+        if len(extraction_jobs) > 2000:
+            fail('LIMIT_EXCEEDED', 'Narrow the time range before requesting extraction tasks.')
         changes.sort(key=lambda row: (row['at'], row['cache_id'], row['source_revision']))
         return {'scope_id': scope_id, 'instance_id': instance_id,
+                'available_instances': sorted(allowed_instances),
                 'period': {'start': start, 'end': end},
                 'attribution_note': 'Instance bindings are current projections, not historical operation attribution.',
                 'summary': {'l1_files': len(items), 'source_change_events': len(changes),
-                            'distinct_source_versions': len(linked), 'distinct_l2_candidates': len(assertion_ids)},
-                'files': items, 'source_changes': changes, 'l2_candidate_ids': sorted(assertion_ids)}
+                            'distinct_source_versions': len(linked), 'distinct_l2_candidates': len(assertion_ids),
+                            'extraction_jobs': len(extraction_jobs),
+                            'extraction_claim_candidates': len(job_candidates)},
+                'files': items, 'source_changes': changes, 'l2_candidate_ids': sorted(assertion_ids),
+                'extraction_jobs': extraction_jobs,
+                'extraction_note': 'Jobs show current state and cumulative attempts; individual retry durations are unavailable.'}
