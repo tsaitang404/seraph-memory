@@ -109,14 +109,14 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
                 SELECT assertion_id FROM assertion_evidence
                 WHERE scope_id=? AND source_id=? AND source_revision=?''',
                 (scope_id, source_id, source_revision)))
+        from .observability_quality import visible_candidate_ids
+        assertion_ids = visible_candidate_ids(store, scope_id, assertion_ids, visible_source_versions)
         # Resolve jobs through the exact visible source revision. Never scan a
         # principal's other jobs: a principal can operate several instances.
         extraction_jobs = []
         job_candidates = set()
         for source_id, source_revision in sorted(linked):
-            rows = store.db.execute('''SELECT id,state,attempts,created_at,updated_at,error_code,
-                    coalesce(json_array_length(result_json,'$.review'),0) AS review_count,
-                    coalesce(json_array_length(result_json,'$.ingested'),0) AS ingested_count
+            rows = store.db.execute('''SELECT id,state,attempts,created_at,updated_at,error_code
                 FROM jobs WHERE scope_id=? AND kind='knowledge.extract'
                   AND json_valid(payload_json)
                   AND json_extract(payload_json,'$.source_id')=?
@@ -128,7 +128,8 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
                 claims = store.db.execute('''SELECT DISTINCT assertion_id FROM extraction_claims
                     WHERE scope_id=? AND job_id=? ORDER BY assertion_id''',
                     (scope_id, row['id'])).fetchall()
-                ids = [claim['assertion_id'] for claim in claims]
+                ids = sorted(visible_candidate_ids(store, scope_id,
+                    {claim['assertion_id'] for claim in claims}, visible_source_versions))
                 job_candidates.update(ids)
                 events = store.db.execute('''SELECT sequence,event,attempt,at,error_code
                     FROM extraction_job_events WHERE scope_id=? AND job_id=?
@@ -155,8 +156,9 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
                     'job_id': row['id'], 'source_id': source_id, 'source_revision': source_revision,
                     'state': row['state'], 'attempts_total': row['attempts'],
                     'queued_at': row['created_at'], 'last_updated_at': row['updated_at'],
-                    'error_code': row['error_code'], 'review_count': row['review_count'],
-                    'ingested_count': row['ingested_count'], 'candidate_ids': ids,
+                    'error_code': row['error_code'], 'review_count': None,
+                    'ingested_count': None, 'candidate_ids': ids,
+                    'result_counts_note': 'Raw report counts cannot be fenced to visible candidate evidence.',
                     'attempt_history': history or None,
                     'attempt_history_available': bool(history),
                     'attempt_history_complete': complete_history})

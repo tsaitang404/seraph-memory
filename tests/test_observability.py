@@ -146,7 +146,20 @@ class ObservabilityTests(PlatformCase):
         only_first = snapshot(self.store,self.agent,self.scope,instance_id=first['id'])
         self.assertEqual(only_first['current_review']['cohort_count'],1)
         self.assertEqual(only_first['current_review']['confidence_buckets']['below_0_5'],0)
+        self.assertNotIn(mixed, only_first['l2_candidate_ids'])
+        self.assertEqual(only_first['summary']['distinct_l2_candidates'],1)
+        # A claim attached to the visible source must also hide a mixed ID.
+        job = JobQueue(self.store)._enqueue(self.scope,kind='knowledge.extract',
+            dedupe_key='mixed-claim',payload={'source_id':source_one,'source_revision':1},input_versions=[])
+        self.store.db.execute('''INSERT INTO extraction_claims VALUES (?,?,?,?,?,?,?,?,?,?)''',
+            (job['id'],0,self.scope,mixed,1,source_one,1,0,5,'mixed-digest'))
+        only_first = snapshot(self.store,self.agent,self.scope,instance_id=first['id'])
+        self.assertEqual(next(j for j in only_first['extraction_jobs'] if j['job_id']==job['id'])['candidate_ids'],[])
+        self.assertEqual(only_first['summary']['extraction_claim_candidates'],0)
+        self.assertNotIn(mixed, str(only_first))
+        self.assertIsNone(next(j for j in only_first['extraction_jobs'] if j['job_id']==job['id'])['review_count'])
         all_visible = snapshot(self.store,self.admin,self.scope)
+        self.assertIn(mixed, all_visible['l2_candidate_ids'])
         self.assertEqual(all_visible['current_review']['confidence_buckets']['below_0_5'],1, all_visible)
         self.assertEqual(snapshot(self.store,self.worker,self.scope,instance_id=second['id'])['current_review']['cohort_count'],0)
         self.assertEqual(snapshot(self.store,self.agent,self.scope,instance_id=first['id'],start=1e9)['current_review']['cohort_count'],0)

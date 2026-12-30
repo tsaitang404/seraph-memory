@@ -2,6 +2,35 @@
 from .core import fail
 
 
+def visible_candidate_ids(store, scope_id, candidate_ids, source_versions):
+    """Only disclose stable IDs when every retained revision is wholly visible.
+
+    A candidate touched by one visible source can still have private evidence
+    from another instance. Its ID and even its presence are private then.
+    """
+    if len(candidate_ids) > 5000:
+        fail('LIMIT_EXCEEDED', 'Narrow the knowledge cohort.')
+    visible = set()
+    for aid in candidate_ids:
+        revisions = store.db.execute('''SELECT revision FROM assertion_revisions
+            WHERE scope_id=? AND assertion_id=? ORDER BY revision LIMIT 501''',
+            (scope_id, aid)).fetchall()
+        if not revisions or len(revisions) > 500:
+            if len(revisions) > 500:
+                fail('LIMIT_EXCEEDED', 'Too many knowledge revisions for this cohort.')
+            continue
+        for revision in revisions:
+            evidence = {(row['source_id'], row['source_revision']) for row in store.db.execute('''
+                SELECT source_id,source_revision FROM assertion_evidence
+                WHERE scope_id=? AND assertion_id=? AND assertion_revision=?''',
+                (scope_id, aid, revision['revision']))}
+            if not evidence or not evidence <= source_versions:
+                break
+        else:
+            visible.add(aid)
+    return visible
+
+
 def promotion_snapshot(store,scope_id,source_versions,*,start=None,end=None):
     now = store.clock()
     as_of = min(now,end) if end is not None else now
