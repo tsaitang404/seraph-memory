@@ -86,6 +86,31 @@ def visible_candidate_ids(store, scope_id, candidate_ids, source_versions):
     return visible
 
 
+def _excluded_recall_reason(store, retrieval, scope_id, layer, aid, revision):
+    """Assign one proven gate in native evaluation order, or leave it unknown.
+
+    Reasons are mutually exclusive counts, not a claim that later gates pass.
+    Active evidence matters: a retained edge may have been withdrawn.
+    """
+    if layer == 'L2':
+        acceptance = store.db.execute('SELECT status FROM acceptances WHERE scope_id=? AND assertion_id=?',
+                                      (scope_id, aid)).fetchone()
+        if acceptance and acceptance['status'] in ('retracted', 'disputed'):
+            return 'acceptance_status'
+    review = store.db.execute('''SELECT status FROM review_revisions
+        WHERE scope_id=? AND assertion_id=? AND assertion_revision=?
+        ORDER BY revision DESC LIMIT 1''', (scope_id, aid, revision)).fetchone()
+    if review and review['status'] in ('rejected', 'needs_review'):
+        return 'review_status'
+    edges = store.db.execute('''SELECT v.source_id,v.source_revision,s.current_revision
+        FROM active_assertion_evidence v JOIN sources s ON s.id=v.source_id AND s.scope_id=v.scope_id
+        WHERE v.scope_id=? AND v.assertion_id=? AND v.assertion_revision=?''',
+        (scope_id, aid, revision)).fetchall()
+    if not any(retrieval._source_eligible(scope_id, edge['source_id'], edge['source_revision'],
+                                         edge['current_revision']) for edge in edges):
+        return 'source_unavailable'
+    return 'other_native_gate'
+
 def recall_coverage(store, session, scope_id, candidate_ids, source_versions, *, start=None, end=None):
     """Current native recall admission within wholly visible knowledge.
 
@@ -103,6 +128,8 @@ def recall_coverage(store, session, scope_id, candidate_ids, source_versions, *,
     layers = {}
     for layer in ('L2', 'L3'):
         total = admitted = 0
+        reasons = {key: 0 for key in ('acceptance_status', 'review_status',
+                                       'source_unavailable', 'other_native_gate')}
         for aid in sorted(ids):
             if layer == 'L2':
                 row = store.db.execute('SELECT current_revision AS revision FROM assertions '
@@ -120,14 +147,17 @@ def recall_coverage(store, session, scope_id, candidate_ids, source_versions, *,
             if not evidence or not evidence <= source_versions:
                 continue
             total += 1
-            admitted += bool(retrieval._eligible(session, scope_id, layer, None,
-                                                 _assertion_id=aid))
+            if retrieval._eligible(session, scope_id, layer, None, _assertion_id=aid):
+                admitted += 1
+            else:
+                reasons[_excluded_recall_reason(store, retrieval, scope_id, layer,
+                                                aid, row['revision'])] += 1
         layers[layer] = {'numerator': admitted, 'denominator': total,
                          'value': admitted / total if total else None,
-                         'excluded': total - admitted}
+                         'excluded': total - admitted, 'excluded_reasons': reasons}
     return {'as_of': store.clock(), 'layers': layers,
             'unavailable_reason': None,
-            'definition': 'At the current read snapshot, native query-independent recall admission divided by fully visible knowledge in each layer. Excluded combines native review, source, time, endpoint and promotion gates; it does not claim a unique cause. No query relevance score is included.'}
+            'definition': 'At the current read snapshot, native query-independent recall admission divided by fully visible knowledge in each layer. Exclusion buckets assign the first demonstrable status, review or active-source gate; other native gates include time, privacy, endpoint and promotion checks. Buckets are disjoint, but later overlapping causes are not inferred. No query relevance score is included.'}
 
 def promotion_snapshot(store,scope_id,source_versions,*,start=None,end=None):
     now = store.clock()

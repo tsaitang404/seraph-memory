@@ -157,6 +157,9 @@ class ObservabilityTests(PlatformCase):
         self.assertEqual(admin_coverage['denominator'],2)
         self.assertEqual(admin_coverage['numerator'],1)  # Rejected current revision is not recallable.
         self.assertEqual(admin_coverage['excluded'],1)
+        self.assertEqual(admin_coverage['excluded_reasons']['review_status'],1)
+        self.assertEqual(sum(admin_coverage['excluded_reasons'].values()),admin_coverage['excluded'])
+        self.assertEqual(only_first['recall_coverage']['layers']['L2']['excluded_reasons']['review_status'],0)
         self.assertIsNone(snapshot(self.store,self.agent,self.scope,instance_id=first['id'],
                                    start=0,end=self.clock()+1)['recall_coverage']['layers'])
         # A claim attached to the visible source must also hide a mixed ID.
@@ -174,6 +177,23 @@ class ObservabilityTests(PlatformCase):
         self.assertEqual(all_visible['current_review']['confidence_buckets']['below_0_5'],1, all_visible)
         self.assertEqual(snapshot(self.store,self.worker,self.scope,instance_id=second['id'])['current_review']['cohort_count'],0)
         self.assertEqual(snapshot(self.store,self.agent,self.scope,instance_id=first['id'],start=1e9)['current_review']['cohort_count'],0)
+
+    def test_recall_exclusion_source_head_is_counted_once(self):
+        first = HermesInstances(self.store).register(self.admin,self.scope,profile_id='stale-source',
+            home='/synthetic/stale',principal_id=self.agent.principal_id,operation_id=self.op())
+        cache = MemoryCache(self.store)
+        cid = cache.create(self.admin,self.scope,name='stale',content='old',
+            auto_compress=False,operation_id=self.op())['cache_id']
+        self.bind(cid,first,'stale-source')
+        source = self.store.db.execute('SELECT source_id FROM memory_caches WHERE id=?',(cid,)).fetchone()[0]
+        self.store.create_assertion(self.admin,self.scope,body={'text':'stale candidate'},
+            source_id=source,source_revision=1,operation_id=self.op())
+        cache.write(self.admin,self.scope,cid,content='new',expected_revision=1,
+                    reason='synthetic update',operation_id=self.op())
+        row = snapshot(self.store,self.agent,self.scope,instance_id=first['id'])['recall_coverage']['layers']['L2']
+        self.assertEqual((row['numerator'],row['denominator'],row['excluded']), (0,1,1))
+        self.assertEqual(row['excluded_reasons']['source_unavailable'],1)
+        self.assertEqual(sum(row['excluded_reasons'].values()),row['excluded'])
 
     def test_review_trend_uses_historical_revision_and_complete_instance_visibility(self):
         first = HermesInstances(self.store).register(self.admin,self.scope,profile_id='trend-review-one',
@@ -290,6 +310,8 @@ class ObservabilityTests(PlatformCase):
         self.assertEqual(coverage['layers']['L2']['denominator'],3)
         self.assertEqual(coverage['layers']['L3']['denominator'],1)  # Retracted acceptance is absent.
         self.assertEqual(coverage['layers']['L3']['numerator'],0)  # Synthetic automatic record fails native promotion readiness.
+        self.assertEqual(coverage['layers']['L3']['excluded_reasons']['other_native_gate'],1)
+        self.assertEqual(coverage['layers']['L2']['excluded_reasons']['acceptance_status'],1)
         self.assertEqual(metric['first_promotion_methods'],{'automatic':1,'direct_or_legacy':1})
         self.assertEqual(metric['pending_review'],1)
         self.assertEqual(sorted(x['duration_seconds'] for x in metric['items'] if x['ever_promoted']),[7,7])
