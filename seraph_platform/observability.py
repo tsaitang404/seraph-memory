@@ -127,6 +127,40 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
                     'attempt_durations': None, 'attempt_history_available': False})
         if len(extraction_jobs) > 2000:
             fail('LIMIT_EXCEEDED', 'Narrow the time range before requesting extraction tasks.')
+        # Review heads can refer to an older assertion revision. Select the
+        # latest assessment of the current revision only, and admit it only
+        # when *all* of that revision's evidence is in this visible source
+        # cohort. Otherwise a shared ID could reveal a private instance's
+        # newer assessment through the aggregate counts.
+        confidence = {'unassessed': 0, 'below_0_5': 0, 'from_0_5_to_0_8': 0,
+                      'from_0_8_to_1': 0}
+        review_status = {}
+        for aid in sorted(assertion_ids):
+            head = store.db.execute('SELECT current_revision FROM assertions WHERE scope_id=? AND id=?',
+                                    (scope_id, aid)).fetchone()
+            if head is None:
+                continue
+            evidence = {(r['source_id'], r['source_revision']) for r in store.db.execute('''
+                SELECT source_id,source_revision FROM assertion_evidence
+                WHERE scope_id=? AND assertion_id=? AND assertion_revision=?''',
+                (scope_id, aid, head['current_revision']))}
+            if not evidence or not evidence <= linked:
+                continue
+            review = store.db.execute('''SELECT status,confidence FROM review_revisions
+                WHERE scope_id=? AND assertion_id=? AND assertion_revision=?
+                ORDER BY revision DESC LIMIT 1''',
+                (scope_id, aid, head['current_revision'])).fetchone()
+            status = review['status'] if review else 'unassessed'
+            review_status[status] = review_status.get(status, 0) + 1
+            score = review['confidence'] if review else None
+            if score is None:
+                confidence['unassessed'] += 1
+            elif score < .5:
+                confidence['below_0_5'] += 1
+            elif score < .8:
+                confidence['from_0_5_to_0_8'] += 1
+            else:
+                confidence['from_0_8_to_1'] += 1
         changes.sort(key=lambda row: (row['at'], row['cache_id'], row['source_revision']))
         return {'scope_id': scope_id, 'instance_id': instance_id,
                 'available_instances': sorted(allowed_instances),
@@ -138,4 +172,7 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
                             'extraction_claim_candidates': len(job_candidates)},
                 'files': items, 'source_changes': changes, 'l2_candidate_ids': sorted(assertion_ids),
                 'extraction_jobs': extraction_jobs,
-                'extraction_note': 'Jobs show current state and cumulative attempts; individual retry durations are unavailable.'}
+                'extraction_note': 'Jobs show current state and cumulative attempts; individual retry durations are unavailable.',
+                'current_review': {'cohort_count': sum(confidence.values()),
+                                   'confidence_buckets': confidence, 'status_counts': review_status,
+                                   'definition': 'Current L2 revision with every evidence source version visible in the selected source cohort; latest review of that revision only. Bounds: [0,.5), [.5,.8), [.8,1]. A time filter selects source revisions, not historical review snapshots.'}}

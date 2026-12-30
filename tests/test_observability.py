@@ -4,6 +4,7 @@ from seraph_platform import HermesInstances, PlatformError
 from seraph_platform.cache import MemoryCache
 from seraph_platform.observability import snapshot
 from seraph_platform.queue import JobQueue
+from seraph_platform.review import KnowledgeReview
 
 
 class ObservabilityTests(PlatformCase):
@@ -74,3 +75,50 @@ class ObservabilityTests(PlatformCase):
         with self.assertRaises(PlatformError):snapshot(self.store,self.agent,self.private)
         self.assertEqual(snapshot(self.store,self.agent,self.scope,instance_id=first['id'],start=1e9)['summary']['source_change_events'],0)
         self.assertEqual(snapshot(self.store,self.admin,self.scope,instance_id=first['id'])['files'][0]['current_cache_revision'],3)
+
+    def test_current_review_requires_complete_visible_evidence_and_current_revision(self):
+        first = HermesInstances(self.store).register(self.admin,self.scope,profile_id='first',home='/synthetic/first',
+            principal_id=self.agent.principal_id,operation_id=self.op())
+        second = HermesInstances(self.store).register(self.admin,self.scope,profile_id='second',home='/synthetic/second',
+            principal_id=self.worker.principal_id,operation_id=self.op())
+        cache = MemoryCache(self.store)
+        one = cache.create(self.admin,self.scope,name='one.md',content='one',auto_compress=False,operation_id=self.op())['cache_id']
+        two = cache.create(self.admin,self.scope,name='two.md',content='two',auto_compress=False,operation_id=self.op())['cache_id']
+        self.bind(one,first,'one'); self.bind(two,second,'two')
+        source_one = self.store.db.execute('SELECT source_id FROM memory_caches WHERE id=?',(one,)).fetchone()[0]
+        source_two = self.store.db.execute('SELECT source_id FROM memory_caches WHERE id=?',(two,)).fetchone()[0]
+        original = self.store.create_assertion(self.admin,self.scope,body={'text':'shared synthetic candidate'},
+            source_id=source_one,source_revision=1,operation_id=self.op())
+        aid = original['assertion_id']
+        review = KnowledgeReview(self.store)
+        review.assess(self.admin,self.scope,aid,assertion_revision=1,expected_review_revision=0,
+            status='verified',confidence=.8,evidence=[{'source_id':source_one,'source_revision':1}],
+            reason='synthetic review',operation_id=self.op())
+        initial = snapshot(self.store,self.agent,self.scope,instance_id=first['id'])['current_review']
+        self.assertEqual(initial['cohort_count'],1)
+        self.assertEqual(initial['confidence_buckets']['from_0_8_to_1'],1)
+        self.assertEqual(initial['status_counts'],{'verified':1})
+        # A new version has no assessment even if an older version was reviewed.
+        self.store.revise_assertion(self.admin,self.scope,aid,body={'text':'revised synthetic candidate'},
+            source_id=source_one,source_revision=1,expected_revision=1,reason='synthetic revision',operation_id=self.op())
+        current = snapshot(self.store,self.agent,self.scope,instance_id=first['id'])['current_review']
+        self.assertEqual(current['confidence_buckets']['unassessed'],1)
+        self.assertEqual(current['status_counts'],{'unassessed':1})
+        # A second current candidate has evidence from both instance sources.
+        # The first instance may see its ID but not its review distribution.
+        mixed = self.store.create_assertion(self.admin,self.scope,body={'text':'mixed synthetic candidate'},
+            source_id=source_one,source_revision=1,operation_id=self.op())['assertion_id']
+        self.store.db.execute('''INSERT INTO assertion_evidence
+            (assertion_id,assertion_revision,scope_id,source_id,source_revision) VALUES (?,?,?,?,?)''',
+            (mixed,1,self.scope,source_two,1))
+        review.assess(self.admin,self.scope,mixed,assertion_revision=1,expected_review_revision=0,
+            status='rejected',confidence=.2,evidence=[{'source_id':source_one,'source_revision':1},
+                {'source_id':source_two,'source_revision':1}],reason='synthetic mixed review',operation_id=self.op())
+        self.assertEqual(review.get(self.admin,self.scope,mixed)['status'],'rejected')
+        only_first = snapshot(self.store,self.agent,self.scope,instance_id=first['id'])
+        self.assertEqual(only_first['current_review']['cohort_count'],1)
+        self.assertEqual(only_first['current_review']['confidence_buckets']['below_0_5'],0)
+        all_visible = snapshot(self.store,self.admin,self.scope)
+        self.assertEqual(all_visible['current_review']['confidence_buckets']['below_0_5'],1, all_visible)
+        self.assertEqual(snapshot(self.store,self.worker,self.scope,instance_id=second['id'])['current_review']['cohort_count'],0)
+        self.assertEqual(snapshot(self.store,self.agent,self.scope,instance_id=first['id'],start=1e9)['current_review']['cohort_count'],0)
