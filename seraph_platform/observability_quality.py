@@ -1,5 +1,60 @@
 """Cohort metrics from retained revisions; never infer missing observations."""
+from datetime import datetime, timezone
 from .core import fail
+
+
+def confidence_trend(store, scope_id, candidate_ids, source_versions, *, start, end):
+    """Daily as-of review buckets for a fully visible, selected source cohort.
+
+    Historical reviews are matched to the assertion revision that existed at
+    each cutoff. Days before the first retained revision are not observations.
+    """
+    if start is None or end is None:
+        return None
+    now = store.clock()
+    stop = min(end, now)
+    if stop <= start:
+        return []
+    ids = visible_candidate_ids(store, scope_id, candidate_ids, source_versions)
+    if len(ids) > 500:
+        fail('LIMIT_EXCEEDED', 'Narrow the source cohort for confidence trend.')
+    histories = []
+    for aid in sorted(ids):
+        revisions = store.db.execute('''SELECT revision,recorded_at FROM assertion_revisions
+            WHERE scope_id=? AND assertion_id=? ORDER BY revision LIMIT 501''', (scope_id, aid)).fetchall()
+        reviews = store.db.execute('''SELECT assertion_revision,revision,created_at,confidence
+            FROM review_revisions WHERE scope_id=? AND assertion_id=?
+            ORDER BY created_at,revision LIMIT 501''', (scope_id, aid)).fetchall()
+        if len(revisions) > 500 or len(reviews) > 500:
+            fail('LIMIT_EXCEEDED', 'Too much knowledge history for confidence trend.')
+        histories.append((revisions, reviews))
+    day = int(start // 86400)
+    buckets = []
+    while day * 86400 < stop:
+        cutoff = min((day + 1) * 86400, stop)
+        # The selected interval is half-open. At a live cutoff, include events
+        # observed exactly now, but never include the end of a past interval.
+        inclusive = cutoff == now and end > now
+        def observed(at):
+            return at <= cutoff if inclusive else at < cutoff
+        counts = {'unassessed': 0, 'below_0_5': 0,
+                  'from_0_5_to_0_8': 0, 'from_0_8_to_1': 0}
+        for revisions, reviews in histories:
+            current = next((row['revision'] for row in reversed(revisions)
+                            if observed(row['recorded_at'])), None)
+            if current is None:
+                continue
+            review = next((row for row in reversed(reviews)
+                           if row['assertion_revision'] == current and observed(row['created_at'])), None)
+            score = review['confidence'] if review else None
+            key = ('unassessed' if score is None else 'below_0_5' if score < .5
+                   else 'from_0_5_to_0_8' if score < .8 else 'from_0_8_to_1')
+            counts[key] += 1
+        buckets.append({'day_utc': datetime.fromtimestamp(day * 86400, timezone.utc).date().isoformat(),
+                        'as_of': cutoff, 'cohort_count': sum(counts.values()),
+                        'confidence_buckets': counts})
+        day += 1
+    return buckets
 
 
 def visible_candidate_ids(store, scope_id, candidate_ids, source_versions):

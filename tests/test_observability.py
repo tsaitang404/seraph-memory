@@ -164,6 +164,46 @@ class ObservabilityTests(PlatformCase):
         self.assertEqual(snapshot(self.store,self.worker,self.scope,instance_id=second['id'])['current_review']['cohort_count'],0)
         self.assertEqual(snapshot(self.store,self.agent,self.scope,instance_id=first['id'],start=1e9)['current_review']['cohort_count'],0)
 
+    def test_review_trend_uses_historical_revision_and_complete_instance_visibility(self):
+        first = HermesInstances(self.store).register(self.admin,self.scope,profile_id='trend-review-one',
+            home='/synthetic/one',principal_id=self.agent.principal_id,operation_id=self.op())
+        second = HermesInstances(self.store).register(self.admin,self.scope,profile_id='trend-review-two',
+            home='/synthetic/two',principal_id=self.worker.principal_id,operation_id=self.op())
+        cache = MemoryCache(self.store)
+        one = cache.create(self.admin,self.scope,name='review-one',content='one',
+            auto_compress=False,operation_id=self.op())['cache_id']
+        two = cache.create(self.admin,self.scope,name='review-two',content='two',
+            auto_compress=False,operation_id=self.op())['cache_id']
+        self.bind(one,first,'trend-review-one'); self.bind(two,second,'trend-review-two')
+        source_one = self.store.db.execute('SELECT source_id FROM memory_caches WHERE id=?',(one,)).fetchone()[0]
+        source_two = self.store.db.execute('SELECT source_id FROM memory_caches WHERE id=?',(two,)).fetchone()[0]
+        aid = self.store.create_assertion(self.admin,self.scope,body={'text':'visible'},
+            source_id=source_one,source_revision=1,operation_id=self.op())['assertion_id']
+        mixed = self.store.create_assertion(self.admin,self.scope,body={'text':'mixed'},
+            source_id=source_one,source_revision=1,operation_id=self.op())['assertion_id']
+        self.store.db.execute('INSERT INTO assertion_evidence VALUES (?,?,?,?,?)',
+            (mixed,1,self.scope,source_two,1))
+        self.clock.now = 86400 + 20
+        KnowledgeReview(self.store).assess(self.admin,self.scope,aid,assertion_revision=1,
+            expected_review_revision=0,status='verified',confidence=.8,
+            evidence=[{'source_id':source_one,'source_revision':1}],reason='synthetic review',operation_id=self.op())
+        self.clock.now = 2*86400 + 20
+        self.store.revise_assertion(self.admin,self.scope,aid,body={'text':'new revision'},
+            source_id=source_one,source_revision=1,expected_revision=1,
+            reason='synthetic revision',operation_id=self.op())
+        self.clock.now = 3*86400 + 20
+        view = snapshot(self.store,self.agent,self.scope,instance_id=first['id'],start=0,end=3*86400)
+        trend = view['review_trend_utc']
+        self.assertEqual([p['cohort_count'] for p in trend],[1,1,1])
+        self.assertEqual([p['confidence_buckets']['from_0_8_to_1'] for p in trend],[0,1,0])
+        self.assertEqual([p['confidence_buckets']['unassessed'] for p in trend],[1,0,1])
+        self.assertNotIn(mixed,str(view))
+        admin = snapshot(self.store,self.admin,self.scope,start=0,end=3*86400)
+        self.assertEqual([p['cohort_count'] for p in admin['review_trend_utc']],[2,2,2])
+        self.assertIsNone(snapshot(self.store,self.agent,self.scope,instance_id=first['id'])['review_trend_utc'])
+        self.assertEqual(snapshot(self.store,self.agent,self.scope,instance_id=first['id'],
+            start=4*86400,end=5*86400)['review_trend_utc'],[])
+
     def test_extraction_attempt_events_are_scoped_and_retries_have_independent_durations(self):
         first = HermesInstances(self.store).register(self.admin,self.scope,profile_id='first',home='/synthetic/first',
             principal_id=self.agent.principal_id,operation_id=self.op())
