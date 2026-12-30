@@ -78,7 +78,11 @@ SCOPE_CURRENT_OBJECTS={'assertions_scope_current'}
 # tests still compare every original business row and every newly added table.
 INSTANCE_TABLES=('hermes_instances','hermes_instance_runtime_state','hermes_instance_events','hermes_memory_projections','hermes_instance_revisions','hermes_instance_migrations')
 INSTANCE_MUTATION_OBJECTS={'read_mutation_track_'+table+'_'+op for table in INSTANCE_TABLES for op in ('insert','update','delete')}
-INSTANCE_OBJECTS=set(INSTANCE_TABLES)|INSTANCE_MUTATION_OBJECTS|{
+EXTRACTION_EVENT_OBJECTS={'extraction_job_events','extraction_job_events_job','extraction_job_event_insert',
+                          'extraction_job_event_transition','immutable_extraction_job_events_update',
+                          'immutable_extraction_job_events_delete'}|{
+                              'read_mutation_track_extraction_job_events_'+op for op in ('insert','update','delete')}
+INSTANCE_OBJECTS=set(INSTANCE_TABLES)|INSTANCE_MUTATION_OBJECTS|EXTRACTION_EVENT_OBJECTS|{
     'hermes_instances_principal','hermes_instance_events_cursor','plugin_documents_instance',
     'plugin_attempts_instance','hermes_memory_projection_cache','hermes_instance_revision_scope',
     'hermes_instance_migrations_scope',
@@ -86,9 +90,19 @@ INSTANCE_OBJECTS=set(INSTANCE_TABLES)|INSTANCE_MUTATION_OBJECTS|{
     ('hermes_instances',4),('hermes_instance_runtime_state',1),('hermes_instance_events',1),
     ('hermes_memory_projections',2),('hermes_instance_revisions',1),('hermes_instance_migrations',3))
     for i in range(1,count+1)}
-POST_84_TABLES={'assertion_identity_link_heads','assertion_identity_link_revisions'}|COALESCENCE_EVIDENCE_TABLES|COALESCENCE_ADOPTION_TABLES|COALESCENCE_ADOPTION_STATE_TABLES|COALESCENCE_EXTENSION_TABLES|EVIDENCE_APPEND_SCAN_TABLES|set(INSTANCE_TABLES)
+POST_84_TABLES={'assertion_identity_link_heads','assertion_identity_link_revisions'}|COALESCENCE_EVIDENCE_TABLES|COALESCENCE_ADOPTION_TABLES|COALESCENCE_ADOPTION_STATE_TABLES|COALESCENCE_EXTENSION_TABLES|EVIDENCE_APPEND_SCAN_TABLES|set(INSTANCE_TABLES)|{'extraction_job_events'}
+
+def without_extraction_event_schema(connection):
+    if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='extraction_job_events'").fetchone():
+        if connection.execute('SELECT 1 FROM extraction_job_events LIMIT 1').fetchone():
+            raise RuntimeError('Never remove nonempty extraction history from a historical fixture')
+        connection.execute('DROP TRIGGER extraction_job_event_insert')
+        connection.execute('DROP TRIGGER extraction_job_event_transition')
+        connection.execute('DROP TABLE extraction_job_events')
+    connection.execute("DELETE FROM platform_meta WHERE key=?",('migration_'+str(101)+'_digest',))
 
 def without_instance_mutation_schema(connection):
+    without_extraction_event_schema(connection)
     if connection.execute("SELECT 1 FROM platform_meta WHERE key='migration_100_digest'").fetchone():
         for name in sorted(INSTANCE_MUTATION_OBJECTS):connection.execute('DROP TRIGGER "'+name+'"')
         connection.execute("DELETE FROM platform_meta WHERE key='migration_100_digest'")

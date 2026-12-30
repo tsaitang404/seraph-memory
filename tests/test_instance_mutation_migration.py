@@ -70,6 +70,17 @@ class InstanceMutationMigrationTests(unittest.TestCase):
         self.assertIn('Incomplete migration statement',str(error.exception))
         with closing(sqlite3.connect(self.old)) as db:self.assertEqual(list(db.iterdump()),before)
 
+    def test_interrupted_v101_upgrade_rolls_back_all_migrations(self):
+        with closing(sqlite3.connect(self.old)) as db:before=list(db.iterdump())
+        native=Path.read_text
+        def broken(path,*args,**kwargs):
+            text=native(path,*args,**kwargs)
+            return text+'\nCREATE TABLE incomplete_extraction_event(' if path.name=='migration_v101.sql' else text
+        with patch.object(Path,'read_text',broken),self.assertRaises(PlatformError):
+            PlatformStore(self.old)
+        with closing(sqlite3.connect(self.old)) as db:self.assertEqual(list(db.iterdump()),before)
+        with closing(PlatformStore(self.old)) as upgraded:assert_current_schema(self,upgraded)
+
     def test_missing_or_tampered_trigger_refuses_reopen(self):
         with closing(sqlite3.connect(self.path)) as db:
             db.execute('DROP TRIGGER read_mutation_track_hermes_instances_insert');db.commit()

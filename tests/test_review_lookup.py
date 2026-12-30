@@ -104,7 +104,7 @@ class ReviewLookupTests(unittest.TestCase):
         with closing(PlatformStore(path)) as upgraded:
             assert_current_schema(self,upgraded);assert_empty_alias_table(self,upgraded);self.assertEqual(path.stat().st_ino,inode)
             after=self.snapshot(path)
-            excluded={'scope_mutation_epochs','platform_meta','read_mutation_events','sqlite_sequence','read_evidence_meta','read_evidence_generation'}|REDIRECT_TABLES|IDENTITY_REVIEW_TABLES|EVIDENCE_IDENTITY_TABLES|NOTE_SELECTION_TABLES|INTERPRETATION_TABLES|ALIAS_TABLES|ASSERTION_IDENTITY_TABLES|COALESCENCE_EVIDENCE_TABLES|COALESCENCE_ADOPTION_TABLES|COALESCENCE_ADOPTION_STATE_TABLES|COALESCENCE_EXTENSION_TABLES|EVIDENCE_APPEND_SCAN_TABLES|set(INSTANCE_TABLES)
+            excluded={'scope_mutation_epochs','platform_meta','read_mutation_events','sqlite_sequence','read_evidence_meta','read_evidence_generation'}|REDIRECT_TABLES|IDENTITY_REVIEW_TABLES|EVIDENCE_IDENTITY_TABLES|NOTE_SELECTION_TABLES|INTERPRETATION_TABLES|ALIAS_TABLES|ASSERTION_IDENTITY_TABLES|COALESCENCE_EVIDENCE_TABLES|COALESCENCE_ADOPTION_TABLES|COALESCENCE_ADOPTION_STATE_TABLES|COALESCENCE_EXTENSION_TABLES|EVIDENCE_APPEND_SCAN_TABLES|set(INSTANCE_TABLES)|{'extraction_job_events'}
             self.assertEqual({k:v for k,v in before[1].items() if k not in excluded},
                              {k:v for k,v in after[1].items() if k not in excluded})
             self.assertEqual(upgraded.db.execute('SELECT state FROM read_evidence_meta').fetchone()[0],'building')

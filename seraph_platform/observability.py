@@ -128,13 +128,31 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
                     (scope_id, row['id'])).fetchall()
                 ids = [claim['assertion_id'] for claim in claims]
                 job_candidates.update(ids)
+                events = store.db.execute('''SELECT sequence,event,attempt,at,error_code
+                    FROM extraction_job_events WHERE scope_id=? AND job_id=?
+                    ORDER BY sequence LIMIT 501''', (scope_id, row['id'])).fetchall()
+                if len(events) > 500:
+                    fail('LIMIT_EXCEEDED', 'Too many extraction events for one task.')
+                history = [{'sequence': event['sequence'], 'event': event['event'],
+                            'attempt': event['attempt'], 'at': event['at'],
+                            'error_code': event['error_code']} for event in events]
+                complete_history = bool(history and history[0]['event'] == 'created'
+                                        and history[0]['attempt'] == 0)
+                started = {}
+                for event in history:
+                    if event['event'] == 'claim':
+                        started[event['attempt']] = event['at']
+                    elif event['event'] in ('retry_wait','succeeded','failed','cancelled','superseded'):
+                        origin = started.pop(event['attempt'], None)
+                        event['duration_seconds'] = max(0, event['at'] - origin) if origin is not None else None
                 extraction_jobs.append({
                     'job_id': row['id'], 'source_id': source_id, 'source_revision': source_revision,
                     'state': row['state'], 'attempts_total': row['attempts'],
                     'queued_at': row['created_at'], 'last_updated_at': row['updated_at'],
                     'error_code': row['error_code'], 'review_count': row['review_count'],
                     'ingested_count': row['ingested_count'], 'candidate_ids': ids,
-                    'attempt_durations': None, 'attempt_history_available': False})
+                    'attempt_history': history if complete_history else None,
+                    'attempt_history_available': complete_history})
         if len(extraction_jobs) > 2000:
             fail('LIMIT_EXCEEDED', 'Narrow the time range before requesting extraction tasks.')
         # Review heads can refer to an older assertion revision. Select the
@@ -200,7 +218,7 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
                 'source_trend_utc': trend, 'source_period_comparison': comparison,
                 'files': items, 'source_changes': changes, 'l2_candidate_ids': sorted(assertion_ids),
                 'extraction_jobs': extraction_jobs,
-                'extraction_note': 'Jobs show current state and cumulative attempts; individual retry durations are unavailable.',
+                'extraction_note': 'Per-attempt events begin with schema 101; older jobs have no reconstructed history.',
                 'current_review': {'cohort_count': sum(confidence.values()),
                                    'confidence_buckets': confidence, 'status_counts': review_status,
                                    'definition': 'Current L2 revision with every evidence source version visible in the selected source cohort; latest review of that revision only. Bounds: [0,.5), [.5,.8), [.8,1]. A time filter selects source revisions, not historical review snapshots.'}}

@@ -5,6 +5,7 @@ from seraph_platform.cache import MemoryCache
 from seraph_platform.observability import snapshot
 from seraph_platform.queue import JobQueue
 from seraph_platform.review import KnowledgeReview
+from unittest.mock import patch
 
 
 class ObservabilityTests(PlatformCase):
@@ -53,7 +54,7 @@ class ObservabilityTests(PlatformCase):
             'distinct_l2_candidates':1,'extraction_jobs':2,'extraction_claim_candidates':1})
         self.assertEqual(sorted(j['attempts_total'] for j in a['extraction_jobs']),[1,2])
         self.assertEqual({j['candidate_ids'][0] for j in a['extraction_jobs']},{candidate['assertion_id']})
-        self.assertTrue(all(j['attempt_durations'] is None for j in a['extraction_jobs']))
+        self.assertEqual([j['attempt_history_available'] for j in a['extraction_jobs']],[True,True])
         self.assertEqual(b['summary']['source_change_events'],3)
         self.assertEqual(shared['summary']['source_change_events'],4)
         self.assertEqual(shared['summary']['distinct_l2_candidates'],1)
@@ -149,3 +150,41 @@ class ObservabilityTests(PlatformCase):
         self.assertEqual(all_visible['current_review']['confidence_buckets']['below_0_5'],1, all_visible)
         self.assertEqual(snapshot(self.store,self.worker,self.scope,instance_id=second['id'])['current_review']['cohort_count'],0)
         self.assertEqual(snapshot(self.store,self.agent,self.scope,instance_id=first['id'],start=1e9)['current_review']['cohort_count'],0)
+
+    def test_extraction_attempt_events_are_scoped_and_retries_have_independent_durations(self):
+        first = HermesInstances(self.store).register(self.admin,self.scope,profile_id='first',home='/synthetic/first',
+            principal_id=self.agent.principal_id,operation_id=self.op())
+        second = HermesInstances(self.store).register(self.admin,self.scope,profile_id='second',home='/synthetic/second',
+            principal_id=self.worker.principal_id,operation_id=self.op())
+        cache = MemoryCache(self.store)
+        visible = cache.create(self.admin,self.scope,name='visible',content='a',auto_compress=False,operation_id=self.op())['cache_id']
+        hidden = cache.create(self.admin,self.scope,name='hidden',content='b',auto_compress=False,operation_id=self.op())['cache_id']
+        self.bind(visible,first,'event-visible'); self.bind(hidden,second,'event-hidden')
+        source = self.store.db.execute('SELECT source_id FROM memory_caches WHERE id=?',(visible,)).fetchone()[0]
+        hidden_source = self.store.db.execute('SELECT source_id FROM memory_caches WHERE id=?',(hidden,)).fetchone()[0]
+        # Isolate the queue transition protocol from extraction's model configuration.
+        with patch.object(JobQueue,'_input_current',return_value=True):
+            job = self.queue.enqueue(self.admin,self.scope,kind='knowledge.extract',dedupe_key='visible-events',
+                payload={'source_id':source,'source_revision':1},input_versions=[])
+            private = self.queue.enqueue(self.admin,self.scope,kind='knowledge.extract',dedupe_key='hidden-events',
+                payload={'source_id':hidden_source,'source_revision':1},input_versions=[])
+            first_attempt = self.queue.claim(self.worker,self.scope,job_id=job['id'])
+            self.clock.now += 3
+            self.queue.heartbeat(self.worker,self.scope,job['id'],first_attempt['fencing_token'])
+            self.clock.now += 2
+            self.queue.retry(self.worker,self.scope,job['id'],first_attempt['fencing_token'],error_code='SYNTHETIC_FAILURE')
+            self.clock.now += 5
+            second_attempt = self.queue.claim(self.worker,self.scope,job_id=job['id'])
+            self.clock.now += 7
+            self.queue.complete(self.worker,self.scope,job['id'],second_attempt['fencing_token'],result={'ingested':[],'review':[]})
+            self.queue.complete(self.worker,self.scope,job['id'],second_attempt['fencing_token'],result={'ingested':[],'review':[]})
+        result = snapshot(self.store,self.agent,self.scope,instance_id=first['id'])
+        self.assertNotIn(private['id'],str(result))
+        history = result['extraction_jobs'][0]['attempt_history']
+        self.assertEqual([event['event'] for event in history],['created','claim','retry_wait','claim','succeeded'])
+        self.assertEqual([event.get('duration_seconds') for event in history],[None,None,5,None,7])
+        self.assertEqual(history[2]['error_code'],'SYNTHETIC_FAILURE')
+        self.assertEqual(result['extraction_jobs'][0]['attempts_total'],2)
+        self.assertEqual(len(self.store.db.execute('SELECT * FROM extraction_job_events WHERE job_id=?',(job['id'],)).fetchall()),5)
+        with self.assertRaisesRegex(Exception,'immutable record'):
+            self.store.db.execute('DELETE FROM extraction_job_events WHERE job_id=?',(job['id'],))
