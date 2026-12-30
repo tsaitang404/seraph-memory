@@ -189,6 +189,129 @@ class ObservabilityTests(PlatformCase):
         with self.assertRaisesRegex(Exception,'immutable record'):
             self.store.db.execute('DELETE FROM extraction_job_events WHERE job_id=?',(job['id'],))
 
+    def test_promotion_cohort_uses_first_l2_time_ever_accepted_ids_and_visible_history(self):
+        first = HermesInstances(self.store).register(self.admin,self.scope,profile_id='cohort-one',home='/synthetic/one',
+            principal_id=self.agent.principal_id,operation_id=self.op())
+        second = HermesInstances(self.store).register(self.admin,self.scope,profile_id='cohort-two',home='/synthetic/two',
+            principal_id=self.worker.principal_id,operation_id=self.op())
+        cache = MemoryCache(self.store)
+        common = cache.create(self.admin,self.scope,name='cohort',content='common',auto_compress=False,operation_id=self.op())['cache_id']
+        private = cache.create(self.admin,self.scope,name='other',content='private',auto_compress=False,operation_id=self.op())['cache_id']
+        self.bind(common,first,'cohort-one'); self.bind(common,second,'cohort-common-two'); self.bind(private,second,'cohort-private')
+        source = self.store.db.execute('SELECT source_id FROM memory_caches WHERE id=?',(common,)).fetchone()[0]
+        hidden_source = self.store.db.execute('SELECT source_id FROM memory_caches WHERE id=?',(private,)).fetchone()[0]
+        self.clock.now += 20
+        born = self.clock()
+        ids = [self.store.create_assertion(self.admin,self.scope,body={'text':'candidate '+str(i)},
+               source_id=source,source_revision=1,operation_id=self.op())['assertion_id'] for i in range(4)]
+        # A shared stable ID with later private evidence is omitted from this
+        # instance's history and denominator, not silently counted as pending.
+        self.store.db.execute('INSERT INTO assertion_evidence VALUES (?,?,?,?,?)',(ids[3],1,self.scope,hidden_source,1))
+        self.clock.now += 7
+        for i, aid in enumerate(ids[:2]):
+            self.store.accept(self.admin,self.scope,aid,assertion_revision=1,expected_assertion_revision=1,
+                expected_acceptance_revision=0,reason='synthetic acceptance',operation_id=self.op())
+        self.store.db.execute("INSERT INTO promotion_records VALUES (?,?,?,?,?,'accepted',0,'{}',?)",
+            ('synthetic-promotion',self.scope,ids[1],1,1,self.clock()))
+        cutoff = self.clock()+1
+        self.clock.now += 5
+        self.store.accept(self.admin,self.scope,ids[0],assertion_revision=1,expected_assertion_revision=1,
+            expected_acceptance_revision=1,status='retracted',reason='synthetic withdrawal',operation_id=self.op())
+        current = snapshot(self.store,self.agent,self.scope,instance_id=first['id'],start=born,end=self.clock()+1)
+        metric = current['promotion']
+        self.assertEqual(metric['denominator'],3)
+        self.assertEqual(metric['numerator'],2)
+        self.assertEqual(metric['value'],2/3)
+        self.assertEqual(metric['first_promotion_methods'],{'automatic':1,'direct_or_legacy':1})
+        self.assertEqual(metric['pending_review'],1)
+        self.assertEqual(sorted(x['duration_seconds'] for x in metric['items'] if x['ever_promoted']),[7,7])
+        self.assertNotIn(ids[3],str(metric))
+        self.assertEqual(current['summary']['source_change_events'],0)  # Sources predate L2 cohort.
+        self.assertEqual(snapshot(self.store,self.admin,self.scope,start=born)['promotion']['denominator'],4)
+        self.assertEqual(snapshot(self.store,self.agent,self.scope,start=born,end=born+1)['promotion']['numerator'],0)
+        self.assertEqual(snapshot(self.store,self.agent,self.scope,start=born,end=cutoff)['promotion']['numerator'],2)
+        self.assertIsNone(snapshot(self.store,self.agent,self.scope,start=born+100)['promotion']['value'])
+
+    def test_projection_results_conflicts_and_retries_use_the_same_instance_fence(self):
+        first = HermesInstances(self.store).register(self.admin,self.scope,profile_id='sync-one',home='/synthetic/one',
+            principal_id=self.agent.principal_id,operation_id=self.op())
+        second = HermesInstances(self.store).register(self.admin,self.scope,profile_id='sync-two',home='/synthetic/two',
+            principal_id=self.worker.principal_id,operation_id=self.op())
+        cache = MemoryCache(self.store).create(self.admin,self.scope,name='projected',content='visible-source',
+            auto_compress=False,operation_id=self.op())['cache_id']
+        self.bind(cache,first,'sync-one'); self.bind(cache,second,'sync-two')
+        docs = ['doc-sync-one','doc-sync-two']
+        for doc, owner in zip(docs,[first,second]):
+            self.store.db.execute("""INSERT INTO plugin_document_baselines VALUES
+                (?,?,1,'PRIVATE_BASE','PRIVATE_LOCAL','PRIVATE_REMOTE','private-blob','conflict',?,?,?)""",
+                (doc,self.scope,self.admin.principal_id,self.op(),self.clock()))
+            job = self.queue._enqueue(self.scope,kind='synthetic-projection',dedupe_key=doc,payload={},input_versions=[])
+            self.store.db.execute("UPDATE jobs SET state='failed',attempts=3 WHERE id=?",(job['id'],))
+            self.store.db.execute("""INSERT INTO plugin_sync_attempts
+                (id,document_id,scope_id,document_revision,configuration_digest,target_content,local_content,
+                 remote_content,remote_blob_id,platform_source_revision,principal_id,operation_id,created_at,job_id,instance_id)
+                VALUES (?,?,?,1,'digest','SECRET_TARGET','SECRET_LOCAL','SECRET_REMOTE','secret-blob',1,?,?,?,?,?)""",
+                ('attempt-'+doc,doc,self.scope,self.admin.principal_id,self.op(),self.clock(),job['id'],owner['id']))
+        self.clock.now += 5
+        # A reconciled result can succeed while the original exhausted job remains failed.
+        self.store.db.execute("INSERT INTO plugin_sync_results VALUES (?,?,'synced',?,?,?)",
+            ('attempt-'+docs[0],self.scope,'{"secret":"PRIVATE_RESULT"}',self.admin.principal_id,self.clock()))
+        visible = snapshot(self.store,self.agent,self.scope,instance_id=first['id'])['projections']
+        shared = snapshot(self.store,self.admin,self.scope)['projections']
+        self.assertEqual(visible['summary'],{'documents':1,'baseline_events':1,'delivery_attempts':1,
+            'synced':1,'failed':0,'pending':0,'conflict_documents':1})
+        self.assertEqual(shared['summary']['delivery_attempts'],2)
+        self.assertEqual(shared['summary']['failed'],1)
+        self.assertEqual(shared['summary']['conflict_documents'],2)
+        self.assertEqual(snapshot(self.store,self.worker,self.scope)['projections']['summary']['synced'],0)
+        serialized = str(visible)
+        for hidden in (docs[1],second['id'],'PRIVATE_','SECRET_','secret-blob'):
+            self.assertNotIn(hidden,serialized)
+        delivery = next(e for e in visible['events'] if e['kind']=='projection_delivery')
+        self.assertEqual(delivery['operation_instance_id'],first['id'])
+        self.assertEqual(delivery['job_state'],'failed')
+        period = snapshot(self.store,self.agent,self.scope,start=self.clock()-1,end=self.clock()+1)['projections']
+        self.assertEqual(period['summary']['delivery_attempts'],1)
+        self.assertEqual(period['summary']['baseline_events'],0)
+        self.assertEqual(period['summary']['conflict_documents'],0)
+
+    def test_upgrade_preserves_and_shows_only_observed_future_attempts(self):
+        from contextlib import closing
+        from seraph_platform import PlatformStore
+        from test_schema_fixture import without_extraction_event_schema
+        instance = HermesInstances(self.store).register(self.admin,self.scope,profile_id='old',home='/synthetic/old',
+            principal_id=self.agent.principal_id,operation_id=self.op())
+        cache = MemoryCache(self.store).create(self.admin,self.scope,name='old',content='x',
+            auto_compress=False,operation_id=self.op())['cache_id']
+        self.bind(cache,instance,'old')
+        source = self.store.db.execute('SELECT source_id FROM memory_caches WHERE id=?',(cache,)).fetchone()[0]
+        # Build an empty predecessor event schema before the historical job exists.
+        without_extraction_event_schema(self.store.db)
+        self.store.db.execute("UPDATE platform_meta SET value='100' WHERE key='schema_version'")
+        with patch.object(JobQueue,'_input_current',return_value=True):
+            job = self.queue.enqueue(self.admin,self.scope,kind='knowledge.extract',dedupe_key='old',
+                payload={'source_id':source,'source_revision':1},input_versions=[])
+            self.queue.claim(self.worker,self.scope,job_id=job['id'])
+            self.queue.retry(self.worker,self.scope,job['id'],1,error_code='OLD_FAILURE',retryable=False)
+        with closing(PlatformStore(self.store.path,clock=self.clock)) as upgraded:
+            before = snapshot(upgraded,self.agent,self.scope)['extraction_jobs'][0]
+            self.assertIsNone(before['attempt_history'])
+            self.assertFalse(before['attempt_history_available'])
+            self.assertFalse(before['attempt_history_complete'])
+            upgraded.db.execute("UPDATE jobs SET state='queued',updated_at=? WHERE id=?",(self.clock(),job['id']))
+            queue = JobQueue(upgraded)
+            self.clock.now += 10  # Retry backoff is retained by the historical job.
+            with patch.object(JobQueue,'_input_current',return_value=True):
+                attempt = queue.claim(self.worker,self.scope,job_id=job['id'])
+                self.clock.now += 4
+                queue.complete(self.worker,self.scope,job['id'],attempt['fencing_token'],result={'ingested':[],'review':[]})
+            current = snapshot(upgraded,self.agent,self.scope)['extraction_jobs'][0]
+        self.assertTrue(current['attempt_history_available'])
+        self.assertFalse(current['attempt_history_complete'])
+        self.assertEqual([e['event'] for e in current['attempt_history']],['queued','claim','succeeded'])
+        self.assertEqual(current['attempt_history'][-1]['duration_seconds'],4)
+        self.assertEqual(current['attempts_total'],2)
+
     def test_expired_lease_reclaim_does_not_invent_end_or_duration(self):
         instance = HermesInstances(self.store).register(self.admin,self.scope,profile_id='reclaim',home='/synthetic/reclaim',
             principal_id=self.agent.principal_id,operation_id=self.op())

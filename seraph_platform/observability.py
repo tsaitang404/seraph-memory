@@ -56,6 +56,7 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
         items = []
         changes = []
         linked = set()
+        visible_source_versions = set()
         previous_versions = set()
         previous_file_events = set()
         for cache in caches:
@@ -79,6 +80,7 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
                 if not blocked(store, scope_id, cache['source_id'], row['source_revision']):
                     unique.setdefault(row['source_revision'], row)
             ordered = sorted(unique.values(), key=lambda row: row['source_revision'])
+            visible_source_versions.update((cache['source_id'], row['source_revision']) for row in ordered)
             prev = None
             for row in ordered:
                 timestamp = row['recorded_at']
@@ -155,8 +157,9 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
                     'queued_at': row['created_at'], 'last_updated_at': row['updated_at'],
                     'error_code': row['error_code'], 'review_count': row['review_count'],
                     'ingested_count': row['ingested_count'], 'candidate_ids': ids,
-                    'attempt_history': history if complete_history else None,
-                    'attempt_history_available': complete_history})
+                    'attempt_history': history or None,
+                    'attempt_history_available': bool(history),
+                    'attempt_history_complete': complete_history})
         if len(extraction_jobs) > 2000:
             fail('LIMIT_EXCEEDED', 'Narrow the time range before requesting extraction tasks.')
         # Review heads can refer to an older assertion revision. Select the
@@ -211,7 +214,13 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
                           'previous_distinct_source_versions': len(previous_versions),
                           'file_event_count_delta': len(changes) - len(previous_file_events),
                           'source_version_count_delta': len(linked) - len(previous_versions)}
+        from .observability_sync import snapshot as sync_snapshot
+        projections = sync_snapshot(store,scope_id,{item['cache_id'] for item in items},allowed_instances,
+                                    instance_id=instance_id,start=start,end=end)
+        from .observability_quality import promotion_snapshot
+        promotion = promotion_snapshot(store,scope_id,visible_source_versions,start=start,end=end)
         return {'scope_id': scope_id, 'instance_id': instance_id,
+                'projections': projections, 'promotion': promotion,
                 'available_instances': sorted(allowed_instances),
                 'period': {'start': start, 'end': end},
                 'attribution_note': 'Instance bindings are current projections, not historical operation attribution.',

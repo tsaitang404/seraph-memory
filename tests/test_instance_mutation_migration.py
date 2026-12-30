@@ -107,6 +107,31 @@ class InstanceMutationMigrationTests(unittest.TestCase):
         self.assertEqual(error.exception.code,'SCHEMA_VERSION')
         with closing(sqlite3.connect(self.path)) as db:self.assertEqual(list(db.iterdump()),before)
 
+    def test_extraction_event_objects_are_verified_without_repair(self):
+        from seraph_platform.extraction_event_schema import expected_objects
+        for name, sql in expected_objects().items():
+            if name == 'extraction_job_events':
+                continue  # Removing the table also removes its attached objects.
+            for tamper in (False, True):
+                with self.subTest(name=name, tamper=tamper):
+                    path = Path(self.tmp.name)/(name+str(tamper)+'.db')
+                    with closing(sqlite3.connect(self.path)) as source, closing(sqlite3.connect(path)) as db:
+                        source.backup(db)
+                        kind = 'INDEX' if name == 'extraction_job_events_job' else 'TRIGGER'
+                        db.execute('DROP '+kind+' "'+name+'"')
+                        if tamper:
+                            if kind == 'INDEX':
+                                db.execute('CREATE INDEX '+name+' ON extraction_job_events(job_id)')
+                            else:
+                                db.execute('CREATE TRIGGER "'+name+'" AFTER INSERT ON jobs BEGIN SELECT 1; END')
+                        db.commit()
+                        before = list(db.iterdump())
+                    with self.assertRaises(PlatformError) as error:
+                        PlatformStore(path)
+                    self.assertEqual(error.exception.code, 'SCHEMA_VERSION')
+                    with closing(sqlite3.connect(path)) as db:
+                        self.assertEqual(list(db.iterdump()), before)
+
     def test_historical_reverse_refuses_nonempty_instance_history(self):
         with closing(sqlite3.connect(self.path)) as db:
             columns,values=ROWS['hermes_instances']
