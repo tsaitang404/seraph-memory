@@ -133,10 +133,27 @@ class RoutedDeadlineTests(unittest.TestCase):
         self.f=routing_fixtures.RoutingTests();self.addCleanup(self.f.doCleanups);self.f.setUp();self.f.f.f.remote.server.handle_error=lambda *args:None;self.release=threading.Event();self.addCleanup(self.release.set);self.f.policy('inspect','write')
     def test_after_issue_timeout_is_unknown_and_does_not_replay_or_consume_another_approval(self):
         original=self.f.f.on_call
-        def delayed(params):result=original(params);self.release.wait(3);return result
-        self.f.f.on_call=delayed;self.f.http.service.gateway_router._factory=lambda config,**kwargs:MCPUpstreamClient(config,resolve_secret=lambda ref:self.f.f.f.remote.token,ca_file=self.f.f.f.cert,timeout=1,cleanup_timeout=.3,**kwargs)
-        approval=self.f.approve({},'deadline-write');self.f.assert_error(self.f.routed(self.f.write_name,{},'deadline-write',approval),'GATEWAY_DEADLINE');self.assertEqual(self.f.remote_writes,1);call=self.f.routing.lookup(self.f.agent,self.f.scope,call_operation_id='deadline-write');self.assertEqual(call['result']['outcome'],'unknown');self.assertEqual(call['session_cleanup']['outcome'],'closed')
-        before=len(self.f.f.requests);self.f.assert_error(self.f.routed(self.f.write_name,{},'deadline-write',approval),'GATEWAY_CALL_UNCERTAIN');self.assertEqual(len(self.f.f.requests),before)
+        received=threading.Event()
+        def delayed(params):
+            result=original(params)
+            received.set()  # The synthetic upstream confirms this write before stalling its reply.
+            self.release.wait(8)
+            return result
+        self.f.f.on_call=delayed
+        self.f.http.service.gateway_router._factory=lambda config,**kwargs:MCPUpstreamClient(
+            config,resolve_secret=lambda ref:self.f.f.f.remote.token,ca_file=self.f.f.f.cert,
+            timeout=3,cleanup_timeout=1,**kwargs)
+        approval=self.f.approve({},'deadline-write')
+        self.f.assert_error(self.f.routed(self.f.write_name,{},'deadline-write',approval),'GATEWAY_DEADLINE')
+        self.release.set()
+        self.assertTrue(received.is_set(),'The synthetic upstream must receive the write before the timeout')
+        self.assertEqual(self.f.remote_writes,1)
+        call=self.f.routing.lookup(self.f.agent,self.f.scope,call_operation_id='deadline-write')
+        self.assertEqual(call['result']['outcome'],'unknown')
+        self.assertEqual(call['session_cleanup']['outcome'],'closed')
+        before=len(self.f.f.requests)
+        self.f.assert_error(self.f.routed(self.f.write_name,{},'deadline-write',approval),'GATEWAY_CALL_UNCERTAIN')
+        self.assertEqual(len(self.f.f.requests),before)
     def test_before_issue_timeout_is_not_sent_with_a_separate_cleanup_receipt(self):
         def slow(handler,message):
             if message['method']=='tools/list':time.sleep(.6)
