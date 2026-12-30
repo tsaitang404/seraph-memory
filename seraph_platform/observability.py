@@ -85,6 +85,7 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
             ordered = sorted(unique.values(), key=lambda row: row['source_revision'])
             visible_source_versions.update((cache['source_id'], row['source_revision']) for row in ordered)
             prev = None
+            period_source_versions = 0
             for row in ordered:
                 timestamp = row['recorded_at']
                 if previous_start is not None and previous_start <= timestamp < start:
@@ -93,15 +94,20 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
                 if (start is None or timestamp >= start) and (end is None or timestamp < end):
                     delta = (row['characters'] if row['source_revision'] == 1 else
                              row['characters'] - prev['characters'] if prev and prev['source_revision'] == row['source_revision'] - 1 else None)
+                    period_source_versions += 1
                     changes.append({'cache_id': cid, 'source_id': cache['source_id'],
                                     'source_revision': row['source_revision'], 'at': timestamp,
-                                    'characters': row['characters'], 'delta_characters': delta})
+                                    'characters': row['characters'], 'delta_characters': delta,
+                                    'change': 'created' if row['source_revision'] == 1 else 'modified',
+                                    'operation_instance_id': None})
                     linked.add((cache['source_id'], row['source_revision']))
                 prev = row
             items.append({'cache_id': cid, 'name': cache['name'],
                           'current_cache_revision': cache['current_revision'],
                           'current_source_revision': ordered[-1]['source_revision'] if ordered else None,
                           'current_characters': ordered[-1]['characters'] if ordered else None,
+                          'last_source_change_at': max((r['recorded_at'] for r in ordered), default=None),
+                          'period_source_versions': period_source_versions,
                           'bound_instance_ids': sorted(owners.get(cid, set()) & allowed_instances),
                           'attribution': 'current_binding' if cid in owners else 'unattributed'})
         # Each stable L2 ID is counted once, even if multiple source versions
@@ -114,12 +120,24 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
                 (scope_id, source_id, source_revision)))
         from .observability_quality import visible_candidate_ids
         assertion_ids = visible_candidate_ids(store, scope_id, assertion_ids, visible_source_versions)
+        for change in changes:
+            change['candidate_ids'] = sorted(assertion_ids & {r[0] for r in store.db.execute(
+                'SELECT assertion_id FROM assertion_evidence WHERE scope_id=? AND source_id=? AND source_revision=?',
+                (scope_id, change['source_id'], change['source_revision']))})
         # Resolve jobs through the exact visible source revision. Never scan a
         # principal's other jobs: a principal can operate several instances.
         extraction_jobs = []
         job_candidates = set()
         for source_id, source_revision in sorted(linked):
-            rows = store.db.execute('''SELECT id,state,attempts,created_at,updated_at,error_code
+            rows = store.db.execute('''SELECT id,state,attempts,created_at,updated_at,error_code,
+                    CASE WHEN state='succeeded' AND completion_digest IS NOT NULL
+                        AND json_valid(result_json) THEN
+                        json_type(result_json,'$.ingested')='array' AND json_array_length(result_json,'$.ingested')=0
+                        AND json_type(result_json,'$.review')='array' AND json_array_length(result_json,'$.review')=0
+                        AND (json_type(result_json,'$.coalescence_routes') IS NULL OR
+                            (json_type(result_json,'$.coalescence_routes')='array'
+                             AND json_array_length(result_json,'$.coalescence_routes')=0))
+                        ELSE 0 END AS empty_report
                 FROM jobs WHERE scope_id=? AND kind='knowledge.extract'
                   AND json_valid(payload_json)
                   AND json_extract(payload_json,'$.source_id')=?
@@ -161,6 +179,8 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
                     'queued_at': row['created_at'], 'last_updated_at': row['updated_at'],
                     'error_code': row['error_code'], 'review_count': None,
                     'ingested_count': None, 'candidate_ids': ids,
+                    'outcome': 'empty' if row['empty_report'] and not claims else
+                               'visible_candidates' if ids else 'unclassified',
                     'result_counts_note': 'Raw report counts cannot be fenced to visible candidate evidence.',
                     'attempt_history': history or None,
                     'attempt_history_available': bool(history),
@@ -248,7 +268,11 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
                 if error.code != 'LIMIT_EXCEEDED':
                     raise
                 observations = {'unavailable': 'too_many_observations'}
+        from .observability_lineage import file_activity, extraction_funnel, candidate_states
         return {'scope_id': scope_id, 'instance_id': instance_id,
+                'file_activity': file_activity(items, changes),
+                'extraction_funnel': extraction_funnel(extraction_jobs, linked),
+                'candidate_states': candidate_states(store, scope_id, assertion_ids),
                 'projections': projections, 'promotion': promotion, 'recall_coverage': coverage,
                 'graph_changes': graph, 'recall_observations': observations,
                 'review_trend_utc': review_trend,

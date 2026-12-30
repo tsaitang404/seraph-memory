@@ -89,6 +89,7 @@ def website(service,accounts,*,origin,port=0,oauth=None,upstream_authorization=N
                 assets.update({ '/'+name:name for name in ('evidence-ui.mjs','evidence-propagation-ui.mjs','lexical-maintenance-ui.mjs','hybrid-search-ui.mjs','link-correction-ui.mjs','resident-policy-ui.mjs','resident-ui.mjs','pins-ui.mjs','context-ui.mjs','extraction-ui.mjs','historical-review-ui.mjs','verification-ui.mjs','predicate-settings.mjs','recovery-ui.mjs','scope-session.mjs','gateway-ui.mjs','git-publications-ui.mjs','plugins-ui.mjs','plugin-contributions.mjs','trilium-sync-ui.mjs','trilium-onboarding-ui.mjs','profiles-ui.mjs','settings-ui.mjs','processing-ui.mjs','knowledge-ui.mjs','knowledge-admission-ui.mjs','entity-merge-ui.mjs','endpoint-review-selection-ui.mjs','split-endpoint-review-ui.mjs','entity-split-ui.mjs','entity-alias-split-ui.mjs','quarantine-ui.mjs','knowledge-withdrawal.mjs','graph-view.mjs','graph-scope.mjs','tag-regions.mjs','layout-storage.mjs','oauth-management.mjs','upstream-authorization.mjs')})
                 assets['/vector-status-ui.mjs']='vector-status-ui.mjs'
                 assets['/observability-graph-ui.mjs']='observability-graph-ui.mjs'
+                assets['/observability-lineage-ui.mjs']='observability-lineage-ui.mjs'
                 assets['/recall-observations-ui.mjs']='recall-observations-ui.mjs'
                 assets['/promotion-evidence-ui.mjs']='promotion-evidence-ui.mjs'
                 assets['/entity-name-aliases.mjs']='entity-name-aliases.mjs'
