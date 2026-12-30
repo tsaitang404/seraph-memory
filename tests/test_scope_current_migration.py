@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 from seraph_platform import PlatformStore,PlatformError
 from seraph_platform.retrieval import Retrieval,_canonical_query
-from test_schema_fixture import without_scope_current_lookup,assert_current_schema,INSTANCE_TABLES,INSTANCE_OBJECTS,EXTRACTION_EVENT_OBJECTS
+from test_schema_fixture import without_scope_current_lookup,assert_current_schema,INSTANCE_TABLES,INSTANCE_OBJECTS,EXTRACTION_EVENT_OBJECTS,RECALL_TABLES
 import test_retrieval as fixtures
 
 NAME='assertions_scope_current'
@@ -34,18 +34,19 @@ class ScopeCurrentMigrationTests(unittest.TestCase):
             before=self.tables(raw);objects={r[0] for r in raw.execute('SELECT name FROM sqlite_master')}
             last=raw.execute('SELECT MAX(sequence) FROM read_mutation_events').fetchone()[0]
             sequences=dict(raw.execute('SELECT name,seq FROM sqlite_sequence'))
-        # Eight migrations each append a digest and advance schema_version.
+        # Nine migrations each append a digest and advance schema_version.
         expected=dict(before)
         expected['read_mutation_events']=sorted(before['read_mutation_events']+
-            [repr((last+offset,'platform_meta',op)) for offset in range(1,17)
+            [repr((last+offset,'platform_meta',op)) for offset in range(1,19)
              for op in (('INSERT',) if offset%2 else ('UPDATE',))])
-        sequences['read_mutation_events']+=16
+        sequences['read_mutation_events']+=18
         expected['sqlite_sequence']=sorted(repr(pair) for pair in sequences.items())
         expected.update({table:[] for table in INSTANCE_TABLES})
         expected['extraction_job_events']=[]
+        expected.update({table:[] for table in RECALL_TABLES})
         for attempt in range(2):
             with closing(PlatformStore(path,clock=self.f.store.clock)) as store:
-                assert_current_schema(self,store);self.assertEqual(store.SCHEMA_VERSION,'101')
+                assert_current_schema(self,store);self.assertEqual(store.SCHEMA_VERSION,'102')
                 self.assertEqual(self.tables(store.db),expected)
                 self.assertEqual({r[0] for r in store.db.execute('SELECT name FROM sqlite_master')}-objects,{NAME}|INSTANCE_OBJECTS|EXTRACTION_EVENT_OBJECTS)
                 self.assertEqual([r[2] for r in store.db.execute('PRAGMA index_info('+NAME+')')],['scope_id','id','current_revision'])

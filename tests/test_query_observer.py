@@ -1,0 +1,124 @@
+"""Real tool responses and host-only metadata collection, including reader pools."""
+import hashlib
+import http.client
+import json
+import secrets
+import sqlite3
+import threading
+import unittest
+from unittest.mock import patch
+
+import test_recall_observations as fixtures
+from seraph_platform import PlatformError
+from seraph_platform.observability import snapshot
+from seraph_platform.service import Credential, ToolService, local_server
+
+
+class QueryObserverTests(unittest.TestCase):
+    def setUp(self):
+        self.f=fixtures.RecallObservationTests();self.addCleanup(self.f.doCleanups);self.f.setUp()
+        self.token=secrets.token_urlsafe(32)
+        self.credential=Credential(hashlib.sha256(self.token.encode()).hexdigest(),
+            self.f.agent.principal_id,frozenset({self.f.scope}),self.f.clock()+3600,frozenset({'read'}))
+
+    def service(self, **kwargs):
+        service=ToolService(self.f.store,[self.credential],**kwargs)
+        if service.read_pool is not None:self.addCleanup(service.read_pool.close)
+        return service
+
+    def query(self, service, query='SYNTHETIC_ALPHA', **kwargs):
+        return service.call(self.credential,'memory_search',dict(scope_id=self.f.scope,query=query,**kwargs))
+
+    def runs(self):
+        return [dict(row) for row in self.f.store.db.execute('SELECT * FROM recall_observation_runs')]
+
+    def read(self, session=None, **kwargs):
+        return snapshot(self.f.store,session or self.f.agent,self.f.scope,**kwargs)['recall_observations']
+
+    def test_default_is_read_only_and_host_option_cannot_be_a_tool_argument(self):
+        service=self.service();before=self.f.store.db.total_changes
+        self.assertEqual(self.query(service)['total'],1)
+        self.assertEqual(self.f.store.db.total_changes,before);self.assertEqual(self.runs(),[])
+        with self.assertRaises(PlatformError):self.query(service,record_query_observations=True)
+        with self.assertRaises(ValueError):self.service(record_query_observations=1)
+
+    def test_pool_records_first_page_once_without_reexecuting_or_inferred_instance(self):
+        service=self.service(record_query_observations=True,read_connections=1)
+        first=self.query(service,'common signal',limit=1)
+        self.query(service,'common signal',limit=1,cursor=first['next_cursor'])
+        self.assertEqual(len(self.runs()),1)
+        self.assertEqual(self.runs()[0]['origin'],'tool');self.assertIsNone(self.runs()[0]['instance_id'])
+        self.query(service,'SYNTHETIC_ALPHA')
+        self.query(service,'NO_MATCH_OPAQUE_QUERY')
+        stats=self.read();self.assertEqual(stats['online_by_origin']['tool']['queries'],2)
+        # The common-signal result contained the other instance's private ID;
+        # that entire run is hidden from this caller's dashboard cohort.
+        self.assertEqual(stats['online']['nonempty_rate']['value'],.5)
+        self.assertEqual(self.read(instance_id=self.f.first)['online']['queries'],0)
+        self.assertEqual(self.read(self.f.worker)['online']['queries'],0)
+        self.assertEqual(self.read(self.f.admin)['online']['queries'],3)
+        stored='\n'.join(str(tuple(row)) for table in ('recall_observation_runs','recall_observation_samples')
+                        for row in self.f.store.db.execute('SELECT * FROM '+table))
+        self.assertNotIn('NO_MATCH_OPAQUE_QUERY',stored);self.assertNotIn('SYNTHETIC_ALPHA',stored)
+        self.assertNotIn(self.token,stored)
+        self.f.record()
+        self.assertEqual(self.read()['online_by_origin']['workbench']['queries'],1)
+
+    def test_failed_calls_and_frozen_scopes_do_not_collect(self):
+        service=self.service(record_query_observations=True)
+        for kwargs in ({'query':''},{'query':'valid','scope_id':'unknown'}):
+            with self.assertRaises(PlatformError):service.call(self.credential,'memory_search',{'scope_id':self.f.scope,**kwargs})
+        self.assertEqual(self.runs(),[])
+        service.maintenance.configure(self.f.admin,self.f.scope,frozen=True,expected_revision=0,
+            reason='Synthetic telemetry freeze',operation_id=self.f.op())
+        self.assertEqual(self.query(service)['total'],1);self.assertEqual(self.runs(),[])
+
+    def test_host_collection_stops_at_scope_capacity_without_affecting_search(self):
+        service=self.service(record_query_observations=True)
+        with patch('seraph_platform.query_observer.MAX_TOOL_RUNS_PER_SCOPE',2):
+            self.assertEqual(self.query(service)['total'],1)
+            self.assertEqual(self.query(service,'NO_MATCH_OPAQUE_QUERY')['total'],0)
+            with self.assertLogs('seraph_platform.query_observer',level='WARNING') as logs:
+                self.assertEqual(self.query(service)['total'],1)
+        self.assertEqual(len(self.runs()),2)
+        self.assertIn('LIMIT_EXCEEDED',' '.join(logs.output))
+        self.assertNotIn('SYNTHETIC_ALPHA',' '.join(logs.output))
+
+    def test_storage_failure_rolls_back_sample_and_preserves_query_response(self):
+        service=self.service(record_query_observations=True)
+        self.f.store.db.execute("CREATE TRIGGER synthetic_observation_failure BEFORE INSERT ON recall_observation_samples BEGIN SELECT RAISE(ABORT,'synthetic'); END")
+        with self.assertLogs('seraph_platform.query_observer',level='WARNING') as logs:
+            self.assertEqual(self.query(service)['total'],1)
+        self.assertEqual(self.runs(),[])
+        self.assertNotIn('SYNTHETIC_ALPHA',' '.join(logs.output));self.assertNotIn(self.token,' '.join(logs.output))
+
+    def test_current_evidence_and_caller_rights_rechecked_on_read(self):
+        service=self.service(record_query_observations=True)
+        self.query(service)
+        self.assertEqual(self.read()['online']['queries'],1)
+        body=self.f.store.get_assertion(self.f.admin,self.f.scope,self.f.alpha)['body']
+        self.f.store.revise_assertion(self.f.admin,self.f.scope,self.f.alpha,body=body,
+            source_id=self.f.private_source,source_revision=1,expected_revision=1,
+            reason='Synthetic private evidence',operation_id=self.f.op())
+        self.assertEqual(self.read()['online']['queries'],0)
+        self.f.store.set_grants(self.f.admin,self.f.agent.principal_id,self.f.scope,[])
+        with self.assertRaises(PlatformError):self.query(service)
+        self.assertEqual(len(self.runs()),1)
+
+    def test_real_authenticated_http_call_records_actual_nonempty_and_empty_results(self):
+        service=self.service(record_query_observations=True)
+        server=local_server(service);thread=threading.Thread(target=server.serve_forever,kwargs={'poll_interval':.01},daemon=True)
+        thread.start()
+        def stop():server.shutdown();thread.join(timeout=5);server.server_close()
+        self.addCleanup(stop)
+        for query,total in [('SYNTHETIC_ALPHA',1),('NO_HTTP_MATCH',0)]:
+            conn=http.client.HTTPConnection('127.0.0.1',server.server_port,timeout=5)
+            try:
+                conn.request('POST','/v1/tools/call',json.dumps({'name':'memory_search','arguments':dict(scope_id=self.f.scope,query=query)}),
+                    {'Authorization':'Bearer '+self.token,'Content-Type':'application/json'})
+                response=conn.getresponse();data=json.loads(response.read())
+                self.assertEqual(response.status,200);self.assertEqual(data['result']['total'],total)
+            finally:conn.close()
+        stats=self.read()['online_by_origin']['tool']
+        self.assertEqual(stats['queries'],2);self.assertEqual(stats['nonempty_rate']['value'],.5)
+        self.assertEqual(stats['useful_feedback_rate']['denominator'],0)

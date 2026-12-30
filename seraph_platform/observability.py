@@ -9,7 +9,7 @@ from .core import fail
 from .source_blocks import blocked
 
 
-def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None):
+def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None, include_recall_observations=True):
     """Return bounded metadata and drilldown, without source or query bodies.
 
     Interval is [start, end) in Unix seconds. Source version counts exclude
@@ -232,12 +232,22 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
             graph_candidates.update(row['assertion_id'] for row in store.db.execute('''
                 SELECT assertion_id FROM assertion_evidence
                 WHERE scope_id=? AND source_id=? AND source_revision=?''', (scope_id,sid,rev)))
-            if len(graph_candidates) > 500:
-                fail('LIMIT_EXCEEDED', 'Narrow the source cohort for graph history.')
+        graph_candidates = visible_candidate_ids(store,scope_id,graph_candidates,visible_source_versions)
         graph = graph_snapshot(store,scope_id,graph_candidates,visible_source_versions,start=start,end=end)
+        observations = None
+        if include_recall_observations:
+            from .core import PlatformError
+            from .recall_observations import snapshot as observation_snapshot
+            try:
+                observations = observation_snapshot(store,session,scope_id,graph_candidates,visible_source_versions,
+                    allowed_instances,instance_id=instance_id,start=start,end=end)
+            except PlatformError as error:
+                if error.code != 'LIMIT_EXCEEDED':
+                    raise
+                observations = {'unavailable': 'too_many_observations'}
         return {'scope_id': scope_id, 'instance_id': instance_id,
                 'projections': projections, 'promotion': promotion, 'recall_coverage': coverage,
-                'graph_changes': graph,
+                'graph_changes': graph, 'recall_observations': observations,
                 'review_trend_utc': review_trend,
                 'review_trend_definition': 'Daily UTC cutoff of retained assertion and review versions in the selected source cohort. Every retained candidate revision must remain visible now. Evidence links have no attachment timestamp, so historical evidence membership and historical instance ownership cannot be reconstructed; current bindings only fence the present view.',
                 'available_instances': sorted(allowed_instances),

@@ -218,6 +218,29 @@ class WebsiteTests(unittest.TestCase):
         cookie=headers['Set-Cookie'];self.assertIn('Secure',cookie);self.assertIn('HttpOnly',cookie);self.assertIn('SameSite=Strict',cookie)
         token=cookie.split(';')[0].split('=',1)[1];status,body,_=self.request('/api/session',token=token);self.assertEqual(status,200)
         return token,json.loads(body)['csrf']
+    def test_observation_recording_requires_csrf_and_scope_then_counts_real_queries(self):
+        token,csrf=self.login()
+        args=dict(scope_id=self.scope,kind='online',samples=[{'query':'SYNTHETIC_UNMATCHED_QUERY'}],
+                  layer='L2',k=2,operation_id='web-observation')
+        endpoint='/api/observability/record'
+        self.assertEqual(self.request(endpoint,args)[0],401)
+        self.assertEqual(self.request(endpoint,args,token=token)[0],403)
+        self.assertEqual(self.request(endpoint,{**args,'scope_id':self.other},token=token,csrf=csrf)[0],401)
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM recall_observation_runs').fetchone()[0],0)
+        status,raw,_=self.request(endpoint,args,token=token,csrf=csrf)
+        self.assertEqual(status,200);run=json.loads(raw)
+        status,raw,_=self.request(endpoint,args,token=token,csrf=csrf)
+        self.assertEqual(status,200);self.assertEqual(json.loads(raw),run)
+        vote=dict(scope_id=self.scope,run_id=run['run_id'],useful=False,operation_id='web-vote')
+        self.assertEqual(self.request('/api/observability/feedback',vote,token=token)[0],403)
+        self.assertEqual(self.request('/api/observability/feedback',vote,token=token,csrf=csrf)[0],200)
+        status,raw,_=self.request('/api/observability?scope='+self.scope,token=token)
+        self.assertEqual(status,200);data=json.loads(raw)['recall_observations']['online']
+        self.assertEqual(data['queries'],1);self.assertEqual(data['zero_result_rate']['value'],1)
+        self.assertEqual(data['useful_feedback_rate']['value'],0)
+        self.assertNotIn('SYNTHETIC_UNMATCHED_QUERY',raw.decode())
+        self.assertEqual(self.request('/recall-observations-ui.mjs')[0],200)
+
     def test_observability_http_scope_and_empty_period(self):
         from seraph_platform.cache import MemoryCache
         MemoryCache(self.store).create(self.owner,self.scope,name='fixture/OBS.md',content='synthetic content',
@@ -228,6 +251,12 @@ class WebsiteTests(unittest.TestCase):
         self.assertEqual(status,200)
         result=json.loads(body)
         self.assertEqual(result['summary']['source_change_events'],1)
+        self.assertEqual(result['graph_changes']['snapshots']['end']['layers']['L2']['edge_count'],0)
+        self.assertIsNone(result['graph_changes']['difference'])
+        asset_status,asset,headers=self.request('/observability-graph-ui.mjs')
+        self.assertEqual(asset_status,200)
+        self.assertIn(b'renderGraphChanges',asset)
+        self.assertIn('javascript',headers['Content-Type'])
         self.assertNotIn('synthetic content',body.decode())
         self.assertEqual(self.request('/api/observability?scope='+self.other,token=token)[0],401)
         status,body,_=self.request('/api/observability?scope='+self.scope+'&start=9999999999',token=token)

@@ -78,7 +78,9 @@ SCOPE_CURRENT_OBJECTS={'assertions_scope_current'}
 # tests still compare every original business row and every newly added table.
 INSTANCE_TABLES=('hermes_instances','hermes_instance_runtime_state','hermes_instance_events','hermes_memory_projections','hermes_instance_revisions','hermes_instance_migrations')
 INSTANCE_MUTATION_OBJECTS={'read_mutation_track_'+table+'_'+op for table in INSTANCE_TABLES for op in ('insert','update','delete')}
-EXTRACTION_EVENT_OBJECTS={'extraction_job_events','extraction_job_events_job','extraction_job_event_insert',
+from seraph_platform.recall_observation_schema import TABLES as RECALL_TABLES, expected_objects as recall_objects
+RECALL_OBJECTS=set(recall_objects())
+EXTRACTION_EVENT_OBJECTS=RECALL_OBJECTS|{'extraction_job_events','extraction_job_events_job','extraction_job_event_insert',
                           'extraction_job_event_transition','immutable_extraction_job_events_update',
                           'immutable_extraction_job_events_delete'}|{
                               'read_mutation_track_extraction_job_events_'+op for op in ('insert','update','delete')}
@@ -90,9 +92,54 @@ INSTANCE_OBJECTS=set(INSTANCE_TABLES)|INSTANCE_MUTATION_OBJECTS|EXTRACTION_EVENT
     ('hermes_instances',4),('hermes_instance_runtime_state',1),('hermes_instance_events',1),
     ('hermes_memory_projections',2),('hermes_instance_revisions',1),('hermes_instance_migrations',3))
     for i in range(1,count+1)}
-POST_84_TABLES={'assertion_identity_link_heads','assertion_identity_link_revisions'}|COALESCENCE_EVIDENCE_TABLES|COALESCENCE_ADOPTION_TABLES|COALESCENCE_ADOPTION_STATE_TABLES|COALESCENCE_EXTENSION_TABLES|EVIDENCE_APPEND_SCAN_TABLES|set(INSTANCE_TABLES)|{'extraction_job_events'}
+POST_84_TABLES={'assertion_identity_link_heads','assertion_identity_link_revisions'}|COALESCENCE_EVIDENCE_TABLES|COALESCENCE_ADOPTION_TABLES|COALESCENCE_ADOPTION_STATE_TABLES|COALESCENCE_EXTENSION_TABLES|EVIDENCE_APPEND_SCAN_TABLES|set(INSTANCE_TABLES)|{'extraction_job_events'}|set(RECALL_TABLES)
+
+def pre_v101_extraction_fixture():
+    """Prevent future-only events while seeding a synthetic pre-v101 fixture.
+
+    Restore the current schema before tests run; never delete recorded history.
+    Use only around fixture construction, before its first extraction enqueue.
+    """
+    from contextlib import contextmanager
+    from unittest.mock import patch
+    from seraph_platform.extraction import Extraction
+
+    @contextmanager
+    def construction():
+        original = Extraction.enqueue
+        suspended = {}
+        def enqueue(api, *args, **kwargs):
+            db = api.store.db
+            if db not in suspended:
+                if db.execute('SELECT 1 FROM extraction_job_events LIMIT 1').fetchone():
+                    raise RuntimeError('Historical fixture capture must stop before extraction starts')
+                names = ('extraction_job_event_insert', 'extraction_job_event_transition')
+                definitions = [db.execute('SELECT sql FROM sqlite_master WHERE name=?', (name,)).fetchone()[0]
+                               for name in names]
+                for name in names:
+                    db.execute('DROP TRIGGER '+name)
+                suspended[db] = definitions
+            return original(api, *args, **kwargs)
+        try:
+            with patch.object(Extraction, 'enqueue', enqueue):
+                yield
+        finally:
+            for db, definitions in suspended.items():
+                for sql in definitions:
+                    db.execute(sql)
+    return construction()
+
+
+def without_recall_observation_schema(connection):
+    for table in reversed(RECALL_TABLES):
+        if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+            if connection.execute('SELECT 1 FROM '+table+' LIMIT 1').fetchone():
+                raise RuntimeError('Never remove nonempty recall observation history from a historical fixture')
+    for table in reversed(RECALL_TABLES):connection.execute('DROP TABLE IF EXISTS '+table)
+    connection.execute('DELETE FROM platform_meta WHERE key=?', ('migration_'+str(102)+'_digest',))
 
 def without_extraction_event_schema(connection):
+    without_recall_observation_schema(connection)
     if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='extraction_job_events'").fetchone():
         if connection.execute('SELECT 1 FROM extraction_job_events LIMIT 1').fetchone():
             raise RuntimeError('Never remove nonempty extraction history from a historical fixture')

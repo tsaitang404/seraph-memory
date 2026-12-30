@@ -1,4 +1,5 @@
 """Cohort metrics from retained revisions; never infer missing observations."""
+import json
 from datetime import datetime, timezone
 from .core import fail
 
@@ -63,26 +64,31 @@ def visible_candidate_ids(store, scope_id, candidate_ids, source_versions):
     A candidate touched by one visible source can still have private evidence
     from another instance. Its ID and even its presence are private then.
     """
-    if len(candidate_ids) > 5000:
+    # Hidden evidence is excluded inside the query, before any visible-result
+    # budget. Otherwise a private revision/history size could disable a panel.
+    rows = store.db.execute('''WITH permitted(source_id,revision) AS (
+            SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]') FROM json_each(?))
+        SELECT a.id FROM assertions a WHERE a.scope_id=? AND a.id IN (SELECT value FROM json_each(?))
+        AND EXISTS (SELECT 1 FROM assertion_revisions r WHERE r.scope_id=a.scope_id AND r.assertion_id=a.id)
+        AND NOT EXISTS (SELECT 1 FROM assertion_revisions r
+            WHERE r.scope_id=a.scope_id AND r.assertion_id=a.id AND (
+                NOT EXISTS (SELECT 1 FROM assertion_evidence e WHERE e.scope_id=r.scope_id
+                    AND e.assertion_id=r.assertion_id AND e.assertion_revision=r.revision)
+                OR EXISTS (SELECT 1 FROM assertion_evidence e WHERE e.scope_id=r.scope_id
+                    AND e.assertion_id=r.assertion_id AND e.assertion_revision=r.revision
+                    AND NOT EXISTS (SELECT 1 FROM permitted p WHERE p.source_id=e.source_id
+                        AND p.revision=e.source_revision))))
+        ORDER BY a.id LIMIT 5001''',
+        (json.dumps(sorted(source_versions)), scope_id, json.dumps(sorted(candidate_ids)))).fetchall()
+    if len(rows) > 5000:
         fail('LIMIT_EXCEEDED', 'Narrow the knowledge cohort.')
     visible = set()
-    for aid in candidate_ids:
-        revisions = store.db.execute('''SELECT revision FROM assertion_revisions
-            WHERE scope_id=? AND assertion_id=? ORDER BY revision LIMIT 501''',
-            (scope_id, aid)).fetchall()
-        if not revisions or len(revisions) > 500:
-            if len(revisions) > 500:
-                fail('LIMIT_EXCEEDED', 'Too many knowledge revisions for this cohort.')
-            continue
-        for revision in revisions:
-            evidence = {(row['source_id'], row['source_revision']) for row in store.db.execute('''
-                SELECT source_id,source_revision FROM assertion_evidence
-                WHERE scope_id=? AND assertion_id=? AND assertion_revision=?''',
-                (scope_id, aid, revision['revision']))}
-            if not evidence or not evidence <= source_versions:
-                break
-        else:
-            visible.add(aid)
+    for row in rows:
+        aid = row['id']
+        if store.db.execute('''SELECT 1 FROM assertion_revisions
+                WHERE scope_id=? AND assertion_id=? LIMIT 1 OFFSET 500''', (scope_id, aid)).fetchone():
+            fail('LIMIT_EXCEEDED', 'Too many knowledge revisions for this cohort.')
+        visible.add(aid)
     return visible
 
 

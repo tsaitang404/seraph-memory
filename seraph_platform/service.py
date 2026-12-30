@@ -52,12 +52,15 @@ class Credential:
 
 class ToolService:
     def __init__(self, store, credentials, *, model_transport=None,legacy_http_bindings=None,
-                 trilium_resolver=None,trilium_read_enabled=False,trilium_write_enabled=False,gateway_routing_enabled=False,gateway_resolver=None,gateway_client_factory=None,gateway_timeout=60,gateway_cleanup_timeout=2,credential_lookup=None,lexical_index_enabled=False,read_connections=0,read_execution_slots=0,l2_result_projection=False,prepared_bodies=False,l2_source_refresh=False,coalesce_pending_reads=False,staged_semantic_reads=False,vector_numeric_facts=None,vector_numeric_kernel=None):
+                 trilium_resolver=None,trilium_read_enabled=False,trilium_write_enabled=False,gateway_routing_enabled=False,gateway_resolver=None,gateway_client_factory=None,gateway_timeout=60,gateway_cleanup_timeout=2,credential_lookup=None,lexical_index_enabled=False,read_connections=0,read_execution_slots=0,l2_result_projection=False,prepared_bodies=False,l2_source_refresh=False,coalesce_pending_reads=False,staged_semantic_reads=False,vector_numeric_facts=None,vector_numeric_kernel=None,record_query_observations=False):
         if type(lexical_index_enabled) is not bool:raise ValueError('Explicit boolean lexical index switch required')
         if type(read_connections) is not int or not 0<=read_connections<=10:raise ValueError('Use 0..10 read connections')
         if type(read_execution_slots) is not int or not 0<=read_execution_slots<=read_connections:raise ValueError('Use 0..read_connections execution slots')
         if type(staged_semantic_reads) is not bool or staged_semantic_reads and not read_connections:
             raise ValueError('Staged semantic reads require explicit read connections.')
+        if type(record_query_observations) is not bool or record_query_observations and getattr(store,'_reader',False):
+            raise ValueError('Query recording requires an explicit host opt-in on a writable service.')
+        self.record_query_observations=record_query_observations
         self.staged_semantic_reads=staged_semantic_reads
         if type(l2_result_projection) is not bool or (l2_result_projection and not read_connections and not getattr(store,'_reader',False)):
             raise ValueError('L2 result projection requires an explicit native reader host opt-in.')
@@ -1177,6 +1180,10 @@ class ToolService:
             elif self.read_pool is not None and eligible(name,arguments):value=self.read_pool.call(credential,name,arguments)
             else:value=method(Session(credential.principal_id), **arguments)
             validate(name,value,arguments=arguments)
+            if self.record_query_observations and name=='memory_search' and arguments.get('cursor') is None:
+                from .query_observer import record_result
+                record_result(self,credential,scope,layer=arguments.get('layer','L2'),
+                              k=arguments.get('limit',20),items=value['items'])
             return value
 
 

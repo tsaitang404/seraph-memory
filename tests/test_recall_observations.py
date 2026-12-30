@@ -1,0 +1,198 @@
+"""Actual native lexical queries, metadata-only recording and two-owner fences."""
+import json
+import sqlite3
+from test_platform_core import PlatformCase
+from seraph_platform import HermesInstances
+from seraph_platform.cache import MemoryCache
+from seraph_platform.observability import snapshot
+from seraph_platform.recall_observations import record, feedback
+from seraph_platform.retrieval import Retrieval
+
+
+class RecallObservationTests(PlatformCase):
+    def setUp(self):
+        super().setUp()
+        api = HermesInstances(self.store)
+        self.first = api.register(self.admin,self.scope,profile_id='first',home='/synthetic/first',
+            principal_id=self.agent.principal_id,operation_id=self.op())['id']
+        self.second = api.register(self.admin,self.scope,profile_id='second',home='/synthetic/second',
+            principal_id=self.worker.principal_id,operation_id=self.op())['id']
+        self.shared = self.cache('shared', [self.first,self.second])
+        self.private_source = self.cache('private', [self.second])
+        self.alpha = self.assertion_at(self.shared, 'SYNTHETIC_ALPHA common signal')
+        self.beta = self.assertion_at(self.shared, 'SYNTHETIC_BETA common signal')
+        self.hidden = self.assertion_at(self.private_source, 'PRIVATE_QUERY common signal common signal')
+
+    def cache(self, name, instances):
+        cid = MemoryCache(self.store).create(self.admin,self.scope,name=name,content=name,
+            auto_compress=False,operation_id=self.op())['cache_id']
+        sid = self.store.db.execute('SELECT source_id FROM memory_caches WHERE id=?',(cid,)).fetchone()[0]
+        for instance in instances:
+            self.store.db.execute('''INSERT INTO plugin_documents
+                (id,scope_id,plugin_id,profile_id,relative_path,note_id,source_id,revision,cache_id,instance_id)
+                VALUES (?,?,?,?,?,?,?,1,?,?)''',
+                (self.op(),self.scope,'hermes',instance,name+'.md',self.op(),sid,cid,instance))
+        return sid
+
+    def assertion_at(self, source, text):
+        return self.store.create_assertion(self.admin,self.scope,body={'text':text},source_id=source,
+            source_revision=1,operation_id=self.op())['assertion_id']
+
+    def read(self, session=None, instance=None, **kw):
+        return snapshot(self.store,session or self.agent,self.scope,
+            instance_id=self.first if instance is None else instance,**kw)['recall_observations']
+
+    def record(self, **kw):
+        opts=dict(kind='online',samples=[{'query':'SYNTHETIC_ALPHA'}],instance_id=self.first,
+                  layer='L2',k=1,operation_id=self.op())
+        opts.update(kw)
+        return record(self.store,self.agent,self.scope,**opts)
+
+    def test_macro_recall_is_per_query_not_micro_and_no_raw_query_persists(self):
+        run=self.record(kind='evaluation',dataset_version='fixture-v1',samples=[
+            {'query':'SYNTHETIC_ALPHA','expected_ids':[self.alpha,self.beta,self.alpha]},
+            {'query':'SYNTHETIC_BETA','expected_ids':[self.beta]},
+            {'query':'NOTHING','expected_ids':[]},
+            {'query':'PRIVATE_QUERY','expected_ids':[]}])
+        data=self.read()['evaluations'][0]
+        self.assertEqual(data['run_id'],run['run_id'])
+        self.assertEqual((data['sample_count'],data['omitted_empty_expected']), (2,2))
+        self.assertEqual(data['macro_recall'],.75)
+        self.assertEqual(data['items'][0]['denominator'],2)
+        self.assertEqual(data['items'][0]['missing_ids'],[self.beta])
+        self.assertNotIn(self.hidden,json.dumps(data))
+        self.assertEqual((data['k'],data['layer'],data['dataset_version']), (1,'L2','fixture-v1'))
+        saved='\n'.join(str(tuple(r)) for table in ('recall_observation_runs','recall_observation_samples','operations')
+                         for r in self.store.db.execute('SELECT * FROM '+table))
+        self.assertNotIn('NOTHING',saved)
+        self.assertNotIn('SYNTHETIC_ALPHA',saved)
+        self.assertNotIn('PRIVATE_QUERY',saved)
+
+    def test_partly_unauthorized_labels_are_rejected_instead_of_shrinking_denominator(self):
+        self.code('INPUT_INVALID', lambda: self.record(kind='evaluation',dataset_version='mixed-labels',
+            samples=[{'query':'SYNTHETIC_ALPHA','expected_ids':[self.alpha,self.hidden]}]))
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM recall_observation_runs').fetchone()[0],0)
+
+    def test_native_rank_filters_private_results_before_k_and_deduplicates_replay(self):
+        args=dict(operation_id=self.op(),samples=[{'query':'common signal'}])
+        first=self.record(**args)
+        self.assertEqual(first,self.record(**args))
+        sample=json.loads(self.store.db.execute('SELECT ranked_ids_json FROM recall_observation_samples WHERE run_id=?',(first['run_id'],)).fetchone()[0])
+        self.assertEqual(len(sample),1);self.assertIn(sample[0],(self.alpha,self.beta))
+        self.assertNotIn(self.hidden,sample)
+        self.assertEqual(self.read()['online']['queries'],1)
+        self.code('OPERATION_REUSED',lambda:self.record(**dict(args,k=2)))
+        self.code('DATASET_VERSION_CONFLICT',lambda:self._changed_dataset())
+
+    def _changed_dataset(self):
+        self.record(kind='evaluation',dataset_version='v1',samples=[{'query':'a','expected_ids':[self.alpha]}])
+        self.record(kind='evaluation',dataset_version='v1',samples=[{'query':'b','expected_ids':[self.alpha]}])
+
+    def test_feedback_denominator_and_half_open_periods(self):
+        first=self.record();start=self.clock()
+        self.clock.now+=10
+        self.record(samples=[{'query':'absent'}])
+        self.clock.now+=10
+        self.record()
+        first_vote=dict(run_id=first['run_id'],useful=True,operation_id=self.op())
+        self.assertEqual(feedback(self.store,self.agent,self.scope,**first_vote),
+                         feedback(self.store,self.agent,self.scope,**first_vote))
+        stats=self.read()['online']
+        self.assertEqual(stats['queries'],3)
+        self.assertEqual(stats['nonempty_rate']['value'],2/3)
+        self.assertEqual(stats['zero_result_rate']['value'],1/3)
+        self.assertEqual(stats['useful_feedback_rate'],dict(numerator=1,denominator=1,value=1))
+        self.assertEqual(stats['feedback_coverage']['value'],1/3)
+        # A late vote never appears at the historical end boundary.
+        old=self.read(start=start,end=start+10)['online']
+        self.assertEqual(old['queries'],1)
+        self.assertIsNone(old['useful_feedback_rate']['value'])
+        later=self.read(start=start+10,end=self.clock()+1)
+        self.assertEqual(later['online']['queries'],2)
+        self.assertEqual(later['previous_online']['queries'],1)
+        self.assertIsNone(later['previous_online']['useful_feedback_rate']['value'])
+        self.assertEqual(sum(day['queries'] for day in later['online_trend_utc']),2)
+        self.code('FEEDBACK_RECORDED',lambda:feedback(self.store,self.agent,self.scope,
+            run_id=first['run_id'],useful=False,operation_id=self.op()))
+
+    def test_owner_instance_scope_and_changed_evidence_hide_whole_runs(self):
+        first=self.record()
+        self.code('ACCESS_DENIED',lambda:self.record(instance_id=self.second))
+        self.code('NOT_FOUND',lambda:record(self.store,self.agent,self.private,kind='online',
+            samples=[{'query':'x'}],operation_id=self.op()))
+        self.assertEqual(self.read(session=self.worker,instance=self.second)['online']['queries'],0)
+        self.code('NOT_FOUND',lambda:feedback(self.store,self.worker,self.scope,run_id=first['run_id'],
+            useful=True,operation_id=self.op()))
+        self.store.db.execute('INSERT INTO assertion_evidence VALUES (?,?,?,?,?)',
+            (self.alpha,1,self.scope,self.private_source,1))
+        self.assertEqual(self.read()['online']['queries'],0)
+        self.assertNotIn(first['run_id'],json.dumps(self.read()))
+        self.code('NOT_FOUND',lambda:feedback(self.store,self.agent,self.scope,run_id=first['run_id'],
+            useful=True,operation_id=self.op()))
+        self.assertEqual(snapshot(self.store,self.admin,self.scope)['recall_observations']['online']['queries'],1)
+
+    def test_ordinary_search_and_observation_reads_stay_read_only_and_empty_is_null(self):
+        changes=self.store.db.total_changes
+        Retrieval(self.store).search(self.agent,self.scope,query='SYNTHETIC_ALPHA')
+        data=self.read()
+        self.assertEqual(self.store.db.total_changes,changes)
+        self.assertEqual(data['online']['queries'],0)
+        self.assertIsNone(data['online']['zero_result_rate']['value'])
+        self.assertEqual(data['evaluations'],[])
+        self.store.set_grants(self.admin,self.agent.principal_id,self.scope,['read'])
+        self.code('NOT_FOUND',lambda:self.record())
+
+    def test_over_budget_only_hides_observation_metrics_and_does_not_block_recording(self):
+        from unittest.mock import patch
+        self.record();self.record()
+        with patch('seraph_platform.recall_observations.MAX_RUNS', 1):
+            full=snapshot(self.store,self.agent,self.scope,instance_id=self.first)
+            self.assertEqual(full['recall_observations'],{'unavailable':'too_many_observations'})
+            self.assertIn('graph_changes',full)
+            self.record()
+
+    def test_l3_labels_use_accepted_layer_membership_without_using_retrieval_hits(self):
+        self.store.accept(self.admin,self.scope,self.alpha,assertion_revision=1,
+            expected_assertion_revision=1,expected_acceptance_revision=0,status='accepted',
+            reason='synthetic label layer',operation_id=self.op())
+        self.record(kind='evaluation',dataset_version='layer-v1',layer='L3',samples=[
+            {'query':'SYNTHETIC_ALPHA','expected_ids':[self.alpha,self.beta]},
+            {'query':'absent','expected_ids':[self.alpha]},
+            {'query':'SYNTHETIC_BETA','expected_ids':[self.beta]}])
+        data=self.read()['evaluations'][0]
+        self.assertEqual(data['sample_count'],2)
+        self.assertEqual(data['omitted_empty_expected'],1)
+        self.assertEqual([row['denominator'] for row in data['items']],[1,1])
+        self.assertEqual(data['macro_recall'],.5)
+
+    def test_hidden_runs_do_not_consume_visible_sample_budget(self):
+        from unittest.mock import patch
+        # Previously visible operations lose evidence visibility later. Their
+        # existence must not change even the availability of remaining metrics.
+        self.record();self.record()
+        self.store.db.execute('INSERT INTO assertion_evidence VALUES (?,?,?,?,?)',
+            (self.alpha,1,self.scope,self.private_source,1))
+        visible=self.record(samples=[{'query':'SYNTHETIC_BETA'}])
+        with patch('seraph_platform.recall_observations.MAX_RUNS',1):
+            data=self.read()
+            self.assertEqual(data['online']['queries'],1)
+            self.assertEqual(data['online_items'][0]['run_id'],visible['run_id'])
+
+    def test_feedback_and_metrics_share_protected_revision_fence(self):
+        run=self.record()
+        self.store.revise_assertion(self.admin,self.scope,assertion_id=self.alpha,
+            expected_revision=1,body={'text':'token=sk-'+'x'*40},
+            source_id=self.shared,source_revision=1,reason='synthetic protection test',operation_id=self.op())
+        self.assertEqual(self.read()['online']['queries'],0)
+        self.code('NOT_FOUND',lambda:feedback(self.store,self.agent,self.scope,
+            run_id=run['run_id'],useful=True,operation_id=self.op()))
+
+    def test_no_labels_and_credential_validation_and_immutable_samples(self):
+        self.code('INPUT_INVALID',lambda:self.record(samples=[{'query':'token=sk-'+'x'*40}]))
+        self.code('INPUT_INVALID',lambda:self.record(kind='evaluation',dataset_version='bad private version',samples=[]))
+        run=self.record(kind='evaluation',dataset_version='empty',samples=[{'query':'x','expected_ids':[]}])
+        result=self.read()['evaluations'][0]
+        self.assertIsNone(result['macro_recall']);self.assertEqual(result['sample_count'],0)
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.store.db.execute('DELETE FROM recall_observation_samples WHERE run_id=?',(run['run_id'],))
+        self.assertEqual(self.store.db.execute('PRAGMA foreign_key_check').fetchall(),[])

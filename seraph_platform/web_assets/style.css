@@ -51,3 +51,4 @@ fieldset{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}fie
   #view{overflow-wrap:anywhere}
 }
 @media(prefers-reduced-motion:reduce){#sidebar{transition:none}}
+.observability-graph{overflow-wrap:anywhere}.observability-graph details{margin:14px 0}.observability-graph summary{cursor:pointer}.observability-graph li{line-height:1.7;margin:8px 0}.observability-graph button{max-width:100%;white-space:normal}
