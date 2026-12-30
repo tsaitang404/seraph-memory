@@ -84,6 +84,22 @@ class QueryObserverTests(unittest.TestCase):
         self.assertIn('LIMIT_EXCEEDED',' '.join(logs.output))
         self.assertNotIn('SYNTHETIC_ALPHA',' '.join(logs.output))
 
+    def test_host_collection_resumes_at_next_utc_day_without_deleting_history(self):
+        from dataclasses import replace
+        self.credential=replace(self.credential,expires_at=3*86400)
+        service=self.service(record_query_observations=True)
+        with patch('seraph_platform.query_observer.MAX_TOOL_RUNS_PER_SCOPE',2):
+            self.query(service)
+            self.query(service,'NO_MATCH_OPAQUE_QUERY')
+            with self.assertLogs('seraph_platform.query_observer',level='WARNING'):
+                self.query(service)
+            self.f.clock.now=86400.0
+            self.assertEqual(self.query(service)['total'],1)
+        self.assertEqual(len(self.runs()),3)
+        self.assertEqual(self.read()['online_by_origin']['tool']['queries'],3)
+        self.assertEqual(self.read()['online_by_origin']['tool']['nonempty_rate']['value'],2/3)
+        self.assertEqual(self.f.store.db.execute('SELECT COUNT(*) FROM recall_observation_samples').fetchone()[0],3)
+
     def test_storage_failure_rolls_back_sample_and_preserves_query_response(self):
         service=self.service(record_query_observations=True)
         self.f.store.db.execute("CREATE TRIGGER synthetic_observation_failure BEFORE INSERT ON recall_observation_samples BEGIN SELECT RAISE(ABORT,'synthetic'); END")

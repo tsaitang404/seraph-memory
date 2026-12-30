@@ -9,9 +9,11 @@ import sqlite3
 
 from .core import PlatformError, Session, encode, fail, identifier
 
-# Historical observations are immutable. Stop optional collection at a
-# bounded scope size; regular search responses remain available.
+# Historical observations remain immutable. Bound tool ingestion per UTC day
+# rather than disabling a host forever when its lifetime total reaches a cap.
+# This bounds ingestion rate; it is not an automatic retention/deletion policy.
 MAX_TOOL_RUNS_PER_SCOPE = 10_000
+UTC_DAY_SECONDS = 86_400
 
 
 def record_result(service, credential, scope, *, layer, k, items):
@@ -24,12 +26,17 @@ def record_result(service, credential, scope, *, layer, k, items):
             # not borrow a caller's write grant or bypass a frozen scope.
             if service.maintenance._read(scope)['frozen']:
                 return False
-            # The scope index makes this count bounded by the hard ceiling.
-            # Serialize the count and insert within the writer transaction.
-            count = store.db.execute("SELECT COUNT(*) FROM recall_observation_runs WHERE scope_id=? AND origin='tool'",
-                                     (scope,)).fetchone()[0]
+            now = store.clock()
+            day_start = (now // UTC_DAY_SECONDS) * UTC_DAY_SECONDS
+            # Reuse the (scope,created_at,id) index, restrict to this UTC day,
+            # and stop counting at the budget. Never return the scope-wide
+            # quota state to a caller who may not see other principals' runs.
+            count = store.db.execute('''SELECT COUNT(*) FROM (
+                SELECT 1 FROM recall_observation_runs WHERE scope_id=? AND origin='tool'
+                AND created_at>=? AND created_at<? LIMIT ?)''',
+                (scope, day_start, day_start+UTC_DAY_SECONDS, MAX_TOOL_RUNS_PER_SCOPE)).fetchone()[0]
             if count >= MAX_TOOL_RUNS_PER_SCOPE:
-                fail('LIMIT_EXCEEDED', 'Query observation capacity reached.')
+                fail('LIMIT_EXCEEDED', 'Daily query observation capacity reached.')
             ids = list(dict.fromkeys(item['assertion_id'] for item in items))
             # The response was produced before this write transaction. Recheck
             # the whole result set against current caller-visible evidence; a
@@ -44,7 +51,7 @@ def record_result(service, credential, scope, *, layer, k, items):
                 (id,scope_id,principal_id,instance_id,kind,dataset_version,manifest_digest,
                  k,layer,created_at,operation_id,origin)
                 VALUES (?,?,?,NULL,'online',NULL,NULL,?,?,?,?,'tool')''',
-                (key, scope, credential.principal_id, k, layer, store.clock(), 'tool:'+key))
+                (key, scope, credential.principal_id, k, layer, now, 'tool:'+key))
             store.db.execute('INSERT INTO recall_observation_samples VALUES (?,?,0,NULL,?)',
                              (key, scope, encode(ids)))
         return True

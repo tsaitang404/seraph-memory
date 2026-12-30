@@ -88,6 +88,163 @@ class RecallObservationTests(PlatformCase):
         self.record(kind='evaluation',dataset_version='v1',samples=[{'query':'a','expected_ids':[self.alpha]}])
         self.record(kind='evaluation',dataset_version='v1',samples=[{'query':'b','expected_ids':[self.alpha]}])
 
+    def test_query_commitments_use_a_private_key_and_preserve_replay_after_reopen(self):
+        from seraph_platform.core import digest
+        args=dict(operation_id=self.op(),kind='evaluation',dataset_version='keyed-v1',
+                  samples=[{'query':'SYNTHETIC_ALPHA','expected_ids':[self.alpha]}])
+        first=self.record(**args)
+        row=self.store.db.execute('SELECT manifest_digest FROM recall_observation_runs WHERE id=?',
+                                 (first['run_id'],)).fetchone()
+        self.assertTrue(row[0].startswith('keyed-query/1:'))
+        self.assertNotEqual(row[0],digest(args['samples']))
+        key_path=self.path.with_name(self.path.name+'.observations')/'query.key'
+        self.assertEqual(key_path.stat().st_mode & 0o777,0o600)
+        self.assertEqual(key_path.parent.stat().st_mode & 0o777,0o700)
+        self.assertEqual(len(key_path.read_bytes()),32)
+        reopened=self.open_store()
+        self.assertEqual(record(reopened,self.agent,self.scope,instance_id=self.first,k=1,layer='L2',**args),first)
+        self.code('OPERATION_REUSED',lambda:self.record(**dict(args,
+            samples=[{'query':'SYNTHETIC_BETA','expected_ids':[self.alpha]}])))
+        self.code('DATASET_VERSION_CONFLICT',lambda:self.record(**dict(args,operation_id=self.op(),
+            samples=[{'query':'SYNTHETIC_BETA','expected_ids':[self.alpha]}])))
+
+    def test_missing_or_replaced_commitment_key_cannot_silently_reset_identity(self):
+        self.record()
+        key_path=self.path.with_name(self.path.name+'.observations')/'query.key'
+        key=key_path.read_bytes()
+        key_path.unlink()
+        self.code('OBSERVATION_KEY_UNAVAILABLE',lambda:self.record())
+        self.assertFalse(key_path.exists())
+        key_path.write_bytes(b'z'*32);key_path.chmod(0o600)
+        self.code('OBSERVATION_KEY_UNAVAILABLE',lambda:self.record())
+        key_path.write_bytes(key)
+        self.record()
+        key_path.chmod(0o644)
+        self.code('OBSERVATION_KEY_UNAVAILABLE',lambda:self.record())
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM recall_observation_runs').fetchone()[0],2)
+
+    def test_legacy_replay_and_dataset_commitments_remain_compatible_without_rewriting_history(self):
+        from seraph_platform.core import digest, encode
+        # Construct a receipt with the exact pre-keyed format; no real historical
+        # database is read or modified by this synthetic compatibility fixture.
+        operation=self.op()
+        samples=[{'query':'SYNTHETIC_ALPHA','expected_ids':[self.alpha]}]
+        payload=dict(kind='evaluation',samples=samples,instance_id=self.first,
+                     dataset_version='legacy-v1',k=1,layer='L2')
+        receipt=dict(run_id=self.op(),kind='evaluation',sample_count=1,recorded_at=self.clock())
+        def legacy_action():
+            self.store.db.execute('INSERT INTO recall_observation_runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
+                (receipt['run_id'],self.scope,self.agent.principal_id,self.first,'evaluation','legacy-v1',
+                 digest(samples),1,'L2',self.clock(),operation,'workbench'))
+            self.store.db.execute('INSERT INTO recall_observation_samples VALUES (?,?,?,?,?)',
+                (receipt['run_id'],self.scope,0,encode([self.alpha]),encode([self.alpha])))
+            return receipt
+        self.store._command(self.agent,self.scope,'write',operation,'recall.observation',payload,legacy_action)
+        before=[tuple(row) for row in self.store.db.execute('SELECT * FROM operations WHERE operation_id=?',(operation,))]
+        self.assertEqual(self.record(operation_id=operation,kind='evaluation',dataset_version='legacy-v1',samples=samples),receipt)
+        directory=self.path.with_name(self.path.name+'.observations')
+        self.assertFalse(directory.exists())
+        self.assertEqual(before,[tuple(row) for row in self.store.db.execute('SELECT * FROM operations WHERE operation_id=?',(operation,))])
+        current=self.record(kind='evaluation',dataset_version='legacy-v1',samples=samples)
+        manifest=self.store.db.execute('SELECT manifest_digest FROM recall_observation_runs WHERE id=?',(current['run_id'],)).fetchone()[0]
+        self.assertTrue(manifest.startswith('keyed-query/1:'))
+        self.assertEqual(self.store.db.execute('SELECT manifest_digest FROM recall_observation_runs WHERE id=?',
+            (receipt['run_id'],)).fetchone()[0],digest(samples))
+        self.code('DATASET_VERSION_CONFLICT',lambda:self.record(kind='evaluation',dataset_version='legacy-v1',
+            samples=[{'query':'SYNTHETIC_BETA','expected_ids':[self.alpha]}]))
+
+    def test_commitment_files_are_never_created_by_reads_or_denied_recorders(self):
+        directory=self.path.with_name(self.path.name+'.observations')
+        self.read()
+        self.assertFalse(directory.exists())
+        self.store.set_grants(self.admin,self.agent.principal_id,self.scope,['read'])
+        self.code('NOT_FOUND',lambda:self.record())
+        self.assertFalse(directory.exists())
+
+    def test_symlink_secret_and_unprotected_directory_are_rejected(self):
+        self.record()
+        directory=self.path.with_name(self.path.name+'.observations')
+        key_path=directory/'query.key'
+        original=key_path.read_bytes()
+        target=directory/'synthetic.key'
+        target.write_bytes(original);target.chmod(0o600)
+        key_path.unlink();key_path.symlink_to(target)
+        self.code('OBSERVATION_KEY_UNAVAILABLE',lambda:self.record())
+        key_path.unlink();key_path.write_bytes(original);key_path.chmod(0o600)
+        directory.chmod(0o755)
+        self.code('OBSERVATION_KEY_UNAVAILABLE',lambda:self.record())
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM recall_observation_runs').fetchone()[0],1)
+
+    def test_first_key_publication_failure_is_retryable_and_invalid_operations_create_nothing(self):
+        from unittest.mock import patch
+        directory=self.path.with_name(self.path.name+'.observations')
+        for operation in (None,'',' padded','x'*201):
+            self.code('INPUT_INVALID',lambda:self.record(operation_id=operation))
+        self.assertFalse(directory.exists())
+        with patch('seraph_platform.observation_privacy.os.fsync',side_effect=OSError('synthetic write failure')):
+            self.code('OBSERVATION_KEY_UNAVAILABLE',lambda:self.record())
+        self.assertEqual(list(directory.iterdir()),[])
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM recall_observation_runs').fetchone()[0],0)
+        self.record()
+        self.assertEqual(len((directory/'query.key').read_bytes()),32)
+
+    def test_separate_writer_connections_share_one_secret(self):
+        from concurrent.futures import ThreadPoolExecutor
+        other=self.open_store()
+        operations=[self.op(),self.op()]
+        def save(pair):
+            store,operation=pair
+            return record(store,self.agent,self.scope,kind='evaluation',instance_id=self.first,
+                samples=[{'query':'SYNTHETIC_ALPHA','expected_ids':[self.alpha]}],
+                dataset_version='concurrent-v1',operation_id=operation,k=1)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results=list(pool.map(save,zip([self.store,other],operations)))
+        self.assertEqual(len({row['run_id'] for row in results}),2)
+        manifests={row[0] for row in self.store.db.execute('SELECT manifest_digest FROM recall_observation_runs')}
+        self.assertEqual(len(manifests),1)
+        self.assertEqual(len(list((self.path.with_name(self.path.name+'.observations')).iterdir())),1)
+
+    def test_frozen_restore_reports_external_key_then_original_key_resumes_recording(self):
+        import shutil
+        from seraph_platform import PlatformStore, PlatformError
+        from seraph_platform.maintenance import ScopeMaintenance
+        from seraph_platform.frozen_export import FrozenExport, DB
+        from seraph_platform.frozen_restore import FrozenRestore
+        first=self.record()
+        maintenance=ScopeMaintenance(self.store)
+        expected={}
+        for scope in (self.scope,self.private):
+            expected[scope]=maintenance.configure(self.admin,scope,frozen=True,expected_revision=0,
+                reason='Synthetic observation snapshot',operation_id=self.op())['revision']
+        bundle=self.path.parent/'observation-export'
+        sealed=FrozenExport(self.store).create(self.admin,output_dir=bundle,
+            expected_maintenance_revisions=expected,export_id='observation-fixture')
+        dependency=sealed['recovery_dependencies']['query_observations']
+        self.assertEqual(dependency['keyed_runs'],1)
+        self.assertTrue(dependency['required_before_new_recording'])
+        self.assertFalse(dependency['private_key_included'])
+        target=self.path.parent/'observation-restored'
+        restored=FrozenRestore().restore(bundle=bundle,output_dir=target,
+            restore_id='observation-restore-fixture',confirm_restore=True)
+        self.assertEqual(restored['recovery_dependencies']['query_observations'],dependency)
+        from contextlib import closing
+        with closing(PlatformStore(target/DB,clock=self.clock)) as store:
+            self.assertEqual(snapshot(store,self.agent,self.scope)['recall_observations']['online']['queries'],1)
+            ScopeMaintenance(store).configure(self.admin,self.scope,frozen=False,expected_revision=1,
+                reason='Synthetic manual resume',operation_id=self.op())
+            args=dict(kind='online',samples=[{'query':'SYNTHETIC_ALPHA'}],instance_id=self.first,k=1,operation_id=self.op())
+            with self.assertRaises(PlatformError) as caught:
+                record(store,self.agent,self.scope,**args)
+            self.assertEqual(caught.exception.code,'OBSERVATION_KEY_UNAVAILABLE')
+            # Model the existing operator boundary explicitly: restore the
+            # separately backed-up original secret, never generate a new one.
+            shutil.copytree(self.path.with_name(self.path.name+'.observations'),
+                            (target/DB).with_name(DB+'.observations'))
+            second=record(store,self.agent,self.scope,**args)
+            self.assertNotEqual(second['run_id'],first['run_id'])
+            self.assertNotIn('_observation_key_id',second)
+            self.assertEqual(snapshot(store,self.agent,self.scope)['recall_observations']['online']['queries'],2)
+
     def test_feedback_denominator_and_half_open_periods(self):
         first=self.record();start=self.clock()
         self.clock.now+=10

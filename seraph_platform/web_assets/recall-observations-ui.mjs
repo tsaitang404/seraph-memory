@@ -27,9 +27,9 @@ export function renderRecallObservations({data,element:e,card,button,active,requ
  }
  const definition=e('details');definition.append(e('summary','指标定义与覆盖范围'),
   e('p','每条查询先取当前授权范围内真实词法排序的前 K 个去重知识 ID，命中标注数除以有权访问的应召回知识数，再对非空标注查询取宏平均。L3 标注只纳入评测时已接受的知识；不会用查询命中或当前召回资格反向缩小标注分母。各评测批次、K、层及版本分别展示；无结果率不能替代召回率。'),
-  e('p','线上分母是已记录查询操作数。工具流量仅包括开启主机采集的 memory_search 首屏成功调用；翻页和失败不计，重复执行首屏各计一次。未采集主机、语义/混合及旧版接口暂无统计；每空间工具记录达到 10000 次后采集停止，检索仍正常，查询次数与比例可能缺失，需查看主机 LIMIT_EXCEEDED 告警。有用反馈率＝有用反馈查询数÷有反馈查询数；反馈覆盖率＝有反馈查询数÷已记录查询数。未反馈不作为负反馈。切换实例按记录时明确选择的实例筛选；未选择的记录为未归属。查询记录仅自己或管理员可见，读取时再次检查实例归属及全部证据权限。'));panel.append(definition);
+  e('p','线上分母是已记录查询操作数。工具流量仅包括开启主机采集的 memory_search 首屏成功调用；翻页和失败不计，重复执行首屏各计一次。未采集主机、语义/混合及旧版接口暂无统计；每空间工具记录在每个 UTC 日最多采集 10000 次；当日用尽后暂停，下一 UTC 日自动恢复。历史记录保留，不自动清理。检索仍正常，查询次数与比例可能缺失，需查看主机 LIMIT_EXCEEDED 告警。有用反馈率＝有用反馈查询数÷有反馈查询数；反馈覆盖率＝有反馈查询数÷已记录查询数。未反馈不作为负反馈。切换实例按记录时明确选择的实例筛选；未选择的记录为未归属。查询记录仅自己或管理员可见，读取时再次检查实例归属及全部证据权限。'));panel.append(definition);
  const controls=e('details');controls.append(e('summary','执行并记录查询 / 标注评测'));panel.append(controls);
- controls.append(e('p','点击后执行真实词法检索并新增元数据记录，需要写权限。查询原文只用于本次执行，成功后清空；为去重及检测评测集变更，会保留输入的摘要指纹。标注格式为 JSON 数组，每项包含 query 与 expected_ids（应召回知识 UUID 数组）。版本内容变化时请更换版本号。'));
+ controls.append(e('p','点击后执行真实词法检索并新增元数据记录，需要写权限。查询原文只用于本次执行，成功后清空；为去重及检测评测集变更，新记录仅保留使用独立私有密钥计算的校验值。旧记录保持原样。标注格式为 JSON 数组，每项包含 query 与 expected_ids（应召回知识 UUID 数组）。版本内容变化时请更换版本号。'));
  const field=(label,tag='input')=>{const l=e('label',label),n=e(tag);n.setAttribute('aria-label',label);l.append(n);controls.append(l);return n;};
  const kind=field('记录类型','select');for(const [value,label] of [['online','单条查询样本'],['evaluation','标注评测']]){const o=e('option',label);o.value=value;kind.append(o);}kind.value='online';
  const layer=field('评测知识层','select');for(const value of ['L2','L3']){const o=e('option',value);o.value=value;layer.append(o);}layer.value='L2';

@@ -9,7 +9,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 
-from .core import digest, encode, fail, identifier
+from .core import digest, encode, fail, identifier, text
 from .observability_quality import visible_candidate_ids
 from .privacy import credential_like, credential_like_json
 from .retrieval import Retrieval
@@ -71,6 +71,10 @@ def _rank(store, session, scope, query, layer, k, visible):
 
 def record(store, session, scope, *, kind, samples, operation_id, instance_id=None,
            dataset_version=None, k=20, layer='L2'):
+    # Validate before any filesystem effects, following the native command rule.
+    if not isinstance(operation_id, str) or operation_id != operation_id.strip():
+        fail('INPUT_INVALID', 'Operation ID must not contain surrounding whitespace.')
+    text(operation_id, 'operation_id')
     if kind not in ('evaluation', 'online') or type(k) is not int or not 1 <= k <= 100 or layer not in ('L2', 'L3'):
         fail('INPUT_INVALID', 'Invalid observation kind, layer or K.')
     if not isinstance(samples, list) or not 1 <= len(samples) <= MAX_SAMPLES or (kind == 'online' and len(samples) != 1):
@@ -93,7 +97,8 @@ def record(store, session, scope, *, kind, samples, operation_id, instance_id=No
                 not isinstance(aid, str) or not re.fullmatch(r'[0-9a-f-]{36}', aid) for aid in expected)):
             fail('INPUT_INVALID', 'Use at most 100 assertion UUIDs as labels.')
         cleaned.append({'query': query, 'expected_ids': sorted(set(expected)) if expected is not None else None})
-    manifest = digest(cleaned) if kind == 'evaluation' else None
+    manifest = None
+    key_id = None
     payload = dict(kind=kind, samples=cleaned, instance_id=instance_id, dataset_version=dataset_version, k=k, layer=layer)
 
     def action():
@@ -106,7 +111,10 @@ def record(store, session, scope, *, kind, samples, operation_id, instance_id=No
             prior = store.db.execute('''SELECT manifest_digest FROM recall_observation_runs
                 WHERE scope_id=? AND principal_id=? AND instance_id IS ? AND dataset_version=? LIMIT 1''',
                 (scope, session.principal_id, instance_id, dataset_version)).fetchone()
-            if prior and prior[0] != manifest:
+            # Pre-keyed immutable records remain readable. Comparing an old
+            # commitment creates no new unkeyed query fingerprint.
+            expected_manifest = manifest if prior and prior[0].startswith('keyed-query/1:') else digest(cleaned)
+            if prior and prior[0] != expected_manifest:
                 fail('DATASET_VERSION_CONFLICT', 'Labels or queries changed; use a new dataset version.')
         key = identifier()
         store.db.execute('INSERT INTO recall_observation_runs VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
@@ -121,17 +129,33 @@ def record(store, session, scope, *, kind, samples, operation_id, instance_id=No
             ranked = _rank(store, session, scope, sample['query'], layer, k, visible)
             store.db.execute('INSERT INTO recall_observation_samples VALUES (?,?,?,?,?)',
                 (key, scope, ordinal, encode(expected) if expected is not None else None, encode(ranked)))
-        # No raw query text, input labels or knowledge body in the receipt;
-        # the command's request fingerprint and evaluation manifest are retained.
-        return {'run_id': key, 'kind': kind, 'sample_count': len(cleaned), 'recorded_at': store.clock()}
+        # The private receipt marker binds the external secret to this database.
+        # Neither the marker nor the query commitment is sent to the browser.
+        return {'run_id': key, 'kind': kind, 'sample_count': len(cleaned), 'recorded_at': store.clock(),
+                '_observation_key_id': key_id}
 
     with store.transaction():
         if store._depth != 1:
             fail('OBSERVATION_CONTEXT', 'Record observations outside an existing transaction.')
-        # A replay still rechecks instance authority; immutable metadata receipts
-        # contain no old sample results. _command fingerprints inputs, not bodies.
         _instance(store, session, scope, instance_id)
-        return store._command(session, scope, 'write', operation_id, 'recall.observation', payload, action)
+        principal = store._authorize(session, scope, 'write', _fresh=True)
+        # Preserve exact pre-keyed retries without adding/replacing their receipt.
+        # A different payload still reaches the native OPERATION_REUSED guard.
+        prior = store.db.execute('''SELECT input_digest,result_json FROM operations
+            WHERE workspace_id=? AND principal_id=? AND operation_id=?''',
+            (principal['workspace_id'], session.principal_id, operation_id)).fetchone() if isinstance(operation_id, str) else None
+        if prior and '_observation_key_id' not in json.loads(prior['result_json']) and prior['input_digest'] == digest(
+                dict(kind='recall.observation', scope_id=scope, payload=payload)):
+            return store._command(session, scope, 'write', operation_id, 'recall.observation', payload, action)
+        from .observation_privacy import load_key, commitment
+        secret, key_id = load_key(store)
+        def commit(purpose):
+            return commitment(secret, principal_id=session.principal_id, scope_id=scope,
+                              instance_id=instance_id, purpose=purpose, value=cleaned)
+        manifest = commit('dataset') if kind == 'evaluation' else None
+        private_payload = dict(payload, samples=commit('command'))
+        result = store._command(session, scope, 'write', operation_id, 'recall.observation', private_payload, action)
+        return {key: value for key, value in result.items() if key != '_observation_key_id'}
 
 
 def feedback(store, session, scope, *, run_id, useful, operation_id):
@@ -258,4 +282,4 @@ def snapshot(store, session, scope, ids, sources, allowed_instances, *, instance
                 for row in online if previous <= row['as_of'] < start]) if previous is not None and previous_unavailable is None else None,
             'previous_unavailable': previous_unavailable,
             'evaluations': [row for row in evaluations if in_period(row)],
-            'definition': 'Recorded lexical observations only. Workbench samples and host-opted-in successful first-page memory_search tool calls are counted separately by origin. Pagination and failed calls are excluded; each repeated first-page invocation is a new query. Tool calls have no inferred instance. Uninstrumented hosts, semantic, hybrid and legacy calls are not measured. Tool collection stops at 10000 recorded tool operations per scope, after which search continues but query counts and rates are incomplete; check host warning logs for LIMIT_EXCEEDED. Current caller or administrator; current instance ownership and full retained source visibility are rechecked. Online rates use unique recorded operations, with useful votes divided by feedback-bearing queries and feedback coverage separate. Each evaluation run computes the macro average of per-query top-K stable-ID hits divided by its authorized labelled expected set, excluding empty sets. K, layer, dataset version, sample size and missing IDs stay separate per run; unlabelled online nonempty rate is not Recall@K. Queries and knowledge bodies are never retained. Unselected observations have no inferred instance ownership; explicit instance selectors describe the recording operation, not an inferred runtime origin.'}
+            'definition': 'Recorded lexical observations only. Workbench samples and host-opted-in successful first-page memory_search tool calls are counted separately by origin. Pagination and failed calls are excluded; each repeated first-page invocation is a new query. Tool calls have no inferred instance. Uninstrumented hosts, semantic, hybrid and legacy calls are not measured. Tool collection is limited to 10000 tool operations per scope per UTC day; it pauses after the daily budget and resumes on the next UTC day without deleting immutable history. This bounds ingestion rate, not total retention size. Search continues and recorded query counts/rates may be incomplete; check host warning logs for LIMIT_EXCEEDED. Current caller or administrator; current instance ownership and full retained source visibility are rechecked. Online rates use unique recorded operations, with useful votes divided by feedback-bearing queries and feedback coverage separate. Each evaluation run computes the macro average of per-query top-K stable-ID hits divided by its authorized labelled expected set, excluding empty sets. K, layer, dataset version, sample size and missing IDs stay separate per run; unlabelled online nonempty rate is not Recall@K. Queries and knowledge bodies are never retained. Unselected observations have no inferred instance ownership; explicit instance selectors describe the recording operation, not an inferred runtime origin.'}
