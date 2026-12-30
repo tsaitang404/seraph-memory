@@ -218,6 +218,23 @@ class WebsiteTests(unittest.TestCase):
         cookie=headers['Set-Cookie'];self.assertIn('Secure',cookie);self.assertIn('HttpOnly',cookie);self.assertIn('SameSite=Strict',cookie)
         token=cookie.split(';')[0].split('=',1)[1];status,body,_=self.request('/api/session',token=token);self.assertEqual(status,200)
         return token,json.loads(body)['csrf']
+    def test_observability_http_scope_and_empty_period(self):
+        from seraph_platform.cache import MemoryCache
+        MemoryCache(self.store).create(self.owner,self.scope,name='fixture/OBS.md',content='synthetic content',
+            auto_compress=False,operation_id='obs-cache')
+        token,_=self.login()
+        self.assertEqual(self.request('/api/observability?scope='+self.scope)[0],401)
+        status,body,_=self.request('/api/observability?scope='+self.scope,token=token)
+        self.assertEqual(status,200)
+        result=json.loads(body)
+        self.assertEqual(result['summary']['source_change_events'],1)
+        self.assertNotIn('synthetic content',body.decode())
+        self.assertEqual(self.request('/api/observability?scope='+self.other,token=token)[0],401)
+        status,body,_=self.request('/api/observability?scope='+self.scope+'&start=9999999999',token=token)
+        self.assertEqual(status,200)
+        self.assertEqual(json.loads(body)['summary']['source_change_events'],0)
+        self.assertEqual(self.request('/api/observability?scope='+self.scope+'&start=bogus',token=token)[0],400)
+
     def test_authenticated_withdrawal_preview_and_apply(self):
         source=self.store.record_source(self.owner,self.scope,system='fixture',external_id='withdrawal',content='Fictional evidence',operation_id='withdrawal-source')
         claim=self.store.create_assertion(self.owner,self.scope,body={'text':'Fictional knowledge'},source_id=source['source_id'],source_revision=1,operation_id='withdrawal-claim')['assertion_id']

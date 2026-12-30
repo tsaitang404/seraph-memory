@@ -122,6 +122,16 @@ def website(service,accounts,*,origin,port=0,oauth=None,upstream_authorization=N
                     items.sort(key=lambda item:(item['name'].casefold(),item['id']))
                     return self.reply(200,{'username':identity['username'],'items':items})
                 if path=='/api/tools':return self.reply(200,{'tools':service.descriptors()})
+                if path=='/api/observability':
+                    from .observability import snapshot
+                    params=parse_qs(urlsplit(self.path).query)
+                    scope=params.get('scope',[''])[0]
+                    if scope not in identity['scope_ids']:raise LoginError('Scope unavailable')
+                    def boundary(key):
+                        value=params.get(key,[None])[0]
+                        return None if value is None else float(value)
+                    return self.reply(200,snapshot(service.store,Session(identity['principal_id']),scope,
+                        instance_id=params.get('instance',[None])[0],start=boundary('start'),end=boundary('end')))
                 if path=='/api/overview':
                     scopes=[]
                     for scope in identity['scope_ids']:
