@@ -3,6 +3,8 @@
 An instance binding describes the current projection; it does not attest that
 historical source changes were performed by that instance.
 """
+from datetime import datetime, timezone
+
 from .core import fail
 from .source_blocks import blocked
 
@@ -18,6 +20,9 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
         fail('INPUT_INVALID', 'Time boundaries must be Unix seconds.')
     if start is not None and end is not None and start >= end:
         fail('INPUT_INVALID', 'Time interval must be increasing.')
+    if start is not None and end is not None and end - start > 366 * 86400:
+        fail('INPUT_INVALID', 'Time interval exceeds 366 days.')
+    previous_start = start - (end - start) if start is not None and end is not None else None
     if instance_id is not None and (not isinstance(instance_id, str) or not instance_id or len(instance_id) > 128):
         fail('INPUT_INVALID', 'Invalid instance ID.')
     with store.transaction():
@@ -51,6 +56,8 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
         items = []
         changes = []
         linked = set()
+        previous_versions = set()
+        previous_file_events = set()
         for cache in caches:
             cid = cache['id']
             if (instance_id is not None and cid not in selected) or (cid in owners and cid not in selected):
@@ -75,6 +82,9 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
             prev = None
             for row in ordered:
                 timestamp = row['recorded_at']
+                if previous_start is not None and previous_start <= timestamp < start:
+                    previous_versions.add((cache['source_id'], row['source_revision']))
+                    previous_file_events.add((cid, row['source_revision']))
                 if (start is None or timestamp >= start) and (end is None or timestamp < end):
                     delta = (row['characters'] if row['source_revision'] == 1 else
                              row['characters'] - prev['characters'] if prev and prev['source_revision'] == row['source_revision'] - 1 else None)
@@ -162,6 +172,23 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
             else:
                 confidence['from_0_8_to_1'] += 1
         changes.sort(key=lambda row: (row['at'], row['cache_id'], row['source_revision']))
+        trend = None
+        comparison = None
+        if previous_start is not None:
+            days = {}
+            for change in changes:
+                day = datetime.fromtimestamp(change['at'], timezone.utc).date().isoformat()
+                bucket = days.setdefault(day, {'file_events': 0, 'source_versions': set()})
+                bucket['file_events'] += 1
+                bucket['source_versions'].add((change['source_id'], change['source_revision']))
+            trend = [{'day_utc': day, 'file_events': value['file_events'],
+                      'distinct_source_versions': len(value['source_versions'])}
+                     for day, value in sorted(days.items())]
+            comparison = {'previous_start': previous_start, 'previous_end': start,
+                          'previous_file_events': len(previous_file_events),
+                          'previous_distinct_source_versions': len(previous_versions),
+                          'file_event_count_delta': len(changes) - len(previous_file_events),
+                          'source_version_count_delta': len(linked) - len(previous_versions)}
         return {'scope_id': scope_id, 'instance_id': instance_id,
                 'available_instances': sorted(allowed_instances),
                 'period': {'start': start, 'end': end},
@@ -170,6 +197,7 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
                             'distinct_source_versions': len(linked), 'distinct_l2_candidates': len(assertion_ids),
                             'extraction_jobs': len(extraction_jobs),
                             'extraction_claim_candidates': len(job_candidates)},
+                'source_trend_utc': trend, 'source_period_comparison': comparison,
                 'files': items, 'source_changes': changes, 'l2_candidate_ids': sorted(assertion_ids),
                 'extraction_jobs': extraction_jobs,
                 'extraction_note': 'Jobs show current state and cumulative attempts; individual retry durations are unavailable.',

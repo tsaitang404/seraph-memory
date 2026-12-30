@@ -76,6 +76,33 @@ class ObservabilityTests(PlatformCase):
         self.assertEqual(snapshot(self.store,self.agent,self.scope,instance_id=first['id'],start=1e9)['summary']['source_change_events'],0)
         self.assertEqual(snapshot(self.store,self.admin,self.scope,instance_id=first['id'])['files'][0]['current_cache_revision'],3)
 
+    def test_utc_trend_and_prior_period_share_instance_visibility(self):
+        first = HermesInstances(self.store).register(self.admin,self.scope,profile_id='first',home='/synthetic/first',
+            principal_id=self.agent.principal_id,operation_id=self.op())
+        second = HermesInstances(self.store).register(self.admin,self.scope,profile_id='second',home='/synthetic/second',
+            principal_id=self.worker.principal_id,operation_id=self.op())
+        cache = MemoryCache(self.store)
+        common = cache.create(self.admin,self.scope,name='common',content='a',auto_compress=False,operation_id=self.op())['cache_id']
+        hidden = cache.create(self.admin,self.scope,name='hidden',content='b',auto_compress=False,operation_id=self.op())['cache_id']
+        self.bind(common,first,'trend-first'); self.bind(common,second,'trend-second')
+        self.bind(hidden,second,'trend-hidden')
+        self.clock.now = 86400.0
+        cache.write(self.admin,self.scope,common,content='abc',expected_revision=1,reason='fixture',operation_id=self.op())
+        cache.write(self.admin,self.scope,hidden,content='bc',expected_revision=1,reason='fixture',operation_id=self.op())
+        self.clock.now = 172800.0
+        cache.write(self.admin,self.scope,common,content='abcd',expected_revision=2,reason='fixture',operation_id=self.op())
+        one = snapshot(self.store,self.agent,self.scope,instance_id=first['id'],start=86400,end=172800)
+        self.assertEqual(one['source_trend_utc'],[{'day_utc':'1970-01-02','file_events':1,'distinct_source_versions':1}])
+        self.assertEqual(one['source_period_comparison']['previous_file_events'],1)
+        self.assertEqual(one['source_period_comparison']['file_event_count_delta'],0)
+        self.assertEqual(one['summary']['source_change_events'],1)
+        self.assertNotIn(hidden,str(one))
+        self.assertEqual(snapshot(self.store,self.admin,self.scope,start=86400,end=172800)['source_period_comparison']['file_event_count_delta'],0)
+        self.assertEqual(snapshot(self.store,self.worker,self.scope,instance_id=second['id'],start=86400,end=172800)['source_trend_utc'][0]['file_events'],2)
+        self.assertIsNone(snapshot(self.store,self.agent,self.scope,instance_id=first['id'])['source_period_comparison'])
+        with self.assertRaises(PlatformError):
+            snapshot(self.store,self.agent,self.scope,instance_id=first['id'],start=0,end=367*86400)
+
     def test_current_review_requires_complete_visible_evidence_and_current_revision(self):
         first = HermesInstances(self.store).register(self.admin,self.scope,profile_id='first',home='/synthetic/first',
             principal_id=self.agent.principal_id,operation_id=self.op())
