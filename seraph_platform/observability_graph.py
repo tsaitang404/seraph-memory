@@ -51,8 +51,6 @@ def _changes(before, after):
 
 def snapshot(store, scope_id, candidate_ids, source_versions, *, start=None, end=None):
     ids = visible_candidate_ids(store, scope_id, candidate_ids, source_versions)
-    if len(ids) > MAX_IDS:
-        fail('LIMIT_EXCEEDED', 'Narrow the source cohort for graph history.')
     now = store.clock()
     events, entity_ids, assertions, acceptances = [], set(), {}, {}
 
@@ -71,6 +69,12 @@ def snapshot(store, scope_id, candidate_ids, source_versions, *, start=None, end
         # or derive removals/acceptance counts from a protected body.
         if any(credential_like_json(json.loads(row['body_json']), row['body_json']) for row in revisions):
             continue
+        # Text-only candidates never consume the graph relation budget. Keep
+        # histories that once had a relation so later removals remain visible.
+        if not any(_relation(row) for row in revisions):
+            continue
+        if len(assertions) >= MAX_IDS:
+            fail('LIMIT_EXCEEDED', 'Narrow the source cohort for graph history.')
         assertions[aid] = revisions
         previous = None
         by_revision = {}

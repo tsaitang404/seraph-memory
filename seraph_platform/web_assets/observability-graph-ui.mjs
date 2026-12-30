@@ -6,6 +6,7 @@ const type=value=>value??'未记录类型';
 
 export function renderGraphChanges({graph,element:e,card,button,active}){
  if(!graph)return;
+ if(graph.unavailable){card('图谱变化记录','可见关系或留存历史超过图谱读取上限，暂无统计；其他面板仍可查看。');return;}
  const panel=card('图谱变化记录','当前授权证据完整可见的留存结构。L2 为候选版本，L3 为当时接受状态指向的版本；历史召回资格暂无数据。');
  panel.classList.add('observability-graph');
  const end=graph.snapshots?.end;

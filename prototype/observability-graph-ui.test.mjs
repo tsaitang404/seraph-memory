@@ -9,6 +9,9 @@ const e=(tag,text)=>new Node(tag,text),walk=n=>[n,...n.children.flatMap(walk)],t
 const layer=()=>({node_count:0,edge_count:0,nodes:[],edges:[],node_type_counts:[],relation_type_counts:[]});
 function graph(){return {events:[],event_counts:[],type_event_counts:[],snapshots:{start:null,end:{as_of:1000,exclusive:false,layers:{L2:layer(),L3:layer()}}},difference:null};}
 function render(value){let active=true;const host=e('main');renderGraphChanges({graph:value,element:e,card:(title,description)=>{const c=e('section');c.append(e('h2',title),e('p',description));host.append(c);return c;},button:(title,click)=>Object.assign(e('button',title),{click}),active:()=>active});return {host,close(){active=false;}};}
+test('bounded graph has an explicit unavailable state',()=>{
+ const {host}=render({unavailable:'too_much_graph_history'});assert.match(text(host),/暂无统计/);assert.doesNotMatch(text(host),/期末节点 0/);
+});
 test('empty retained inventory has no fabricated starting point or recall result',()=>{
  const {host}=render(graph());assert.match(text(host),/期末节点 0 · 关系 0/);assert.match(text(host),/暂无净增与增删差异/);assert.match(text(host),/暂无可见图谱变化/);assert.match(text(host),/历史召回资格暂无数据/);assert.doesNotMatch(text(host),/100%|已完成合并/);
 });

@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from .core import fail
 
 MAX_VISIBLE_CANDIDATES = 5000
+MAX_HISTORY_CANDIDATES = 500
 
 
 def confidence_trend(store, scope_id, candidate_ids, source_versions, *, start, end):
@@ -19,7 +20,7 @@ def confidence_trend(store, scope_id, candidate_ids, source_versions, *, start, 
     if stop <= start:
         return []
     ids = visible_candidate_ids(store, scope_id, candidate_ids, source_versions)
-    if len(ids) > 500:
+    if len(ids) > MAX_HISTORY_CANDIDATES:
         fail('LIMIT_EXCEEDED', 'Narrow the source cohort for confidence trend.')
     histories = []
     for aid in sorted(ids):
@@ -131,7 +132,7 @@ def recall_coverage(store, session, scope_id, candidate_ids, source_versions, *,
                 'unavailable_reason': 'Historical recall admission is not recorded for the selected period.'}
     from .retrieval import Retrieval
     ids = visible_candidate_ids(store, scope_id, candidate_ids, source_versions)
-    if len(ids) > 500:
+    if len(ids) > MAX_HISTORY_CANDIDATES:
         fail('LIMIT_EXCEEDED', 'Narrow the source cohort for recall coverage.')
     retrieval = Retrieval(store)
     layers = {}

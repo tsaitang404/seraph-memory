@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import {createPluginManifestReader} from '../seraph_platform/web_assets/plugin-contributions.mjs';
 import {renderRecoveryStatus} from '../seraph_platform/web_assets/recovery-ui.mjs';
 import {renderGraphChanges} from '../seraph_platform/web_assets/observability-graph-ui.mjs';
+import {renderSourceLineage} from '../seraph_platform/web_assets/observability-lineage-ui.mjs';
 import {renderRecallObservations} from '../seraph_platform/web_assets/recall-observations-ui.mjs';
 import {createScopeSession,savedScope,saveScope} from '../seraph_platform/web_assets/scope-session.mjs';
 class Node {
@@ -27,7 +28,7 @@ function harness({saved=null,empty=false,deferA=false,blockedStorage=false,rever
  const storage=new Map(saved?[['seraph.selected-scope/fixture',saved]]:[]),bindings=[],sent=[];let resolveA,resolveRecovery,resolvePlugins,resolveObservation,pluginDeferredIssued=false,observationDeferredIssued=false;
  const window={addEventListener(){},scrollTo(){}};Object.defineProperty(window,'sessionStorage',{get(){if(blockedStorage)throw Error('blocked');return {getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)};}});
  function factory(type){return deps=>{const binding={type,deps,manifests:null};bindings.push(binding);return {clear(){binding.manifests=null;},deactivate(){},setPluginManifests(items){binding.manifests=structuredClone(items);},async renderCaches(){const value=await deps.call('memory_cache_list');for(const row of value.items)deps.view.append(new Node('p',row.name));},async render(){},async renderSkills(){}};};}
- const globals={matchMedia:()=>({matches:false,addEventListener(){}}),document:{body:new Node('body'),addEventListener(){},querySelector:get,querySelectorAll:selector=>selector==='[data-page]'?walk(nav).filter(n=>n.dataset.page):walk(nav).filter(n=>n.dataset.pluginPage),createElement:(tag)=>new Node(tag)},window,location:{hash:overview?'#overview':'#caches'},crypto:{randomUUID:()=> 'fixture-operation'},createScopeSession,savedScope,saveScope,renderRecoveryStatus,renderGraphChanges,renderRecallObservations,createPluginManifestReader,
+ const globals={matchMedia:()=>({matches:false,addEventListener(){}}),document:{body:new Node('body'),addEventListener(){},querySelector:get,querySelectorAll:selector=>selector==='[data-page]'?walk(nav).filter(n=>n.dataset.page):walk(nav).filter(n=>n.dataset.pluginPage),createElement:(tag)=>new Node(tag)},window,location:{hash:overview?'#overview':'#caches'},crypto:{randomUUID:()=> 'fixture-operation'},createScopeSession,savedScope,saveScope,renderRecoveryStatus,renderGraphChanges,renderSourceLineage,renderRecallObservations,createPluginManifestReader,
   fetch:async(path,options={})=>{const body=options.body?JSON.parse(options.body):undefined;sent.push({path,body});let value;
    if(path==='/api/session')value={username:'fixture',scope_ids:['a','b'],csrf:'synthetic-csrf'};
    else if(path==='/api/scopes')value={username:'fixture',items:empty?[]:(reverseList?[{id:'b',name:'空间 B'},{id:'a',name:'空间 A',recovery_required:recoveryA}]:[{id:'a',name:'空间 A',recovery_required:recoveryA},{id:'b',name:'空间 B'}])};

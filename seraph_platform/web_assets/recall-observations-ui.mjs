@@ -4,7 +4,7 @@ const stamp=at=>new Date(at*1000).toISOString();
 export function renderRecallObservations({data,element:e,card,button,active,request,scopeId,instanceId}){
  if(!data)return;
  if(data.unavailable){const panel=card('召回评测与查询样本','当前时间范围内的样本太多，暂无法汇总；请缩短时间范围。');panel.append(e('p','暂无统计，不代表没有查询或评测。'));return;}
- const panel=card('召回评测与查询样本','统计工作台样本与主机明确开启采集的 MCP/API 首屏词法查询，两类分列；不保存查询原文或知识正文。');
+ const panel=card('召回评测与查询样本','统计工作台样本与主机明确开启采集的 MCP/API 首屏查询（词法、语义、混合），两类分列；不保存查询原文或知识正文。');
  const online=data.online;
  for(const [origin,label] of [['workbench','工作台样本'],['tool','工具流量（未归属实例）']]){
   const row=data.online_by_origin?.[origin];
@@ -27,7 +27,7 @@ export function renderRecallObservations({data,element:e,card,button,active,requ
  }
  const definition=e('details');definition.append(e('summary','指标定义与覆盖范围'),
   e('p','每条查询先取当前授权范围内真实词法排序的前 K 个去重知识 ID，命中标注数除以有权访问的应召回知识数，再对非空标注查询取宏平均。L3 标注只纳入评测时已接受的知识；不会用查询命中或当前召回资格反向缩小标注分母。各评测批次、K、层及版本分别展示；无结果率不能替代召回率。'),
-  e('p','线上分母是已记录查询操作数。工具流量仅包括开启主机采集的 memory_search 首屏成功调用；翻页和失败不计，重复执行首屏各计一次。未采集主机、语义/混合及旧版接口暂无统计；每空间工具记录在每个 UTC 日最多采集 10000 次；当日用尽后暂停，下一 UTC 日自动恢复。历史记录保留，不自动清理。检索仍正常，查询次数与比例可能缺失，需查看主机 LIMIT_EXCEEDED 告警。有用反馈率＝有用反馈查询数÷有反馈查询数；反馈覆盖率＝有反馈查询数÷已记录查询数。未反馈不作为负反馈。切换实例按记录时明确选择的实例筛选；未选择的记录为未归属。查询记录仅自己或管理员可见，读取时再次检查实例归属及全部证据权限。'));panel.append(definition);
+  e('p','线上分母是已记录查询操作数。工具流量合并统计开启主机采集的 memory_search、memory_semantic_search 和 memory_hybrid_search 首屏成功调用；混合检索内部排序不重复计数。翻页和失败不计，重复执行首屏各计一次。未采集主机及旧版接口暂无统计；每空间工具记录在每个 UTC 日最多采集 10000 次；当日用尽后暂停，下一 UTC 日自动恢复。历史记录保留，不自动清理。检索仍正常，查询次数与比例可能缺失，需查看主机 LIMIT_EXCEEDED 告警。有用反馈率＝有用反馈查询数÷有反馈查询数；反馈覆盖率＝有反馈查询数÷已记录查询数。未反馈不作为负反馈。切换实例按记录时明确选择的实例筛选；未选择的记录为未归属。查询记录仅自己或管理员可见，读取时再次检查实例归属及全部证据权限。'));panel.append(definition);
  const controls=e('details');controls.append(e('summary','执行并记录查询 / 标注评测'));panel.append(controls);
  controls.append(e('p','点击后执行真实词法检索并新增元数据记录，需要写权限。查询原文只用于本次执行，成功后清空；为去重及检测评测集变更，新记录仅保留使用独立私有密钥计算的校验值。旧记录保持原样。标注格式为 JSON 数组，每项包含 query 与 expected_ids（应召回知识 UUID 数组）。版本内容变化时请更换版本号。'));
  const field=(label,tag='input')=>{const l=e('label',label),n=e(tag);n.setAttribute('aria-label',label);l.append(n);controls.append(l);return n;};

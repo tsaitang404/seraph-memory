@@ -20,7 +20,7 @@ function render(value=data(),request=async()=>({run_id:'run',sample_count:1})){
 }
 test('empty metrics stay unavailable and explicitly unmeasured',()=>{
  const f=render();assert.match(text(f.host),/未评测/);assert.match(text(f.host),/暂无数据/);
- assert.match(text(f.host),/主机明确开启采集的 MCP\/API 首屏词法查询/);assert.doesNotMatch(text(f.host),/100.0%/);
+ assert.match(text(f.host),/主机明确开启采集的 MCP\/API 首屏查询（词法、语义、混合）/);assert.doesNotMatch(text(f.host),/100.0%/);
  assert.match(text(f.host),/下一 UTC 日自动恢复/);assert.match(text(f.host),/不自动清理/);
  assert.match(text(f.host),/独立私有密钥计算的校验值/);
 });

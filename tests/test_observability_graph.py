@@ -165,4 +165,4 @@ class GraphObservabilityTests(PlatformCase):
         with patch('seraph_platform.observability_graph.MAX_REVISIONS', 1):
             self.clock.now += 1
             self.revise(1, dict(self.body, predicate='new'))
-            self.code('LIMIT_EXCEEDED', self.read)
+            self.assertEqual(self.read(), {'unavailable':'too_much_graph_history'})

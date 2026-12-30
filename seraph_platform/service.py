@@ -1180,7 +1180,7 @@ class ToolService:
             elif self.read_pool is not None and eligible(name,arguments):value=self.read_pool.call(credential,name,arguments)
             else:value=method(Session(credential.principal_id), **arguments)
             validate(name,value,arguments=arguments)
-            if self.record_query_observations and name=='memory_search' and arguments.get('cursor') is None:
+            if self.record_query_observations and name in ('memory_search','memory_semantic_search','memory_hybrid_search') and arguments.get('cursor') is None:
                 from .query_observer import record_result
                 record_result(self,credential,scope,layer=arguments.get('layer','L2'),
                               k=arguments.get('limit',20),items=value['items'])

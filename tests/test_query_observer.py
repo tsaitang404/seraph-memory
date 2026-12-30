@@ -64,6 +64,44 @@ class QueryObserverTests(unittest.TestCase):
         self.f.record()
         self.assertEqual(self.read()['online_by_origin']['workbench']['queries'],1)
 
+    def test_semantic_and_hybrid_record_the_validated_response_once_including_staged_readers(self):
+        from seraph_platform.models import ModelConfiguration
+        from seraph_platform.vectors import VectorIndex
+        from test_model_transport import configuration
+        from test_vector_index import FixtureTransport
+        ModelConfiguration(self.f.store).configure(self.f.admin,self.f.scope,
+            values=configuration(),expected_revision=0,reason='Synthetic observer vectors',
+            operation_id=self.f.op())
+        transport=FixtureTransport()
+        index=VectorIndex(self.f.store,transport=transport)
+        for aid in (self.f.alpha,self.f.beta):
+            index.build(self.f.admin,self.f.scope,aid,expected_assertion_revision=1,
+                        expected_model_revision=1,operation_id=self.f.op())
+        for staged in (False,True):
+            service=self.service(record_query_observations=True,model_transport=transport,
+                                 read_connections=1,staged_semantic_reads=staged)
+            for name,options in (('memory_semantic_search',{}),
+                                 ('memory_hybrid_search',{'use_semantic':True}),
+                                 ('memory_hybrid_search',{'use_semantic':False})):
+                with self.subTest(staged=staged,name=name,options=options):
+                    before=len(self.runs());calls=transport.calls
+                    value=service.call(self.credential,name,dict(scope_id=self.f.scope,
+                        query='SYNTHETIC_ALPHA',limit=1,**options))
+                    self.assertEqual(len(self.runs()),before+1)
+                    self.assertEqual(transport.calls-calls,0 if options.get('use_semantic') is False else 1)
+                    row=self.runs()[-1]
+                    sample=self.f.store.db.execute('SELECT ranked_ids_json FROM recall_observation_samples WHERE run_id=?',
+                        (row['id'],)).fetchone()
+                    self.assertEqual(json.loads(sample[0]),[item['assertion_id'] for item in value['items']])
+                    self.assertEqual((row['origin'],row['k'],row['layer'],row['instance_id']),('tool',1,'L2',None))
+            before=len(self.runs())
+            empty=service.call(self.credential,'memory_semantic_search',dict(scope_id=self.f.scope,
+                query='SYNTHETIC_ALPHA',layer='L3'))
+            self.assertEqual(empty['items'],[])
+            self.assertEqual(len(self.runs()),before+1)
+        self.assertEqual(self.read()['online_by_origin']['tool']['queries'],8)
+        self.assertEqual(self.read()['online_by_origin']['tool']['nonempty_rate']['value'],.75)
+
     def test_failed_calls_and_frozen_scopes_do_not_collect(self):
         service=self.service(record_query_observations=True)
         for kwargs in ({'query':''},{'query':'valid','scope_id':'unknown'}):

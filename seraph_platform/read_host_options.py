@@ -3,7 +3,7 @@
 
 def add_arguments(parser):
     parser.add_argument('--record-query-observations',action='store_true',
-        help='Record metadata for successful first-page lexical tool searches; no query text. Off by default; unassigned instance, separate from workbench samples.')
+        help='Record metadata for successful first-page lexical, semantic and hybrid tool searches; no query text. Off by default; unassigned instance, separate from workbench samples.')
     parser.add_argument('--enable-native-numeric',action='store_true',
         help='Explicitly use the packaged native numeric kernel; fails if unavailable. Does not enable numeric caching or change knowledge gates. Capacity remains unverified.')
     parser.add_argument('--enable-staged-semantic-reads',action='store_true',

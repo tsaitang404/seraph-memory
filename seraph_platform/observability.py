@@ -11,7 +11,7 @@ from .source_blocks import blocked
 MAX_VISIBLE_CACHES = 1000
 
 
-def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None, include_recall_observations=True):
+def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None, include_recall_observations=True, _cohort_only=False):
     """Return bounded metadata and drilldown, without source or query bodies.
 
     Interval is [start, end) in Unix seconds. Source version counts exclude
@@ -120,6 +120,17 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
                 (scope_id, source_id, source_revision)))
         from .observability_quality import visible_candidate_ids
         assertion_ids = visible_candidate_ids(store, scope_id, assertion_ids, visible_source_versions)
+        # Authorization is independent of the selected source-event period and
+        # of every optional metric's history/size budget. Query recording must
+        # never compute graph, review or recall metrics merely to fence IDs.
+        all_candidates = set()
+        for sid, rev in visible_source_versions:
+            all_candidates.update(row['assertion_id'] for row in store.db.execute(
+                'SELECT assertion_id FROM assertion_evidence WHERE scope_id=? AND source_id=? AND source_revision=?',
+                (scope_id, sid, rev)))
+        all_candidates = visible_candidate_ids(store, scope_id, all_candidates, visible_source_versions)
+        if _cohort_only:
+            return {'l2_candidate_ids': sorted(all_candidates)}
         for change in changes:
             change['candidate_ids'] = sorted(assertion_ids & {r[0] for r in store.db.execute(
                 'SELECT assertion_id FROM assertion_evidence WHERE scope_id=? AND source_id=? AND source_revision=?',
@@ -195,7 +206,7 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
         confidence = {'unassessed': 0, 'below_0_5': 0, 'from_0_5_to_0_8': 0,
                       'from_0_8_to_1': 0}
         review_status = {}
-        for aid in sorted(assertion_ids):
+        for aid in sorted(all_candidates):
             head = store.db.execute('SELECT current_revision FROM assertions WHERE scope_id=? AND id=?',
                                     (scope_id, aid)).fetchone()
             if head is None:
@@ -204,7 +215,7 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
                 SELECT source_id,source_revision FROM assertion_evidence
                 WHERE scope_id=? AND assertion_id=? AND assertion_revision=?''',
                 (scope_id, aid, head['current_revision']))}
-            if not evidence or not evidence <= linked:
+            if not evidence or not evidence <= visible_source_versions:
                 continue
             review = store.db.execute('''SELECT status,confidence FROM review_revisions
                 WHERE scope_id=? AND assertion_id=? AND assertion_revision=?
@@ -246,17 +257,26 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
                                     admin=bool(principal['admin']))
         from .observability_quality import promotion_snapshot, confidence_trend, recall_coverage
         promotion = promotion_snapshot(store,scope_id,visible_source_versions,start=start,end=end)
-        review_trend = confidence_trend(store,scope_id,assertion_ids,visible_source_versions,start=start,end=end)
-        coverage = recall_coverage(store,session,scope_id,assertion_ids,visible_source_versions,
-                                   start=start,end=end)
+        from .core import PlatformError
+        # A bounded metric may be unavailable without disabling independent
+        # panels or causing recording/feedback to fail.
+        def bounded_metric(method, *args, fallback, **kwargs):
+            try:
+                return method(*args, **kwargs)
+            except PlatformError as error:
+                if error.code != 'LIMIT_EXCEEDED':
+                    raise
+                return fallback
+        review_trend = bounded_metric(confidence_trend,store,scope_id,all_candidates,visible_source_versions,
+            start=start,end=end,fallback=None)
+        review_trend_unavailable = bool(start is not None and end is not None and review_trend is None)
+        coverage = bounded_metric(recall_coverage,store,session,scope_id,all_candidates,visible_source_versions,
+            start=start,end=end,fallback={'as_of':None,'layers':None,
+                'unavailable_reason':'Knowledge cohort exceeds the recall metric budget.'})
         from .observability_graph import snapshot as graph_snapshot
-        graph_candidates = set()
-        for sid, rev in visible_source_versions:
-            graph_candidates.update(row['assertion_id'] for row in store.db.execute('''
-                SELECT assertion_id FROM assertion_evidence
-                WHERE scope_id=? AND source_id=? AND source_revision=?''', (scope_id,sid,rev)))
-        graph_candidates = visible_candidate_ids(store,scope_id,graph_candidates,visible_source_versions)
-        graph = graph_snapshot(store,scope_id,graph_candidates,visible_source_versions,start=start,end=end)
+        graph_candidates = all_candidates
+        graph = bounded_metric(graph_snapshot,store,scope_id,graph_candidates,visible_source_versions,
+            start=start,end=end,fallback={'unavailable':'too_much_graph_history'})
         observations = None
         if include_recall_observations:
             from .core import PlatformError
@@ -276,7 +296,8 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
                 'projections': projections, 'promotion': promotion, 'recall_coverage': coverage,
                 'graph_changes': graph, 'recall_observations': observations,
                 'review_trend_utc': review_trend,
-                'review_trend_definition': 'Daily UTC cutoff of retained assertion and review versions in the selected source cohort. Every retained candidate revision must remain visible now. Evidence links have no attachment timestamp, so historical evidence membership and historical instance ownership cannot be reconstructed; current bindings only fence the present view.',
+                'review_trend_unavailable': review_trend_unavailable,
+                'review_trend_definition': 'Daily UTC cutoff of all currently visible retained assertion and review versions, including candidates whose sources did not change during the selected period. Every retained candidate revision must remain visible now. Evidence links have no attachment timestamp, so historical evidence membership and historical instance ownership cannot be reconstructed; current bindings only fence the present view.',
                 'available_instances': sorted(allowed_instances),
                 'period': {'start': start, 'end': end},
                 'attribution_note': 'Instance bindings are current projections, not historical operation attribution.',
@@ -290,4 +311,4 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
                 'extraction_note': 'Per-attempt events begin with schema 101; older jobs have no reconstructed history.',
                 'current_review': {'cohort_count': sum(confidence.values()),
                                    'confidence_buckets': confidence, 'status_counts': review_status,
-                                   'definition': 'Current L2 revision with every evidence source version visible in the selected source cohort; latest review of that revision only. Bounds: [0,.5), [.5,.8), [.8,1]. A time filter selects source revisions, not historical review snapshots.'}}
+                                   'definition': 'Current L2 revision within the complete authorized source cohort; latest review of that revision only. Bounds: [0,.5), [.5,.8), [.8,1]. Independent of source-event time filters; daily trend uses historical revision and review cutoffs.'}}

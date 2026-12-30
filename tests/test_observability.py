@@ -176,7 +176,10 @@ class ObservabilityTests(PlatformCase):
         self.assertIn(mixed, all_visible['l2_candidate_ids'])
         self.assertEqual(all_visible['current_review']['confidence_buckets']['below_0_5'],1, all_visible)
         self.assertEqual(snapshot(self.store,self.worker,self.scope,instance_id=second['id'])['current_review']['cohort_count'],0)
-        self.assertEqual(snapshot(self.store,self.agent,self.scope,instance_id=first['id'],start=1e9)['current_review']['cohort_count'],0)
+        # Current distribution is independent of the source-event time filter.
+        future=snapshot(self.store,self.agent,self.scope,instance_id=first['id'],start=1e9)
+        self.assertEqual(future['current_review']['cohort_count'],1)
+        self.assertEqual(future['summary']['distinct_source_versions'],0)
 
     def test_recall_exclusion_source_head_is_counted_once(self):
         first = HermesInstances(self.store).register(self.admin,self.scope,profile_id='stale-source',
