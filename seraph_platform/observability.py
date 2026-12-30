@@ -8,6 +8,8 @@ from datetime import datetime, timezone
 from .core import fail
 from .source_blocks import blocked
 
+MAX_VISIBLE_CACHES = 1000
+
 
 def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None, include_recall_observations=True):
     """Return bounded metadata and drilldown, without source or query bodies.
@@ -25,7 +27,7 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
     previous_start = start - (end - start) if start is not None and end is not None else None
     if instance_id is not None and (not isinstance(instance_id, str) or not instance_id or len(instance_id) > 128):
         fail('INPUT_INVALID', 'Invalid instance ID.')
-    with store.transaction():
+    with store.transaction(read_only=True):
         store._authorize(session, scope_id, 'read')
         if instance_id is not None:
             instance = store.db.execute('SELECT principal_id FROM hermes_instances WHERE scope_id=? AND id=?',
@@ -51,8 +53,6 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
         # Unbound caches are visible in a scope-wide view, with no inferred owner.
         caches = store.db.execute('SELECT id,name,source_id,current_revision FROM memory_caches WHERE scope_id=? ORDER BY id',
                                   (scope_id,)).fetchall()
-        if len(caches) > 1000:
-            fail('LIMIT_EXCEEDED', 'Narrow the scope before requesting observability.')
         items = []
         changes = []
         linked = set()
@@ -68,6 +68,9 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
                 (scope_id, cid, cache['current_revision'])).fetchone()
             if head_source is None or blocked(store, scope_id, cache['source_id'], head_source['source_revision']):
                 continue
+            # Invisible or stopped caches must not change response availability.
+            if len(items) >= MAX_VISIBLE_CACHES:
+                fail('LIMIT_EXCEEDED', 'Narrow the scope before requesting observability.')
             revisions = store.db.execute('''SELECT r.revision,r.source_revision,r.created_at,
                     s.recorded_at,length(s.content) AS characters
                 FROM cache_revisions r JOIN source_revisions s

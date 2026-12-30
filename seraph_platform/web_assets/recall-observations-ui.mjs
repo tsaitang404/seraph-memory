@@ -14,6 +14,7 @@ export function renderRecallObservations({data,element:e,card,button,active,requ
   e('p',`非空结果率 ${percent(online.nonempty_rate)} · 无结果率 ${percent(online.zero_result_rate)}`),
   e('p',`有用反馈率 ${percent(online.useful_feedback_rate)} · 反馈覆盖率 ${percent(online.feedback_coverage)}`));
  if(data.previous_online)panel.append(e('p',`等长上期查询 ${data.previous_online.queries} 次 · 查询次数差 ${online.queries-data.previous_online.queries}`));
+ if(data.previous_unavailable)panel.append(e('p','上期数据超过读取上限，暂无上期对比；本期指标按完整本期记录计算。'));
  const trend=e('details');trend.append(e('summary','查询 UTC 逐日趋势'));
  for(const day of data.online_trend_utc)trend.append(e('p',`${day.day_utc} · ${day.queries} 次 · 非空 ${percent(day.nonempty_rate)} · 有用反馈 ${percent(day.useful_feedback_rate)}`));
  if(!data.online_trend_utc.length)trend.append(e('p','暂无已记录查询。'));panel.append(trend);

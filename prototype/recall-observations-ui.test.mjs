@@ -65,3 +65,8 @@ test('stale views cannot send or display recording and feedback',async()=>{
  assert.equal(f.field('查询或标注 JSON').value,'old query');assert.doesNotMatch(text(f.host),/已记录 1 条/);
  await f.click('执行并记录');assert.equal(calls.length,1);
 });
+test('over-budget previous period leaves current metrics visible',()=>{
+ const value=data();value.online.queries=1;value.previous_unavailable='too_many_observations';
+ const f=render(value);assert.match(text(f.host),/已记录查询 1 次/);
+ assert.match(text(f.host),/暂无上期对比/);assert.doesNotMatch(text(f.host),/查询次数差/);
+});

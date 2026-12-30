@@ -77,3 +77,43 @@ class CoalescenceRoutingTests(unittest.TestCase):
   for change in (dict(omitted_alias_ids=[row['assertion_id']]),dict(omitted_alias_ids=[self.alias,self.alias]),dict(independent_support_created=True)):
    changed=deepcopy(result);item=next(r for r in changed['items'] if 'coalescence' in r);item['coalescence'].update(change)
    with self.assertRaises(PlatformError):validate('memory_search',changed,arguments=dict(scope_id=self.scope,query='state'))
+ def test_coverage_uses_native_routing_once_for_the_visible_eligible_set(self):
+  from seraph_platform.observability_quality import recall_coverage
+  ids={row[0] for row in self.store.db.execute('SELECT id FROM assertions WHERE scope_id=?',(self.scope,))}
+  sources={(row[0],row[1]) for row in self.store.db.execute('SELECT source_id,revision FROM source_revisions WHERE scope_id=?',(self.scope,))}
+  before=self.snapshot()
+  with self.store.transaction(read_only=True):
+   native=Retrieval(self.store)._eligible(self.agent,self.scope,'L2',None)
+   routed=self.api.filter_l2(self.agent,self.scope,native)
+   self.assertIn(self.alias,{row['assertion_id'] for row in native})
+   self.assertNotIn(self.alias,{row['assertion_id'] for row in routed})
+   metric=recall_coverage(self.store,self.agent,self.scope,ids,sources)['layers']['L2']
+   self.assertEqual(metric['numerator'],len(routed))
+   self.assertEqual(metric['excluded_reasons']['coalesced_alias'],1)
+   self.assertEqual(sum(metric['excluded_reasons'].values()),metric['excluded'])
+   # A representative outside the permitted cohort cannot suppress an alias.
+   alias_only=recall_coverage(self.store,self.agent,self.scope,{self.alias},sources)['layers']['L2']
+   self.assertEqual(alias_only['numerator'],1)
+   self.assertEqual(alias_only['excluded_reasons']['coalesced_alias'],0)
+  self.h.h.h.attest(status='retracted')
+  with self.store.transaction(read_only=True):
+   metric=recall_coverage(self.store,self.agent,self.scope,ids,sources)['layers']['L2']
+   native=Retrieval(self.store)._eligible(self.agent,self.scope,'L2',None)
+   self.assertEqual(metric['numerator'],len(native))
+   self.assertEqual(metric['excluded_reasons']['coalesced_alias'],0)
+
+ def test_recorded_rank_applies_routing_in_a_real_read_snapshot(self):
+  import json
+  from seraph_platform.recall_observations import record
+  ids={row[0] for row in self.store.db.execute('SELECT id FROM assertions WHERE scope_id=?',(self.scope,))}
+  def run(visible, operation):
+   # Isolate source-cohort discovery, keeping real ranking, native routing,
+   # command authorization and persistent sample recording.
+   with patch('seraph_platform.recall_observations._cohort',return_value=visible):
+    saved=record(self.store,self.admin,self.scope,kind='online',samples=[{'query':'state'}],
+        operation_id=operation,k=100)
+   return json.loads(self.store.db.execute('SELECT ranked_ids_json FROM recall_observation_samples WHERE run_id=?',(saved['run_id'],)).fetchone()[0])
+  ranked=run(ids,'observed-native-ranking')
+  self.assertIn(self.value['canonical_id'],ranked)
+  self.assertNotIn(self.alias,ranked)
+  self.assertEqual(run({self.alias},'observed-alias-only'),[self.alias])

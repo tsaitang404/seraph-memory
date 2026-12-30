@@ -46,17 +46,17 @@ class QueryObserverTests(unittest.TestCase):
         service=self.service(record_query_observations=True,read_connections=1)
         first=self.query(service,'common signal',limit=1)
         self.query(service,'common signal',limit=1,cursor=first['next_cursor'])
-        self.assertEqual(len(self.runs()),1)
-        self.assertEqual(self.runs()[0]['origin'],'tool');self.assertIsNone(self.runs()[0]['instance_id'])
+        # A result containing private evidence is refused in full.
+        self.assertEqual(len(self.runs()),0)
         self.query(service,'SYNTHETIC_ALPHA')
         self.query(service,'NO_MATCH_OPAQUE_QUERY')
+        self.assertEqual(self.runs()[0]['origin'],'tool');self.assertIsNone(self.runs()[0]['instance_id'])
         stats=self.read();self.assertEqual(stats['online_by_origin']['tool']['queries'],2)
-        # The common-signal result contained the other instance's private ID;
-        # that entire run is hidden from this caller's dashboard cohort.
+        # The mixed-visibility common-signal result was not persisted.
         self.assertEqual(stats['online']['nonempty_rate']['value'],.5)
         self.assertEqual(self.read(instance_id=self.f.first)['online']['queries'],0)
         self.assertEqual(self.read(self.f.worker)['online']['queries'],0)
-        self.assertEqual(self.read(self.f.admin)['online']['queries'],3)
+        self.assertEqual(self.read(self.f.admin)['online']['queries'],2)
         stored='\n'.join(str(tuple(row)) for table in ('recall_observation_runs','recall_observation_samples')
                         for row in self.f.store.db.execute('SELECT * FROM '+table))
         self.assertNotIn('NO_MATCH_OPAQUE_QUERY',stored);self.assertNotIn('SYNTHETIC_ALPHA',stored)
@@ -122,3 +122,19 @@ class QueryObserverTests(unittest.TestCase):
         stats=self.read()['online_by_origin']['tool']
         self.assertEqual(stats['queries'],2);self.assertEqual(stats['nonempty_rate']['value'],.5)
         self.assertEqual(stats['useful_feedback_rate']['denominator'],0)
+    def test_tool_result_visibility_is_revalidated_before_recording(self):
+        from seraph_platform.query_observer import record_result
+        service=self.service(record_query_observations=True)
+        original=service._recheck_credential
+        def revise_before_write(credential):
+            result=original(credential)
+            body=self.f.store.get_assertion(self.f.admin,self.f.scope,self.f.alpha)['body']
+            self.f.store.revise_assertion(self.f.admin,self.f.scope,self.f.alpha,body=body,
+                source_id=self.f.private_source,source_revision=1,expected_revision=1,
+                reason='Synthetic authorization race',operation_id=self.f.op())
+            return result
+        with patch.object(service,'_recheck_credential',side_effect=revise_before_write):
+            with self.assertLogs('seraph_platform.query_observer',level='WARNING'):
+                self.assertFalse(record_result(service,self.credential,self.f.scope,layer='L2',k=20,
+                    items=[{'assertion_id':self.f.alpha}]))
+        self.assertEqual(self.runs(),[])

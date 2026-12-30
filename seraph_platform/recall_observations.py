@@ -7,6 +7,7 @@ instance ownership and complete retained evidence visibility are rechecked on re
 import json
 import re
 from datetime import datetime, timezone
+from typing import Any
 
 from .core import digest, encode, fail, identifier
 from .observability_quality import visible_candidate_ids
@@ -49,24 +50,24 @@ def _instance(store, session, scope, instance):
 
 
 def _rank(store, session, scope, query, layer, k, visible):
-    # Filter to the authorized observation cohort before taking K. Native paging
-    # preserves the real lexical ordering; private results never consume a slot.
-    api = Retrieval(store)
-    cursor = None
-    ranked = []
-    for _ in range(50):
-        result = api.search(session, scope, query=query, layer=layer, limit=100, cursor=cursor)
-        for item in result['items']:
-            aid = item['assertion_id']
-            if aid in visible and aid not in ranked:
-                ranked.append(aid)
-                if len(ranked) == k:
-                    return ranked
-        cursor = result['next_cursor']
-        if cursor is None:
-            return ranked
-    fail('LIMIT_EXCEEDED', 'Narrow the query before recording an observation.')
-
+    # The surrounding recorder owns the writer lock, but has changed no native
+    # knowledge. Borrow a committed read-only connection so native routing
+    # proofs remain valid, and filter the observation cohort before routing/K.
+    from contextlib import closing
+    from .retrieval import normalized
+    from .coalescence_routing import CoalescenceRouting
+    if not visible:
+        return []
+    with closing(store.open_reader()) as reader, reader.transaction(read_only=True):
+        reader.verify_reader_identity()
+        api = Retrieval(reader)
+        terms = list(dict.fromkeys(normalized(query).split()))
+        found: list[dict[str, Any]] = api._eligible(session, scope, layer, None, terms,
+                              _assertion_ids=tuple(sorted(visible)))
+        if layer == 'L2':
+            found = CoalescenceRouting(reader).filter_l2(session, scope, found)
+        found.sort(key=lambda row: (-row['score'], row['assertion_id']))
+        return list(dict.fromkeys(row['assertion_id'] for row in found))[:k]
 
 def record(store, session, scope, *, kind, samples, operation_id, instance_id=None,
            dataset_version=None, k=20, layer='L2'):
@@ -125,6 +126,8 @@ def record(store, session, scope, *, kind, samples, operation_id, instance_id=No
         return {'run_id': key, 'kind': kind, 'sample_count': len(cleaned), 'recorded_at': store.clock()}
 
     with store.transaction():
+        if store._depth != 1:
+            fail('OBSERVATION_CONTEXT', 'Record observations outside an existing transaction.')
         # A replay still rechecks instance authority; immutable metadata receipts
         # contain no old sample results. _command fingerprints inputs, not bodies.
         _instance(store, session, scope, instance_id)
@@ -166,7 +169,8 @@ def snapshot(store, session, scope, ids, sources, allowed_instances, *, instance
     # Apply authority before LIMIT. Hidden history must not consume the visible
     # quota or change a panel into an unavailable state. JSON membership keeps
     # the bound parameter count fixed even for a large permitted cohort.
-    rows = store.db.execute('''WITH visible(id) AS (SELECT value FROM json_each(?))
+    def read_period(lower, upper):
+        return store.db.execute('''WITH visible(id) AS (SELECT value FROM json_each(?))
         SELECT r.* FROM recall_observation_runs r WHERE r.scope_id=?
         AND (?=1 OR r.principal_id=?) AND (? IS NULL OR r.instance_id=?)
         AND (r.instance_id IS NULL OR r.instance_id IN (SELECT value FROM json_each(?)))
@@ -181,10 +185,17 @@ def snapshot(store, session, scope, ids, sources, allowed_instances, *, instance
         ORDER BY r.created_at,r.id LIMIT ?''',
         (encode(sorted(visible)), scope, principal['admin'], session.principal_id, instance_id, instance_id,
          encode(sorted(allowed_instances)), now,
-         previous if previous is not None else start, previous if previous is not None else start,
-         end, end, MAX_RUNS+1)).fetchall()
+         lower, lower, upper, upper, MAX_RUNS+1)).fetchall()
+    rows = read_period(start, end)
     if len(rows) > MAX_RUNS:
         fail('LIMIT_EXCEEDED', 'Narrow the observation period.')
+    previous_unavailable = None
+    if previous is not None:
+        prior_rows = read_period(previous, start)
+        if len(prior_rows) > MAX_RUNS:
+            previous_unavailable = 'too_many_observations'
+        else:
+            rows += prior_rows
     online, evaluations = [], []
     for row in rows:
         # Current ownership can change. Old instance selectors never retain a
@@ -244,6 +255,7 @@ def snapshot(store, session, scope, ids, sources, allowed_instances, *, instance
                                  for origin in ('workbench','tool')},
             'online_trend_utc': [dict(day_utc=day, **metrics(items)) for day, items in sorted(trend.items())],
             'previous_online': metrics([dict(row, useful=(row['useful'] if row['feedback_at'] is not None and row['feedback_at'] < start else None))
-                for row in online if previous <= row['as_of'] < start]) if previous is not None else None,
+                for row in online if previous <= row['as_of'] < start]) if previous is not None and previous_unavailable is None else None,
+            'previous_unavailable': previous_unavailable,
             'evaluations': [row for row in evaluations if in_period(row)],
             'definition': 'Recorded lexical observations only. Workbench samples and host-opted-in successful first-page memory_search tool calls are counted separately by origin. Pagination and failed calls are excluded; each repeated first-page invocation is a new query. Tool calls have no inferred instance. Uninstrumented hosts, semantic, hybrid and legacy calls are not measured. Tool collection stops at 10000 recorded tool operations per scope, after which search continues but query counts and rates are incomplete; check host warning logs for LIMIT_EXCEEDED. Current caller or administrator; current instance ownership and full retained source visibility are rechecked. Online rates use unique recorded operations, with useful votes divided by feedback-bearing queries and feedback coverage separate. Each evaluation run computes the macro average of per-query top-K stable-ID hits divided by its authorized labelled expected set, excluding empty sets. K, layer, dataset version, sample size and missing IDs stay separate per run; unlabelled online nonempty rate is not Recall@K. Queries and knowledge bodies are never retained. Unselected observations have no inferred instance ownership; explicit instance selectors describe the recording operation, not an inferred runtime origin.'}

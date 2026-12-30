@@ -30,8 +30,16 @@ def record_result(service, credential, scope, *, layer, k, items):
                                      (scope,)).fetchone()[0]
             if count >= MAX_TOOL_RUNS_PER_SCOPE:
                 fail('LIMIT_EXCEEDED', 'Query observation capacity reached.')
-            key = identifier()
             ids = list(dict.fromkeys(item['assertion_id'] for item in items))
+            # The response was produced before this write transaction. Recheck
+            # the whole result set against current caller-visible evidence; a
+            # revoked/mixed item must not be persisted as a partial sample.
+            if ids:
+                from .recall_observations import _cohort
+                visible = _cohort(store, Session(credential.principal_id), scope, None)
+                if not set(ids) <= visible:
+                    fail('OBSERVATION_INVISIBLE', 'Query result visibility changed.')
+            key = identifier()
             store.db.execute('''INSERT INTO recall_observation_runs
                 (id,scope_id,principal_id,instance_id,kind,dataset_version,manifest_digest,
                  k,layer,created_at,operation_id,origin)

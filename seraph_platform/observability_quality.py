@@ -3,6 +3,8 @@ import json
 from datetime import datetime, timezone
 from .core import fail
 
+MAX_VISIBLE_CANDIDATES = 5000
+
 
 def confidence_trend(store, scope_id, candidate_ids, source_versions, *, start, end):
     """Daily as-of review buckets for a fully visible, selected source cohort.
@@ -78,9 +80,10 @@ def visible_candidate_ids(store, scope_id, candidate_ids, source_versions):
                     AND e.assertion_id=r.assertion_id AND e.assertion_revision=r.revision
                     AND NOT EXISTS (SELECT 1 FROM permitted p WHERE p.source_id=e.source_id
                         AND p.revision=e.source_revision))))
-        ORDER BY a.id LIMIT 5001''',
-        (json.dumps(sorted(source_versions)), scope_id, json.dumps(sorted(candidate_ids)))).fetchall()
-    if len(rows) > 5000:
+        ORDER BY a.id LIMIT ?''',
+        (json.dumps(sorted(source_versions)), scope_id, json.dumps(sorted(candidate_ids)),
+         MAX_VISIBLE_CANDIDATES + 1)).fetchall()
+    if len(rows) > MAX_VISIBLE_CANDIDATES:
         fail('LIMIT_EXCEEDED', 'Narrow the knowledge cohort.')
     visible = set()
     for row in rows:
@@ -133,9 +136,10 @@ def recall_coverage(store, session, scope_id, candidate_ids, source_versions, *,
     retrieval = Retrieval(store)
     layers = {}
     for layer in ('L2', 'L3'):
-        total = admitted = 0
+        total = 0
+        eligible = []
         reasons = {key: 0 for key in ('acceptance_status', 'review_status',
-                                       'source_unavailable', 'other_native_gate')}
+                                       'source_unavailable', 'other_native_gate', 'coalesced_alias')}
         for aid in sorted(ids):
             if layer == 'L2':
                 row = store.db.execute('SELECT current_revision AS revision FROM assertions '
@@ -153,17 +157,30 @@ def recall_coverage(store, session, scope_id, candidate_ids, source_versions, *,
             if not evidence or not evidence <= source_versions:
                 continue
             total += 1
-            if retrieval._eligible(session, scope_id, layer, None, _assertion_id=aid):
-                admitted += 1
+            native = retrieval._eligible(session, scope_id, layer, None, _assertion_id=aid)
+            if native:
+                eligible.extend(native)
             else:
                 reasons[_excluded_recall_reason(store, retrieval, scope_id, layer,
                                                 aid, row['revision'])] += 1
+        if layer == 'L2':
+            from .coalescence_routing import CoalescenceRouting
+            # Route once across the complete visible eligible cohort. A hidden
+            # or ineligible canonical record cannot suppress a visible alias.
+            if not store.db.execute('PRAGMA query_only').fetchone()[0] and store.db.execute(
+                    'SELECT 1 FROM coalescence_adoptions WHERE scope_id=? LIMIT 1', (scope_id,)).fetchone():
+                return {'as_of': None, 'layers': None,
+                        'unavailable_reason': 'Native routing requires an independent read-only snapshot.'}
+            routed = CoalescenceRouting(store).filter_l2(session, scope_id, eligible)
+            reasons['coalesced_alias'] = len(eligible) - len(routed)
+            eligible = routed
+        admitted = len(eligible)
         layers[layer] = {'numerator': admitted, 'denominator': total,
                          'value': admitted / total if total else None,
                          'excluded': total - admitted, 'excluded_reasons': reasons}
     return {'as_of': store.clock(), 'layers': layers,
             'unavailable_reason': None,
-            'definition': 'At the current read snapshot, native query-independent recall admission divided by fully visible knowledge in each layer. Exclusion buckets assign the first demonstrable status, review or active-source gate; other native gates include time, privacy, endpoint and promotion checks. Buckets are disjoint, but later overlapping causes are not inferred. No query relevance score is included.'}
+            'definition': 'At the current read snapshot, native query-independent recall admission divided by fully visible knowledge in each layer. L2 admission applies native coalescence routing only against eligible visible representatives; retained aliases stay in the knowledge denominator and suppressed aliases have a separate exclusion bucket. Exclusion buckets assign the first demonstrable status, review or active-source gate; other native gates include time, privacy, endpoint and promotion checks. Buckets are disjoint, but later overlapping causes are not inferred. No query relevance score is included.'}
 
 def promotion_snapshot(store,scope_id,source_versions,*,start=None,end=None):
     now = store.clock()
@@ -176,8 +193,6 @@ def promotion_snapshot(store,scope_id,source_versions,*,start=None,end=None):
     for sid, rev in source_versions:
         candidates.update(r[0] for r in store.db.execute("""SELECT DISTINCT assertion_id
             FROM assertion_evidence WHERE scope_id=? AND source_id=? AND source_revision=?""",(scope_id,sid,rev)))
-    if len(candidates) > 5000:
-        fail('LIMIT_EXCEEDED','Narrow the knowledge cohort.')
     # An ID remains shared across its entire retained history. A historical
     # cutoff cannot reveal it once any retained revision has private evidence.
     candidates = visible_candidate_ids(store, scope_id, candidates, source_versions)

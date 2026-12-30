@@ -196,3 +196,18 @@ class RecallObservationTests(PlatformCase):
         with self.assertRaises(sqlite3.IntegrityError):
             self.store.db.execute('DELETE FROM recall_observation_samples WHERE run_id=?',(run['run_id'],))
         self.assertEqual(self.store.db.execute('PRAGMA foreign_key_check').fetchall(),[])
+    def test_previous_period_budget_does_not_hide_current_period(self):
+        from unittest.mock import patch
+        self.record(); self.record()
+        self.clock.now += 10
+        current = self.record()
+        with patch('seraph_platform.recall_observations.MAX_RUNS',1):
+            data = self.read(start=self.clock(),end=self.clock()+10)
+        self.assertEqual(data['online']['queries'],1)
+        self.assertEqual(data['online_items'][0]['run_id'],current['run_id'])
+        self.assertIsNone(data['previous_online'])
+        self.assertEqual(data['previous_unavailable'],'too_many_observations')
+    def test_record_rejects_enclosing_transactions_without_sampling_stale_state(self):
+        with self.store.transaction():
+            self.code('OBSERVATION_CONTEXT',lambda:self.record())
+        self.assertEqual(self.store.db.execute('SELECT COUNT(*) FROM recall_observation_runs').fetchone()[0],0)
