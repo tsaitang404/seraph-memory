@@ -9,7 +9,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 
-from .core import digest, encode, fail, identifier, text
+from .core import PlatformError, digest, encode, fail, identifier, text
 from .observability_quality import visible_candidate_ids
 from .privacy import credential_like, credential_like_json
 from .retrieval import Retrieval
@@ -187,6 +187,13 @@ def _ratio(numerator, denominator):
 
 def snapshot(store, session, scope, ids, sources, allowed_instances, *, instance_id=None, start=None, end=None):
     principal = store._authorize(session, scope, 'read')
+    can_write = True
+    try:
+        store._authorize(session, scope, 'write')
+    except PlatformError as error:
+        if error.code not in ('NOT_FOUND', 'FORBIDDEN', 'INSUFFICIENT_SCOPE', 'SCOPE_FROZEN'):
+            raise
+        can_write = False
     visible = _visible_ids(store, scope, ids, sources)
     now = store.clock()
     previous = start - (end - start) if start is not None and end is not None else None
@@ -248,12 +255,16 @@ def snapshot(store, session, scope, ids, sources, allowed_instances, *, instance
             if row['kind'] == 'online':
                 vote = store.db.execute('SELECT useful,created_at FROM recall_observation_feedback WHERE scope_id=? AND run_id=?',
                                         (scope, row['id'])).fetchone()
+                # Controls use current ownership/authority and the actual vote,
+                # even when a historical cutoff hides a later vote from metrics.
+                can_feedback = can_write and row['principal_id'] == session.principal_id and vote is None
                 # Feedback at a historical point follows the same [start,end)
                 # cutoff; current feedback cannot rewrite an old observation.
                 vote = vote if vote and vote['created_at'] <= now and (end is None or vote['created_at'] < end) else None
                 online.append(dict(item, nonempty=bool(json.loads(samples[0]['ranked_ids_json'])),
                                    useful=bool(vote['useful']) if vote else None,
-                                   feedback_at=vote['created_at'] if vote else None))
+                                   feedback_at=vote['created_at'] if vote else None,
+                                   can_feedback=bool(can_feedback)))
             else:
                 evaluations.append(dict(item, dataset_version=row['dataset_version'],
                     sample_count=len(points), omitted_empty_expected=len(samples)-len(points),

@@ -176,6 +176,56 @@ class QueryObserverTests(unittest.TestCase):
         stats=self.read()['online_by_origin']['tool']
         self.assertEqual(stats['queries'],2);self.assertEqual(stats['nonempty_rate']['value'],.5)
         self.assertEqual(stats['useful_feedback_rate']['denominator'],0)
+    def test_collected_query_feedback_is_owned_authorized_and_never_inferred_from_knowledge_votes(self):
+        from seraph_platform.recall_observations import feedback
+        from seraph_platform.core import request_authority
+        service=self.service(record_query_observations=True)
+        self.query(service)
+        run=self.runs()[0]['id']
+        own=self.read()['online_items'][0]
+        self.assertEqual(own['run_id'],run)
+        self.assertTrue(own['can_feedback'])
+        self.assertFalse(self.read(self.f.admin)['online_items'][0]['can_feedback'])
+        self.assertNotIn(self.credential.principal_id,json.dumps(own))
+        with request_authority(frozenset({self.f.scope}),frozenset({'read'})):
+            self.assertFalse(self.read()['online_items'][0]['can_feedback'])
+        self.f.code('NOT_FOUND',lambda:feedback(self.f.store,self.f.admin,self.f.scope,
+            run_id=run,useful=True,operation_id=self.f.op()))
+        operation=self.f.op()
+        args=dict(run_id=run,useful=True,operation_id=operation)
+        first=feedback(self.f.store,self.f.agent,self.f.scope,**args)
+        self.assertEqual(feedback(self.f.store,self.f.agent,self.f.scope,**args),first)
+        metric=self.read()
+        self.assertFalse(metric['online_items'][0]['can_feedback'])
+        self.assertEqual(metric['online_by_origin']['tool']['useful_feedback_rate'],
+                         dict(numerator=1,denominator=1,value=1))
+        self.assertEqual(metric['online_by_origin']['tool']['queries'],1)
+        self.assertEqual(self.f.store.db.execute('SELECT COUNT(*) FROM recall_observation_feedback').fetchone()[0],1)
+
+    def test_feedback_controls_use_current_authority_without_rewriting_historical_metrics(self):
+        from seraph_platform.recall_observations import feedback
+        service=self.service(record_query_observations=True)
+        self.query(service)
+        run=self.runs()[0]['id']
+        start=self.f.clock()
+        self.f.clock.now+=10
+        feedback(self.f.store,self.f.agent,self.f.scope,run_id=run,useful=True,operation_id=self.f.op())
+        old=self.read(start=start,end=start+5)
+        self.assertIsNone(old['online_items'][0]['useful'])
+        self.assertFalse(old['online_items'][0]['can_feedback'])
+        self.assertEqual(old['online']['useful_feedback_rate']['denominator'],0)
+        self.query(service)
+        self.assertTrue(self.read()['online_items'][-1]['can_feedback'])
+        self.f.store.set_grants(self.f.admin,self.f.agent.principal_id,self.f.scope,['read'])
+        self.assertFalse(self.read()['online_items'][-1]['can_feedback'])
+        self.f.code('NOT_FOUND',lambda:feedback(self.f.store,self.f.agent,self.f.scope,
+            run_id=self.runs()[-1]['id'],useful=False,operation_id=self.f.op()))
+        self.f.store.set_grants(self.f.admin,self.f.agent.principal_id,self.f.scope,['read','write'])
+        service.maintenance.configure(self.f.admin,self.f.scope,frozen=True,expected_revision=0,
+            reason='Synthetic feedback freeze',operation_id=self.f.op())
+        self.assertFalse(self.read()['online_items'][-1]['can_feedback'])
+        self.assertEqual(self.f.store.db.execute('SELECT COUNT(*) FROM recall_observation_feedback').fetchone()[0],1)
+
     def test_tool_result_visibility_is_revalidated_before_recording(self):
         from seraph_platform.query_observer import record_result
         service=self.service(record_query_observations=True)

@@ -18,6 +18,35 @@ export function renderRecallObservations({data,element:e,card,button,active,requ
  const trend=e('details');trend.append(e('summary','查询 UTC 逐日趋势'));
  for(const day of data.online_trend_utc)trend.append(e('p',`${day.day_utc} · ${day.queries} 次 · 非空 ${percent(day.nonempty_rate)} · 有用反馈 ${percent(day.useful_feedback_rate)}`));
  if(!data.online_trend_utc.length)trend.append(e('p','暂无已记录查询。'));panel.append(trend);
+ const records=data.online_items??[],history=e('details'),historyRows=e('div'),moreHolder=e('div');
+ history.append(e('summary',`已记录查询明细（${records.length} 条）`),
+  e('p','按采集时点、来源、知识层和 K 核对记录；不保留查询原文。只有本人且当前有写权限的未反馈记录可评分，管理员不能代他人反馈。反馈后刷新工作台更新比例。'),historyRows,moreHolder);panel.append(history);
+ let shown=0;
+ const showMore=()=>{
+  if(!active())return;
+  for(const row of records.slice(shown,shown+20)){
+   const entry=e('section'),voteStatus=e('p'),voteHolder=e('div');
+   entry.append(e('p',`${stamp(row.as_of)} · ${row.origin==='tool'?'工具流量':'工作台样本'} · ${row.layer} · K=${row.k} · ${row.instance_id??'未归属实例'}`),
+    e('p',`记录 ${row.run_id} · ${row.nonempty?'有结果':'无结果'} · ${row.useful==null?'统计时点无反馈':row.useful?'有用':'无用'}`),voteHolder,voteStatus);
+   if(row.can_feedback){
+    let voting=false,done=false;const votes=[];
+    for(const [useful,label] of [[true,'本条查询有用'],[false,'本条查询无用']]){
+     const operation=crypto.randomUUID(),vote=button(label,async()=>{
+      if(!active()||voting||done)return;voting=true;for(const control of votes)control.disabled=true;
+      try{
+       await request('/api/observability/feedback',{scope_id:scopeId,run_id:row.run_id,useful,operation_id:operation});
+       done=true;if(active()){voteHolder.replaceChildren();voteStatus.textContent='已记录查询反馈。刷新工作台更新比例；此反馈不改变知识置信度。';}
+      }catch(error){if(active())voteStatus.textContent=`反馈未完成：${error.message}。可重试相同反馈。`;}
+      finally{voting=false;for(const control of votes)control.disabled=done;}
+     },active);votes.push(vote);voteHolder.append(vote);
+    }
+   }
+   historyRows.append(entry);
+  }
+  shown=Math.min(records.length,shown+20);moreHolder.replaceChildren();
+  if(shown<records.length)moreHolder.append(button('继续显示查询',showMore,active));
+ };
+ showMore();if(!records.length)historyRows.append(e('p','暂无已记录查询。'));
  if(!data.evaluations.length)panel.append(e('p','Recall@K：未评测；暂无标注评测记录。'));
  for(const run of data.evaluations){
   const detail=e('details');detail.append(e('summary',`${run.dataset_version} · ${run.layer} · Recall@${run.k}：${run.macro_recall==null?'未评测':(run.macro_recall*100).toFixed(1)+'%'}`),
