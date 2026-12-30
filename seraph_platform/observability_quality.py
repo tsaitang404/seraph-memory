@@ -86,6 +86,49 @@ def visible_candidate_ids(store, scope_id, candidate_ids, source_versions):
     return visible
 
 
+def recall_coverage(store, session, scope_id, candidate_ids, source_versions, *, start=None, end=None):
+    """Current native recall admission within wholly visible knowledge.
+
+    A historical source window cannot reconstruct the old trust, temporal,
+    endpoint and promotion gates, so never label a live read as an as-of rate.
+    """
+    if start is not None or end is not None:
+        return {'as_of': None, 'layers': None,
+                'unavailable_reason': 'Historical recall admission is not recorded for the selected period.'}
+    from .retrieval import Retrieval
+    ids = visible_candidate_ids(store, scope_id, candidate_ids, source_versions)
+    if len(ids) > 500:
+        fail('LIMIT_EXCEEDED', 'Narrow the source cohort for recall coverage.')
+    retrieval = Retrieval(store)
+    layers = {}
+    for layer in ('L2', 'L3'):
+        total = admitted = 0
+        for aid in sorted(ids):
+            if layer == 'L2':
+                row = store.db.execute('SELECT current_revision AS revision FROM assertions '
+                                       'WHERE scope_id=? AND id=?', (scope_id, aid)).fetchone()
+            else:
+                row = store.db.execute("SELECT accepted_revision AS revision FROM acceptances "
+                                       "WHERE scope_id=? AND assertion_id=? AND status='accepted'",
+                                       (scope_id, aid)).fetchone()
+            if row is None:
+                continue
+            evidence = {(r['source_id'], r['source_revision']) for r in store.db.execute('''
+                SELECT source_id,source_revision FROM assertion_evidence
+                WHERE scope_id=? AND assertion_id=? AND assertion_revision=?''',
+                (scope_id, aid, row['revision']))}
+            if not evidence or not evidence <= source_versions:
+                continue
+            total += 1
+            admitted += bool(retrieval._eligible(session, scope_id, layer, None,
+                                                 _assertion_id=aid))
+        layers[layer] = {'numerator': admitted, 'denominator': total,
+                         'value': admitted / total if total else None,
+                         'excluded': total - admitted}
+    return {'as_of': store.clock(), 'layers': layers,
+            'unavailable_reason': None,
+            'definition': 'At the current read snapshot, native query-independent recall admission divided by fully visible knowledge in each layer. Excluded combines native review, source, time, endpoint and promotion gates; it does not claim a unique cause. No query relevance score is included.'}
+
 def promotion_snapshot(store,scope_id,source_versions,*,start=None,end=None):
     now = store.clock()
     as_of = min(now,end) if end is not None else now

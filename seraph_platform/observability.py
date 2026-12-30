@@ -221,11 +221,13 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
                                     instance_id=instance_id,start=start,end=end,
                                     unbound_cache_ids={item['cache_id'] for item in items if item['cache_id'] not in owners},
                                     admin=bool(principal['admin']))
-        from .observability_quality import promotion_snapshot, confidence_trend
+        from .observability_quality import promotion_snapshot, confidence_trend, recall_coverage
         promotion = promotion_snapshot(store,scope_id,visible_source_versions,start=start,end=end)
         review_trend = confidence_trend(store,scope_id,assertion_ids,visible_source_versions,start=start,end=end)
+        coverage = recall_coverage(store,session,scope_id,assertion_ids,visible_source_versions,
+                                   start=start,end=end)
         return {'scope_id': scope_id, 'instance_id': instance_id,
-                'projections': projections, 'promotion': promotion,
+                'projections': projections, 'promotion': promotion, 'recall_coverage': coverage,
                 'review_trend_utc': review_trend,
                 'review_trend_definition': 'Daily UTC cutoff of retained assertion and review versions in the selected source cohort. Every retained candidate revision must remain visible now. Evidence links have no attachment timestamp, so historical evidence membership and historical instance ownership cannot be reconstructed; current bindings only fence the present view.',
                 'available_instances': sorted(allowed_instances),

@@ -132,6 +132,9 @@ class ObservabilityTests(PlatformCase):
         current = snapshot(self.store,self.agent,self.scope,instance_id=first['id'])['current_review']
         self.assertEqual(current['confidence_buckets']['unassessed'],1)
         self.assertEqual(current['status_counts'],{'unassessed':1})
+        coverage = snapshot(self.store,self.agent,self.scope,instance_id=first['id'])['recall_coverage']
+        self.assertEqual(coverage['layers']['L2']['denominator'],1)
+        self.assertIsNone(coverage['layers']['L3']['value'])
         # A second current candidate has evidence from both instance sources.
         # The first instance may see its ID but not its review distribution.
         mixed = self.store.create_assertion(self.admin,self.scope,body={'text':'mixed synthetic candidate'},
@@ -148,6 +151,14 @@ class ObservabilityTests(PlatformCase):
         self.assertEqual(only_first['current_review']['confidence_buckets']['below_0_5'],0)
         self.assertNotIn(mixed, only_first['l2_candidate_ids'])
         self.assertEqual(only_first['summary']['distinct_l2_candidates'],1)
+        self.assertEqual(only_first['recall_coverage']['layers']['L2']['denominator'],1)
+        self.assertNotIn(mixed,str(only_first))
+        admin_coverage = snapshot(self.store,self.admin,self.scope)['recall_coverage']['layers']['L2']
+        self.assertEqual(admin_coverage['denominator'],2)
+        self.assertEqual(admin_coverage['numerator'],1)  # Rejected current revision is not recallable.
+        self.assertEqual(admin_coverage['excluded'],1)
+        self.assertIsNone(snapshot(self.store,self.agent,self.scope,instance_id=first['id'],
+                                   start=0,end=self.clock()+1)['recall_coverage']['layers'])
         # A claim attached to the visible source must also hide a mixed ID.
         job = JobQueue(self.store)._enqueue(self.scope,kind='knowledge.extract',
             dedupe_key='mixed-claim',payload={'source_id':source_one,'source_revision':1},input_versions=[])
@@ -275,6 +286,10 @@ class ObservabilityTests(PlatformCase):
         self.assertEqual(metric['denominator'],3)
         self.assertEqual(metric['numerator'],2)
         self.assertEqual(metric['value'],2/3)
+        coverage = snapshot(self.store,self.agent,self.scope,instance_id=first['id'])['recall_coverage']
+        self.assertEqual(coverage['layers']['L2']['denominator'],3)
+        self.assertEqual(coverage['layers']['L3']['denominator'],1)  # Retracted acceptance is absent.
+        self.assertEqual(coverage['layers']['L3']['numerator'],0)  # Synthetic automatic record fails native promotion readiness.
         self.assertEqual(metric['first_promotion_methods'],{'automatic':1,'direct_or_legacy':1})
         self.assertEqual(metric['pending_review'],1)
         self.assertEqual(sorted(x['duration_seconds'] for x in metric['items'] if x['ever_promoted']),[7,7])
