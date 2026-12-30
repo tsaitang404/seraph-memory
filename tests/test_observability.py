@@ -244,6 +244,19 @@ class ObservabilityTests(PlatformCase):
         self.assertEqual(snapshot(self.store,self.agent,self.scope,start=born,end=born+1)['promotion']['numerator'],0)
         self.assertEqual(snapshot(self.store,self.agent,self.scope,start=born,end=cutoff)['promotion']['numerator'],2)
         self.assertIsNone(snapshot(self.store,self.agent,self.scope,start=born+100)['promotion']['value'])
+        # Historical cutoffs cannot disclose a stable ID after a later revision
+        # links it to evidence private to the other instance.
+        later = self.store.create_assertion(self.admin,self.scope,body={'text':'later mixed'},
+            source_id=source,source_revision=1,operation_id=self.op())['assertion_id']
+        historical_cutoff = self.clock() + 1
+        self.clock.now += 2
+        self.store.revise_assertion(self.admin,self.scope,later,body={'text':'later private'},
+            source_id=hidden_source,source_revision=1,expected_revision=1,
+            reason='synthetic private revision',operation_id=self.op())
+        old_view = snapshot(self.store,self.agent,self.scope,instance_id=first['id'],
+            start=born,end=historical_cutoff)['promotion']
+        self.assertNotIn(later,str(old_view))
+        self.assertEqual(old_view['denominator'],3)
 
     def test_projection_results_conflicts_and_retries_use_the_same_instance_fence(self):
         first = HermesInstances(self.store).register(self.admin,self.scope,profile_id='sync-one',home='/synthetic/one',
@@ -254,6 +267,15 @@ class ObservabilityTests(PlatformCase):
             auto_compress=False,operation_id=self.op())['cache_id']
         self.bind(cache,first,'sync-one'); self.bind(cache,second,'sync-two')
         docs = ['doc-sync-one','doc-sync-two']
+        # An unbound projection on the shared cache is not owned by either
+        # instance; selecting one must not expose its history or metadata.
+        self.store.db.execute('''INSERT INTO plugin_documents
+            (id,scope_id,plugin_id,profile_id,relative_path,note_id,source_id,revision,cache_id,instance_id)
+            SELECT 'doc-sync-unbound',scope_id,plugin_id,profile_id,'unbound.md','note-unbound',
+                   source_id,1,cache_id,NULL FROM plugin_documents WHERE id=?''',(docs[0],))
+        self.store.db.execute("""INSERT INTO plugin_document_baselines VALUES
+            ('doc-sync-unbound',?,1,'PRIVATE_BASE','PRIVATE_LOCAL','PRIVATE_REMOTE','private-blob','conflict',?,?,?)""",
+            (self.scope,self.admin.principal_id,self.op(),self.clock()))
         for doc, owner in zip(docs,[first,second]):
             self.store.db.execute("""INSERT INTO plugin_document_baselines VALUES
                 (?,?,1,'PRIVATE_BASE','PRIVATE_LOCAL','PRIVATE_REMOTE','private-blob','conflict',?,?,?)""",
@@ -270,13 +292,15 @@ class ObservabilityTests(PlatformCase):
         self.store.db.execute("INSERT INTO plugin_sync_results VALUES (?,?,'synced',?,?,?)",
             ('attempt-'+docs[0],self.scope,'{"secret":"PRIVATE_RESULT"}',self.admin.principal_id,self.clock()))
         visible = snapshot(self.store,self.agent,self.scope,instance_id=first['id'])['projections']
+        self.assertNotIn('doc-sync-unbound',str(visible))
         shared = snapshot(self.store,self.admin,self.scope)['projections']
         self.assertEqual(visible['summary'],{'documents':1,'baseline_events':1,'delivery_attempts':1,
             'synced':1,'failed':0,'pending':0,'conflict_documents':1})
         self.assertEqual(shared['summary']['delivery_attempts'],2)
         self.assertEqual(shared['summary']['failed'],1)
-        self.assertEqual(shared['summary']['conflict_documents'],2)
+        self.assertEqual(shared['summary']['conflict_documents'],3)
         self.assertEqual(snapshot(self.store,self.worker,self.scope)['projections']['summary']['synced'],0)
+        self.assertNotIn('doc-sync-unbound',str(snapshot(self.store,self.agent,self.scope)['projections']))
         serialized = str(visible)
         for hidden in (docs[1],second['id'],'PRIVATE_','SECRET_','secret-blob'):
             self.assertNotIn(hidden,serialized)

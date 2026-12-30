@@ -44,6 +44,9 @@ def promotion_snapshot(store,scope_id,source_versions,*,start=None,end=None):
             FROM assertion_evidence WHERE scope_id=? AND source_id=? AND source_revision=?""",(scope_id,sid,rev)))
     if len(candidates) > 5000:
         fail('LIMIT_EXCEEDED','Narrow the knowledge cohort.')
+    # An ID remains shared across its entire retained history. A historical
+    # cutoff cannot reveal it once any retained revision has private evidence.
+    candidates = visible_candidate_ids(store, scope_id, candidates, source_versions)
     items = []
     for aid in sorted(candidates):
         revisions = store.db.execute("""SELECT revision,recorded_at FROM assertion_revisions

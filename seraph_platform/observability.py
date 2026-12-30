@@ -218,7 +218,9 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
                           'source_version_count_delta': len(linked) - len(previous_versions)}
         from .observability_sync import snapshot as sync_snapshot
         projections = sync_snapshot(store,scope_id,{item['cache_id'] for item in items},allowed_instances,
-                                    instance_id=instance_id,start=start,end=end)
+                                    instance_id=instance_id,start=start,end=end,
+                                    unbound_cache_ids={item['cache_id'] for item in items if item['cache_id'] not in owners},
+                                    admin=bool(principal['admin']))
         from .observability_quality import promotion_snapshot
         promotion = promotion_snapshot(store,scope_id,visible_source_versions,start=start,end=end)
         return {'scope_id': scope_id, 'instance_id': instance_id,

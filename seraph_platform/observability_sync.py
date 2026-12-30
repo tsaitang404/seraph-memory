@@ -3,12 +3,15 @@ from .core import fail
 from .source_blocks import blocked
 
 
-def snapshot(store, scope_id, cache_ids, allowed_instances, *, instance_id=None, start=None, end=None):
+def snapshot(store, scope_id, cache_ids, allowed_instances, *, instance_id=None, start=None, end=None,
+             unbound_cache_ids=None, admin=False):
+    if unbound_cache_ids is None:
+        unbound_cache_ids = set()
     def in_period(at):
         return (start is None or at >= start) and (end is None or at < end)
 
     def visible_owner(owner):
-        return (owner is None or owner in allowed_instances) and (instance_id is None or owner in (None, instance_id))
+        return (owner is None or owner in allowed_instances) and (instance_id is None or owner == instance_id)
 
     events = []
     conflicts = set()
@@ -18,6 +21,8 @@ def snapshot(store, scope_id, cache_ids, allowed_instances, *, instance_id=None,
             WHERE scope_id=? AND cache_id=? ORDER BY id""", (scope_id, cache_id)).fetchall()
         for doc in rows:
             if not visible_owner(doc['instance_id']):
+                continue
+            if doc['instance_id'] is None and not admin and cache_id not in unbound_cache_ids:
                 continue
             documents.append(doc['id'])
             baselines = store.db.execute("""SELECT revision,state,created_at FROM plugin_document_baselines
