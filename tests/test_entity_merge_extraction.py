@@ -28,7 +28,7 @@ class MergeExtractionTests(unittest.TestCase):
    with patch.object(self.transport,'language',return_value=output):done=self.extraction.run_one(f.admin,f.scope)
   self.assertEqual(done['state'],'succeeded',done);self.job=job;return done
  def history(self):
-  db=self.f.store.db;tables=sorted(EXTRACTION_HISTORY_TABLES|{'evidence_producer_bindings'})
+  db=self.f.store.db;tables=sorted(EXTRACTION_HISTORY_TABLES|{'evidence_producer_bindings','extraction_job_events'})
   result={t:[tuple(r) for r in db.execute('SELECT * FROM '+t+' ORDER BY 1,2,3')] for t in tables}
   result['jobs']=[tuple(r) for r in db.execute("SELECT * FROM jobs WHERE kind='knowledge.extract' ORDER BY id")]
   return result
@@ -57,6 +57,20 @@ class MergeExtractionTests(unittest.TestCase):
   lineage=EvidenceInheritance(f.store).inspect(f.admin,f.scope,contribution_id=child);self.assertTrue(lineage['derived'])
   self.undo();self.assertEqual(self.history(),before);self.assertEqual(f.store.get_assertion(f.admin,f.scope,key)['revision'],3)
   self.assertEqual(f.store.db.execute("SELECT count(*) FROM jobs WHERE kind='knowledge.extract'").fetchone()[0],1)
+ def test_transition_history_schema_extension_requires_review(self):
+  self.extract();self.drain();db=self.f.store.db
+  db.execute('ALTER TABLE extraction_job_events ADD COLUMN unreviewed_entity_id TEXT')
+  before=self.history()
+  with self.f.store.transaction(read_only=True),self.assertRaises(PlatformError) as error:
+   import_reference_guard(self.f.store,self.f.scope)
+  self.assertEqual(error.exception.code,'MERGE_SCOPE_UNSUPPORTED');self.assertEqual(self.history(),before)
+ def test_later_transition_history_prevents_compensation_overwrite(self):
+  self.extract();self.prepare();self.h.apply();db=self.f.store.db
+  with self.f.store.transaction():
+   db.execute("INSERT INTO extraction_job_events(scope_id,job_id,event,attempt,at) VALUES (?,?,'succeeded',1,?)",(self.f.scope,self.job['id'],self.f.store.clock()))
+  before=self.history()
+  with self.assertRaises(PlatformError) as error:self.undo()
+  self.assertEqual(error.exception.code,'REVISION_CONFLICT');self.assertEqual(self.history(),before)
  def test_pending_unresolved_proposal_survives_merge_and_undo_without_entity_creation(self):
   self.extract('unknown-entity');self.prepare();before=self.history();count=self.f.store.db.execute('SELECT count(*) FROM entities').fetchone()[0]
   self.h.apply();self.undo();self.assertEqual(self.history(),before)

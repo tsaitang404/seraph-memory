@@ -1,4 +1,4 @@
-from test_schema_fixture import SOURCE_REVIEW_HISTORY_OBJECTS,SCOPE_CURRENT_OBJECTS,INSTANCE_OBJECTS,INSTANCE_TABLES
+from test_schema_fixture import SOURCE_REVIEW_HISTORY_OBJECTS,SCOPE_CURRENT_OBJECTS,INSTANCE_OBJECTS,INSTANCE_TABLES,RECALL_TABLES
 from test_schema_fixture import EVIDENCE_APPROVAL_LOOKUP_OBJECTS
 from test_schema_fixture import EVIDENCE_APPEND_SCAN_OBJECTS,EVIDENCE_APPEND_SCAN_TABLES
 from test_schema_fixture import COALESCENCE_EXTENSION_LOOKUP_OBJECTS
@@ -103,8 +103,10 @@ class ReviewLookupTests(unittest.TestCase):
         path,claim,source=self.historical63();before=self.snapshot(path);inode=path.stat().st_ino;f=self.f
         with closing(PlatformStore(path)) as upgraded:
             assert_current_schema(self,upgraded);assert_empty_alias_table(self,upgraded);self.assertEqual(path.stat().st_ino,inode)
+            for table in RECALL_TABLES:
+                self.assertEqual(upgraded.db.execute('SELECT count(*) FROM '+table).fetchone()[0],0)
             after=self.snapshot(path)
-            excluded={'scope_mutation_epochs','platform_meta','read_mutation_events','sqlite_sequence','read_evidence_meta','read_evidence_generation'}|REDIRECT_TABLES|IDENTITY_REVIEW_TABLES|EVIDENCE_IDENTITY_TABLES|NOTE_SELECTION_TABLES|INTERPRETATION_TABLES|ALIAS_TABLES|ASSERTION_IDENTITY_TABLES|COALESCENCE_EVIDENCE_TABLES|COALESCENCE_ADOPTION_TABLES|COALESCENCE_ADOPTION_STATE_TABLES|COALESCENCE_EXTENSION_TABLES|EVIDENCE_APPEND_SCAN_TABLES|set(INSTANCE_TABLES)|{'extraction_job_events'}
+            excluded={'scope_mutation_epochs','platform_meta','read_mutation_events','sqlite_sequence','read_evidence_meta','read_evidence_generation'}|REDIRECT_TABLES|IDENTITY_REVIEW_TABLES|EVIDENCE_IDENTITY_TABLES|NOTE_SELECTION_TABLES|INTERPRETATION_TABLES|ALIAS_TABLES|ASSERTION_IDENTITY_TABLES|COALESCENCE_EVIDENCE_TABLES|COALESCENCE_ADOPTION_TABLES|COALESCENCE_ADOPTION_STATE_TABLES|COALESCENCE_EXTENSION_TABLES|EVIDENCE_APPEND_SCAN_TABLES|set(INSTANCE_TABLES)|{'extraction_job_events'}|set(RECALL_TABLES)
             self.assertEqual({k:v for k,v in before[1].items() if k not in excluded},
                              {k:v for k,v in after[1].items() if k not in excluded})
             self.assertEqual(upgraded.db.execute('SELECT state FROM read_evidence_meta').fetchone()[0],'building')

@@ -220,7 +220,11 @@ class JobQueue:
             self.store._authorize(session, scope_id, 'work')
             now = self.store.clock()
             # Exhausted leases become failed, not immortal running tasks.
-            self.store.db.execute("UPDATE jobs SET state='failed',error_code='LEASE_EXHAUSTED',lease_until=NULL,updated_at=? WHERE scope_id=? AND state='running' AND lease_until<=? AND attempts>=max_attempts", (now, scope_id, now))
+            exhausted = "scope_id=? AND state='running' AND lease_until<=? AND attempts>=max_attempts"
+            # Even a zero-row UPDATE can initialize an AUTOINCREMENT sequence
+            # used by a trigger. Keep an idle claim free of durable writes.
+            if self.store.db.execute('SELECT 1 FROM jobs WHERE '+exhausted+' LIMIT 1', (scope_id, now)).fetchone():
+                self.store.db.execute("UPDATE jobs SET state='failed',error_code='LEASE_EXHAUSTED',lease_until=NULL,updated_at=? WHERE "+exhausted, (now, scope_id, now))
             query = "SELECT * FROM jobs WHERE scope_id=? AND attempts<max_attempts AND ((state IN ('queued','retry_wait') AND run_after<=?) OR (state='running' AND lease_until<=?))"
             params = [scope_id, now, now]
             if job_id is not None:
