@@ -300,7 +300,17 @@ class PlatformStore:
                     self.db.execute("UPDATE platform_meta SET value=? WHERE key='schema_version'", (str(number),))
                 extra = self.db.execute('SELECT value FROM platform_meta WHERE key=?',
                                         (f'migration_{number}_digest',)).fetchone()
-                if not extra or extra[0] != extra_digest:
+                # One locally distributed v100 used the same eighteen triggers in
+                # a different order and with different comments. Accept only that
+                # exact historical checksum paired with the canonical v100 file;
+                # the complete trigger inventory is checked below in this same
+                # transaction before any migration can commit.
+                legacy_v100 = (
+                    number == 100 and current >= 100 and extra
+                    and extra[0] == 'eca68584c837db1bb8964e84caed970942e89414263fa9aa80f972ea5dae24e0'
+                    and extra_digest == '26ff60ed73b04b2a01824ab47d3d68bd77d15923875fcad83a8dda32fcfcfc69'
+                )
+                if not extra or (extra[0] != extra_digest and not legacy_v100):
                     fail('SCHEMA_VERSION', 'Unexpected migration definition.')
             from .read_mutation_tracking import _tracking
             instance_tables=('hermes_instances','hermes_instance_runtime_state','hermes_instance_events',

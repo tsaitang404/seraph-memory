@@ -99,6 +99,61 @@ class InstanceMutationMigrationTests(unittest.TestCase):
                              [('queued',1,3.0)])
             self.assertEqual(store.db.execute('SELECT state FROM jobs WHERE id=\'old-job\'').fetchone()[0],'queued')
 
+    def test_legacy_v100_digest_upgrades_when_tracking_is_exact(self):
+        legacy_digest = 'eca68584c837db1bb8964e84caed970942e89414263fa9aa80f972ea5dae24e0'
+        with closing(sqlite3.connect(self.path)) as db:
+            without_extraction_event_schema(db)
+            db.execute("UPDATE platform_meta SET value='100' WHERE key='schema_version'")
+            db.execute("UPDATE platform_meta SET value=? WHERE key='migration_100_digest'", (legacy_digest,))
+            db.commit()
+        with closing(PlatformStore(self.path)) as store:
+            self.assertEqual(store.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()[0], PlatformStore.SCHEMA_VERSION)
+            self.assertEqual(store.db.execute("SELECT value FROM platform_meta WHERE key='migration_100_digest'").fetchone()[0], legacy_digest)
+            self.assertEqual({r[0] for r in store.db.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'read_mutation_track_hermes_%'")}, INSTANCE_MUTATION_OBJECTS)
+        with closing(PlatformStore(self.path)) as reopened:
+            self.assertEqual(reopened.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()[0], PlatformStore.SCHEMA_VERSION)
+
+    def test_legacy_v100_digest_rejects_missing_trigger_and_rolls_back(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            without_extraction_event_schema(db)
+            db.execute("UPDATE platform_meta SET value='100' WHERE key='schema_version'")
+            db.execute("UPDATE platform_meta SET value=? WHERE key='migration_100_digest'", ('eca68584c837db1bb8964e84caed970942e89414263fa9aa80f972ea5dae24e0',))
+            db.execute('DROP TRIGGER read_mutation_track_hermes_instances_insert')
+            db.commit()
+            before = list(db.iterdump())
+        with self.assertRaises(PlatformError) as error:
+            PlatformStore(self.path)
+        self.assertEqual(error.exception.code, 'SCHEMA_VERSION')
+        self.assertIn('mutation tracking', str(error.exception))
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(list(db.iterdump()), before)
+
+    def test_legacy_v100_digest_does_not_allow_a_modified_migration_file(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("UPDATE platform_meta SET value=? WHERE key='migration_100_digest'", ('eca68584c837db1bb8964e84caed970942e89414263fa9aa80f972ea5dae24e0',))
+            db.commit()
+            before = list(db.iterdump())
+        native = Path.read_text
+        def modified(path, *args, **kwargs):
+            text = native(path, *args, **kwargs)
+            return text + '\n-- modified' if path.name == 'migration_v100.sql' else text
+        with patch.object(Path, 'read_text', modified), self.assertRaises(PlatformError) as error:
+            PlatformStore(self.path)
+        self.assertEqual(error.exception.code, 'SCHEMA_VERSION')
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(list(db.iterdump()), before)
+
+    def test_unknown_v100_digest_remains_rejected(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            db.execute("UPDATE platform_meta SET value=? WHERE key='migration_100_digest'", ('0' * 64,))
+            db.commit()
+            before = list(db.iterdump())
+        with self.assertRaises(PlatformError) as error:
+            PlatformStore(self.path)
+        self.assertEqual(error.exception.code, 'SCHEMA_VERSION')
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(list(db.iterdump()), before)
+
     def test_missing_or_tampered_trigger_refuses_reopen(self):
         with closing(sqlite3.connect(self.path)) as db:
             db.execute('DROP TRIGGER read_mutation_track_hermes_instances_insert');db.commit()
