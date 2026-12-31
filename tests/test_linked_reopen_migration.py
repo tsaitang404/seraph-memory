@@ -5,12 +5,14 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 from seraph_platform import PlatformStore,PlatformError
-from test_schema_fixture import without_linked_reopen_schema
+from test_schema_fixture import without_linked_reopen_schema, pre_v101_extraction_fixture
 import test_extraction_linked_reopen as fixtures
 
 class LinkedReopenMigrationTests(unittest.TestCase):
  def setUp(self):
-  self.h=fixtures.LinkedReopenTests();self.h.setUp();self.addCleanup(self.h.doCleanups);self.f=self.h.f
+  self.h=fixtures.LinkedReopenTests();self.addCleanup(self.h.doCleanups)
+  with pre_v101_extraction_fixture():self.h.setUp()
+  self.f=self.h.f
  def historical(self):
   path=self.f.store.path.parent/'historical68.db'
   with closing(sqlite3.connect(path)) as db:

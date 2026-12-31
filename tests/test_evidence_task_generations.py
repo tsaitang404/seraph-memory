@@ -1,6 +1,6 @@
 """Evidence changes fence current leases and schedule one new exact-context task."""
 from test_schema_fixture import assert_current_schema
-from contextlib import closing
+from contextlib import closing,nullcontext
 from pathlib import Path
 import json,sqlite3,unittest
 from unittest.mock import patch
@@ -12,7 +12,7 @@ from seraph_platform.evidence_tasks import epoch,inputs_current
 from seraph_platform.queue import JobQueue
 from seraph_platform.review import KnowledgeReview
 from seraph_platform.worker import PipelineWorker
-from test_schema_fixture import without_evidence_tasks_schema
+from test_schema_fixture import without_evidence_tasks_schema,pre_v101_extraction_fixture
 
 
 class Embedding:
@@ -27,7 +27,11 @@ class Embedding:
 class EvidenceTaskTests(unittest.TestCase):
     def setUp(self):
         self.f=fixtures.ExtractionTests();self.f.setUp();self.addCleanup(self.f.doCleanups)
-        f=self.f;f.enqueue();done=f.process();self.key=done['result']['ingested'][0]['assertion_id']
+        f=self.f
+        historical=self._testMethodName in ('test_core59_index_migration_preserves_data_and_missing_index_is_not_silently_repaired','test_partial_core60_migration_rolls_back_index_and_metadata')
+        with pre_v101_extraction_fixture() if historical else nullcontext():
+            f.enqueue();done=f.process()
+        self.key=done['result']['ingested'][0]['assertion_id']
         self.body=f.store.get_assertion(f.admin,f.scope,self.key)['body'];self.transport=Embedding();self.worker=PipelineWorker(f.store,transport=self.transport);self.queue=JobQueue(f.store)
     def jobs(self,kind):
         return [self.queue._decode(r) for r in self.f.store.db.execute('SELECT * FROM jobs WHERE kind=? ORDER BY rowid',(kind,))]

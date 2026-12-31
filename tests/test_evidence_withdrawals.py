@@ -7,7 +7,7 @@ from unittest.mock import patch
 import test_extraction as fixtures
 import test_evidence_producers as producers
 from test_model_transport import configuration
-from test_schema_fixture import without_evidence_withdrawals_schema,EVIDENCE_WITHDRAWAL_OBJECTS
+from test_schema_fixture import without_evidence_withdrawals_schema,EVIDENCE_WITHDRAWAL_OBJECTS,pre_v101_extraction_fixture
 from seraph_platform import PlatformStore,PlatformError
 from seraph_platform.evidence_contributions import EvidenceContributions
 from seraph_platform.evidence_withdrawals import EvidenceWithdrawals
@@ -192,7 +192,9 @@ class WithdrawalTests(unittest.TestCase):
         self.assertEqual(f.store.db.execute('SELECT count(*) FROM assertion_evidence WHERE assertion_id=?',(target['assertion_id'],)).fetchone()[0],2)
 
     def test_partial59_migration_rolls_back_all_new_objects(self):
-        f=self.f;self.auto();path=f.store.path.parent/'failed59.db'
+        f=self.f
+        with pre_v101_extraction_fixture():self.auto()
+        path=f.store.path.parent/'failed59.db'
         with closing(sqlite3.connect(path)) as db:
             f.store.db.backup(db);without_evidence_withdrawals_schema(db);db.execute("UPDATE platform_meta SET value='58' WHERE key='schema_version'");db.commit()
         def snapshot():
@@ -248,7 +250,9 @@ class WithdrawalTests(unittest.TestCase):
         self.assertEqual(f.store.db.execute("SELECT count(*) FROM jobs WHERE kind='knowledge.verify'").fetchone()[0],2)
 
     def test_core58_migration_keeps_original_tables_and_no_invented_withdrawals(self):
-        f=self.f;_,key,c=self.auto();path=f.store.path.parent/'core58.db'
+        f=self.f
+        with pre_v101_extraction_fixture():_,key,c=self.auto()
+        path=f.store.path.parent/'core58.db'
         with closing(sqlite3.connect(path)) as db:
             f.store.db.backup(db);without_evidence_withdrawals_schema(db);db.execute("UPDATE platform_meta SET value='58' WHERE key='schema_version'");db.commit()
             names=[r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name!='platform_meta'")]

@@ -1,5 +1,6 @@
 from test_schema_fixture import assert_current_schema
-from test_schema_fixture import without_context_pins_schema
+from test_schema_fixture import without_context_pins_schema,pre_v101_extraction_fixture
+from contextlib import nullcontext
 """Audited correction of dismissals, without silently undoing evidence links."""
 import sqlite3,unittest
 from unittest.mock import patch
@@ -8,7 +9,10 @@ from seraph_platform import PlatformError
 
 class ExtractionReopenTests(unittest.TestCase):
     def setUp(self):
-        self.h=fixtures.ExtractionResolutionTests();self.h.setUp();self.addCleanup(self.h.doCleanups);self.f=self.h.f
+        self.h=fixtures.ExtractionResolutionTests();self.addCleanup(self.h.doCleanups)
+        historical=self._testMethodName=='test_failed50_migration_preserves_nonempty49_decision_ledger'
+        with pre_v101_extraction_fixture() if historical else nullcontext():self.h.setUp()
+        self.f=self.h.f
     def plan(self):
         f=self.f;return f.extraction.review_reopen_preview(f.admin,f.scope,job_id=self.h.job['id'],ordinal=0)
     def reopen(self,plan,op='reopen',actor=None,confirm=True):

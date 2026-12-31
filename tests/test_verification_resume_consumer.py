@@ -1,5 +1,6 @@
 """Unsent exhausted-generation reports must not block explicitly resumed work."""
-from test_schema_fixture import assert_current_schema,without_alias_schema
+from test_schema_fixture import assert_current_schema,without_alias_schema,pre_v101_extraction_fixture
+from contextlib import nullcontext
 import json,unittest
 from pathlib import Path
 import test_initial_verification_consumer as fixtures
@@ -11,7 +12,10 @@ from seraph_platform.client import ClientError
 
 class ResumedGenerationConsumerTests(unittest.TestCase):
  def setUp(self):
-  self.h=fixtures.InitialVerificationConsumerTests();self.addCleanup(self.h.doCleanups);self.h.setUp();self.f=self.h.f;self.real=self.h.client
+  self.h=fixtures.InitialVerificationConsumerTests();self.addCleanup(self.h.doCleanups)
+  historical=self._testMethodName=='test_schema77_upgrade_preserves_native_receipts_and_reopen_is_read_only'
+  with pre_v101_extraction_fixture() if historical else nullcontext():self.h.setUp()
+  self.f=self.h.f;self.real=self.h.client
   for _ in range(2):
    task=self.real.call('verification_claim',{});self.real.call('verification_retry',dict(job_id=task['id'],fencing_token=task['fencing_token'],error_code='SYNTHETIC_RETRY'));self.f.now+=100
   real=self.real;outer=self

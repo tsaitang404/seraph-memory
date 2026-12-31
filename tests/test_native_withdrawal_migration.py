@@ -5,14 +5,16 @@ from contextlib import closing
 from unittest.mock import patch
 from seraph_platform import PlatformStore,PlatformError
 from seraph_platform.evidence_withdrawal_schema import related,predecessor_schema,verify
-from test_schema_fixture import without_native_withdrawal_schema
+from test_schema_fixture import without_native_withdrawal_schema, pre_v101_extraction_fixture
 import test_evidence_withdrawals as fixtures
 
 
 class NativeWithdrawalMigrationTests(unittest.TestCase):
     def setUp(self):
         self.h=fixtures.WithdrawalTests();self.addCleanup(self.h.doCleanups);self.h.setUp()
-        self.f=self.h.f;_,_,root=self.h.auto();self.h.apply(root)
+        self.f=self.h.f
+        with pre_v101_extraction_fixture():
+            _,_,root=self.h.auto();self.h.apply(root)
 
     def historical(self):
         path=self.f.store.path.parent/'native-withdrawal-historical74.db'

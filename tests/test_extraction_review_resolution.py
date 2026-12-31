@@ -1,5 +1,6 @@
 from test_schema_fixture import assert_current_schema
-from test_schema_fixture import without_context_pins_schema
+from test_schema_fixture import without_context_pins_schema,pre_v101_extraction_fixture
+from contextlib import nullcontext
 """Explicit reviewed decisions, original reports intact, no automatic trust."""
 import sqlite3,unittest
 from unittest.mock import patch
@@ -9,7 +10,9 @@ from seraph_platform import PlatformError
 class ExtractionResolutionTests(unittest.TestCase):
     def setUp(self):
         self.f=fixture.ExtractionTests();self.f.setUp();self.addCleanup(self.f.doCleanups)
-        f=self.f;f.transport.mode='unknown-entity';self.job=f.enqueue();f.process()
+        historical=self._testMethodName=='test_schema49_failure_rolls_back_then_reopens_original48_fixture'
+        with pre_v101_extraction_fixture() if historical else nullcontext():
+            f=self.f;f.transport.mode='unknown-entity';self.job=f.enqueue();f.process()
     def plan(self,**kw):
         f=self.f;return f.extraction.review_preview(f.admin,f.scope,job_id=self.job['id'],ordinal=0,**kw)
     def resolve(self,plan,op='resolve'):

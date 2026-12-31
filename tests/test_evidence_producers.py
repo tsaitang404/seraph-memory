@@ -5,7 +5,7 @@ import sqlite3,unittest
 from unittest.mock import patch
 import test_extraction as fixtures
 from test_model_transport import configuration
-from test_schema_fixture import without_evidence_producers_schema,EVIDENCE_PRODUCER_OBJECTS
+from test_schema_fixture import without_evidence_producers_schema,EVIDENCE_PRODUCER_OBJECTS,pre_v101_extraction_fixture
 from seraph_platform import PlatformStore,PlatformError
 from seraph_platform.evidence_contributions import EvidenceContributions
 from seraph_platform.evidence_producers import EvidenceProducers
@@ -129,7 +129,9 @@ class ProducerTests(unittest.TestCase):
             EvidenceProducers(f.store).bind(f.agent,f.scope,job['id'],0,kind='extraction.auto',decision_revision=0,operation_id='unrelated-command')
         self.assertEqual(len(self.entries(key)),1)
     def test_old57_contexts_stay_unbound_and_receipt_replay_does_not_backfill(self):
-        f=self.f;job,target,_,args=self.held();result=f.extraction.review_resolve(f.admin,f.scope,**args)
+        f=self.f
+        with pre_v101_extraction_fixture():job,target,_,args=self.held()
+        result=f.extraction.review_resolve(f.admin,f.scope,**args)
         path=f.store.path.parent/'historical57.db'
         with closing(sqlite3.connect(path)) as db:
             f.store.db.backup(db);without_evidence_producers_schema(db)
@@ -153,7 +155,9 @@ class ProducerTests(unittest.TestCase):
         self.assertEqual(f.store.db.execute('SELECT count(*) FROM extraction_claims').fetchone()[0],0)
 
     def test_partial58_migration_rolls_back_all_new_schema_and_metadata(self):
-        f=self.f;f.enqueue();f.process();path=f.store.path.parent/'failed58.db'
+        f=self.f
+        with pre_v101_extraction_fixture():f.enqueue();f.process()
+        path=f.store.path.parent/'failed58.db'
         with closing(sqlite3.connect(path)) as db:
             f.store.db.backup(db);without_evidence_producers_schema(db)
             db.execute("UPDATE platform_meta SET value='57' WHERE key='schema_version'");db.commit()

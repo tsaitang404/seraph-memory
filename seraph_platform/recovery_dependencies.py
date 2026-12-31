@@ -34,7 +34,18 @@ def inventory(connection):
         gateway['unresolved_calls']=connection.execute('SELECT count(*) FROM gateway_calls c WHERE NOT EXISTS(SELECT 1 FROM gateway_call_results r WHERE r.call_id=c.id)').fetchone()[0]
         gateway['unresolved_issued_calls']=connection.execute('SELECT count(*) FROM gateway_calls c JOIN gateway_call_attempts a ON a.call_id=c.id WHERE NOT EXISTS(SELECT 1 FROM gateway_call_results r WHERE r.call_id=c.id)').fetchone()[0]
         gateway['unknown_results']=connection.execute("SELECT count(*) FROM gateway_call_results WHERE outcome='unknown'").fetchone()[0]
+    observations={'keyed_runs':None,'private_key_included':False,
+                  'private_key_verified':False,'required_before_new_recording':None,
+                  'historical_metadata_read_requires_key':False}
+    if {'recall_observation_runs','operations','principals'}<=tables:
+        observations['keyed_runs']=connection.execute('''SELECT count(*)
+            FROM recall_observation_runs r JOIN principals p ON p.id=r.principal_id
+            JOIN operations o ON o.workspace_id=p.workspace_id AND o.principal_id=r.principal_id
+                             AND o.operation_id=r.operation_id
+            WHERE r.origin='workbench' AND json_extract(o.result_json,'$._observation_key_id') IS NOT NULL''').fetchone()[0]
+        observations['required_before_new_recording']=observations['keyed_runs']>0
     return {'schema':SCHEMA,'coverage':'core_snapshot_only','upstream_oauth':oauth,'gateway':gateway,
+            'query_observations':observations,
             'external_configuration':{
                 'trilium_connections':count('trilium_connection_heads'),
                 'plugin_configurations':count('plugin_heads'),
@@ -43,6 +54,8 @@ def inventory(connection):
             'required_checks':['original_host_database_and_guard_identity','upstream_grant_and_refresh_state',
                 'unresolved_remote_operations_without_replay','existing_accounts_sessions_and_permissions',
                 'existing_model_trilium_git_and_agent_dependencies','all_old_processes_stopped',
-                'post_snapshot_changes_reconciled','explicit_service_and_scope_resume'],
+                'post_snapshot_changes_reconciled','explicit_service_and_scope_resume']
+                +(['original_query_observation_private_key_before_recording']
+                  if observations['required_before_new_recording'] else []),
             'credentials_read':False,'external_state_verified':False,
             'snapshot_age_proves_remote_state':False,'ready_for_service_resume':False}

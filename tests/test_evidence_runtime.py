@@ -1,20 +1,22 @@
 """Core68 real native-view reads, synthetic withdrawal inputs only."""
 from test_schema_fixture import assert_current_schema
 import sqlite3,unittest
-from contextlib import closing
+from contextlib import closing,nullcontext
 from pathlib import Path
 from unittest.mock import patch
 from seraph_platform import PlatformStore,PlatformError
 from seraph_platform.evidence_inheritance import EvidenceInheritance
 from seraph_platform.read_evidence_index import ReadEvidenceIndex
-from test_schema_fixture import without_evidence_runtime_schema
+from test_schema_fixture import without_evidence_runtime_schema,pre_v101_extraction_fixture
 import test_extraction as fixtures
 
 class EvidenceRuntimeTests(unittest.TestCase):
  def setUp(self):
   f=self.f=fixtures.ExtractionTests();f.setUp();self.addCleanup(f.doCleanups)
   for n in range(2):f.store.create_entity(f.admin,f.scope,namespace='runtime',external_key=str(n),type_key='host',name=('Service','Host')[n],operation_id='runtime-entity-'+str(n))
-  f.transport.mode='structured';f.extraction.enqueue(f.agent,f.scope,source_id=f.source['source_id'],source_revision=1,model_revision=1,entity_ids=[r[0] for r in f.store.db.execute('SELECT id FROM entities WHERE scope_id=? ORDER BY id',(f.scope,))]);done=f.process();self.assertEqual(done['state'],'succeeded')
+  historical=self._testMethodName in ('test_partial_runtime_migration_rolls_back_view_triggers_and_version','test_upgrade_from_schema67_invalidates_prepared_evidence_and_preserves_inode')
+  with pre_v101_extraction_fixture() if historical else nullcontext():
+   f.transport.mode='structured';f.extraction.enqueue(f.agent,f.scope,source_id=f.source['source_id'],source_revision=1,model_revision=1,entity_ids=[r[0] for r in f.store.db.execute('SELECT id FROM entities WHERE scope_id=? ORDER BY id',(f.scope,))]);done=f.process();self.assertEqual(done['state'],'succeeded')
   self.key=done['result']['ingested'][0]['assertion_id'];self.root=f.store.db.execute('SELECT id FROM evidence_contributions WHERE assertion_id=?',(self.key,)).fetchone()[0]
   self.body=f.store.get_assertion(f.admin,f.scope,self.key)['body']
   self.endpoint=f.store.create_entity(f.admin,f.scope,namespace='runtime',external_key='new',type_key='host',name='Synthetic new spelling',operation_id='runtime-new-endpoint')['entity_id']

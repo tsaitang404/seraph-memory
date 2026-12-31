@@ -44,6 +44,9 @@ IMPORT_COLUMNS={
 }
 IMPORT_COLUMNS.update({
  'trilium_note_selection_revisions':'scope_id canonical_entity_id instance_id revision action mapping_id preferred_mapping_id request_json plan_json principal_id operation_id created_at',
+ # Passive transition metadata has no entity endpoints. Retain exact schema
+ # and all rows in the bounded merge/compensation fingerprint, like reports.
+ 'extraction_job_events':'sequence scope_id job_id event attempt at error_code',
  'extraction_claims':'job_id ordinal scope_id assertion_id assertion_revision source_id source_revision span_start span_end quote_digest',
  'extraction_review_resolutions':'scope_id job_id ordinal action preview_digest principal_id reason source_id source_revision target_assertion_id target_revision result_json operation_id created_at',
  'extraction_review_events':'scope_id job_id ordinal revision action preview_digest principal_id reason source_id source_revision target_assertion_id target_revision result_json operation_id created_at',

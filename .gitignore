@@ -11,3 +11,6 @@ build/
 
 # Local inventories, screenshots, logs and disposable test databases are not release sources.
 /artifacts/
+
+# Runtime observation keys must never enter source control.
+*.observations/

@@ -1,4 +1,4 @@
-from test_schema_fixture import SOURCE_REVIEW_HISTORY_OBJECTS,SCOPE_CURRENT_OBJECTS,INSTANCE_OBJECTS,INSTANCE_TABLES
+from test_schema_fixture import SOURCE_REVIEW_HISTORY_OBJECTS,SCOPE_CURRENT_OBJECTS,INSTANCE_OBJECTS,INSTANCE_TABLES,RECALL_TABLES
 from test_schema_fixture import EVIDENCE_APPROVAL_LOOKUP_OBJECTS
 from test_schema_fixture import EVIDENCE_APPEND_SCAN_OBJECTS,EVIDENCE_APPEND_SCAN_TABLES
 from test_schema_fixture import COALESCENCE_EXTENSION_LOOKUP_OBJECTS
@@ -87,6 +87,8 @@ class SubjectLookupTests(unittest.TestCase):
         path,other=self.historical();before=self.snapshot(path);inode=path.stat().st_ino
         with closing(PlatformStore(path)) as upgraded:
             assert_current_schema(self,upgraded);assert_empty_alias_table(self,upgraded);self.assertEqual(path.stat().st_ino,inode)
+            for table in RECALL_TABLES:
+                self.assertEqual(upgraded.db.execute('SELECT count(*) FROM '+table).fetchone()[0],0)
             self.assertEqual(upgraded.lexical_startup_status['state'],'verified')
             retrieval=Retrieval(upgraded)
             with upgraded.transaction(read_only=True):
@@ -99,7 +101,7 @@ class SubjectLookupTests(unittest.TestCase):
         after=self.snapshot(path)
         self.assertEqual({k:v for k,v in before[1].items() if k!='platform_meta'},
             {k:after[1][k] for k in before[1] if k!='platform_meta'})
-        self.assertEqual(set(after[1])-set(before[1]),{'evidence_contributions','evidence_producer_bindings','evidence_contribution_withdrawals','read_payload_meta','read_body_payloads','read_evidence_meta','read_evidence_generation','read_evidence_payloads','read_mutation_events','scope_mutation_epochs'}|REDIRECT_TABLES|IDENTITY_REVIEW_TABLES|EVIDENCE_IDENTITY_TABLES|NOTE_SELECTION_TABLES|INTERPRETATION_TABLES|ALIAS_TABLES|ASSERTION_IDENTITY_TABLES|COALESCENCE_EVIDENCE_TABLES|COALESCENCE_ADOPTION_TABLES|COALESCENCE_ADOPTION_STATE_TABLES|COALESCENCE_EXTENSION_TABLES|EVIDENCE_APPEND_SCAN_TABLES|set(INSTANCE_TABLES))
+        self.assertEqual(set(after[1])-set(before[1]),{'evidence_contributions','evidence_producer_bindings','evidence_contribution_withdrawals','read_payload_meta','read_body_payloads','read_evidence_meta','read_evidence_generation','read_evidence_payloads','read_mutation_events','scope_mutation_epochs'}|REDIRECT_TABLES|IDENTITY_REVIEW_TABLES|EVIDENCE_IDENTITY_TABLES|NOTE_SELECTION_TABLES|INTERPRETATION_TABLES|ALIAS_TABLES|ASSERTION_IDENTITY_TABLES|COALESCENCE_EVIDENCE_TABLES|COALESCENCE_ADOPTION_TABLES|COALESCENCE_ADOPTION_STATE_TABLES|COALESCENCE_EXTENSION_TABLES|EVIDENCE_APPEND_SCAN_TABLES|set(INSTANCE_TABLES)|{'extraction_job_events'}|set(RECALL_TABLES))
         additions=set(after[0])-set(before[0])
         self.assertEqual({row[1] for row in additions},EVIDENCE_CONTRIBUTION_OBJECTS|EVIDENCE_PRODUCER_OBJECTS|EVIDENCE_WITHDRAWAL_OBJECTS|EVIDENCE_TASK_OBJECTS|READ_PAYLOAD_OBJECTS|READ_EVIDENCE_OBJECTS|READ_MUTATION_OBJECTS|REVIEW_LOOKUP_OBJECTS|REDIRECT_OBJECTS|IDENTITY_REVIEW_OBJECTS|EVIDENCE_IDENTITY_OBJECTS|NOTE_SELECTION_OBJECTS|INTERPRETATION_OBJECTS|MAPPING_MULTIPLICITY_OBJECTS|{'endpoint_review_bindings','verification_resumption_events','verification_resumption_receipts'}|{'trilium_sync_maps','review_revisions','assertion_subject_revisions','extraction_review_event_transition'}|set(scope_objects())|ALIAS_OBJECTS|REFRESH_INDEX_OBJECTS|PARENT_LINK_OBJECTS|ASSERTION_IDENTITY_OBJECTS|COALESCENCE_EVIDENCE_OBJECTS|COALESCENCE_ADOPTION_OBJECTS|COALESCENCE_ADOPTION_STATE_OBJECTS|COALESCENCE_EXTENSION_OBJECTS|COALESCENCE_EXTENSION_LOOKUP_OBJECTS|EVIDENCE_APPEND_SCAN_OBJECTS|EVIDENCE_APPROVAL_LOOKUP_OBJECTS|SOURCE_REVIEW_HISTORY_OBJECTS|SCOPE_CURRENT_OBJECTS|INSTANCE_OBJECTS|{'plugin_documents','plugin_sync_attempts'})
         from seraph_platform.review_reset_schema import target_schema

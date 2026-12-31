@@ -9,7 +9,7 @@ import unittest
 from seraph_platform import PlatformStore, PlatformError
 from test_schema_fixture import (INSTANCE_TABLES, INSTANCE_MUTATION_OBJECTS,
                                  without_instance_mutation_schema, without_instance_schema,
-                                 assert_current_schema)
+                                 without_extraction_event_schema, assert_current_schema)
 
 
 ROWS = {
@@ -70,6 +70,35 @@ class InstanceMutationMigrationTests(unittest.TestCase):
         self.assertIn('Incomplete migration statement',str(error.exception))
         with closing(sqlite3.connect(self.old)) as db:self.assertEqual(list(db.iterdump()),before)
 
+    def test_interrupted_v101_upgrade_rolls_back_all_migrations(self):
+        with closing(sqlite3.connect(self.old)) as db:before=list(db.iterdump())
+        native=Path.read_text
+        def broken(path,*args,**kwargs):
+            text=native(path,*args,**kwargs)
+            return text+'\nCREATE TABLE incomplete_extraction_event(' if path.name=='migration_v101.sql' else text
+        with patch.object(Path,'read_text',broken),self.assertRaises(PlatformError):
+            PlatformStore(self.old)
+        with closing(sqlite3.connect(self.old)) as db:self.assertEqual(list(db.iterdump()),before)
+        with closing(PlatformStore(self.old)) as upgraded:assert_current_schema(self,upgraded)
+
+    def test_populated_v100_job_is_not_backfilled_and_future_transitions_are_recorded(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            without_extraction_event_schema(db)
+            db.execute("UPDATE platform_meta SET value='100' WHERE key='schema_version'")
+            db.execute("INSERT INTO workspaces (id,name) VALUES ('synthetic-workspace','Synthetic')")
+            db.execute("INSERT INTO scopes (id,workspace_id,name) VALUES ('synthetic-scope','synthetic-workspace','Synthetic')")
+            db.execute("""INSERT INTO jobs (id,scope_id,kind,dedupe_key,input_digest,payload_json,
+                input_versions_json,state,attempts,max_attempts,run_after,created_at,updated_at)
+                VALUES ('old-job','synthetic-scope','knowledge.extract','old-key','digest','{}','[]',
+                        'failed',1,3,0,1,2)""")
+            db.commit()
+        with closing(PlatformStore(self.path)) as store:
+            self.assertEqual(store.db.execute('SELECT count(*) FROM extraction_job_events').fetchone()[0],0)
+            store.db.execute("UPDATE jobs SET state='queued',updated_at=3 WHERE id='old-job'")
+            self.assertEqual([tuple(r) for r in store.db.execute('SELECT event,attempt,at FROM extraction_job_events')],
+                             [('queued',1,3.0)])
+            self.assertEqual(store.db.execute('SELECT state FROM jobs WHERE id=\'old-job\'').fetchone()[0],'queued')
+
     def test_missing_or_tampered_trigger_refuses_reopen(self):
         with closing(sqlite3.connect(self.path)) as db:
             db.execute('DROP TRIGGER read_mutation_track_hermes_instances_insert');db.commit()
@@ -77,6 +106,31 @@ class InstanceMutationMigrationTests(unittest.TestCase):
         with self.assertRaises(PlatformError) as error:PlatformStore(self.path)
         self.assertEqual(error.exception.code,'SCHEMA_VERSION')
         with closing(sqlite3.connect(self.path)) as db:self.assertEqual(list(db.iterdump()),before)
+
+    def test_extraction_event_objects_are_verified_without_repair(self):
+        from seraph_platform.extraction_event_schema import expected_objects
+        for name, sql in expected_objects().items():
+            if name == 'extraction_job_events':
+                continue  # Removing the table also removes its attached objects.
+            for tamper in (False, True):
+                with self.subTest(name=name, tamper=tamper):
+                    path = Path(self.tmp.name)/(name+str(tamper)+'.db')
+                    with closing(sqlite3.connect(self.path)) as source, closing(sqlite3.connect(path)) as db:
+                        source.backup(db)
+                        kind = 'INDEX' if name == 'extraction_job_events_job' else 'TRIGGER'
+                        db.execute('DROP '+kind+' "'+name+'"')
+                        if tamper:
+                            if kind == 'INDEX':
+                                db.execute('CREATE INDEX '+name+' ON extraction_job_events(job_id)')
+                            else:
+                                db.execute('CREATE TRIGGER "'+name+'" AFTER INSERT ON jobs BEGIN SELECT 1; END')
+                        db.commit()
+                        before = list(db.iterdump())
+                    with self.assertRaises(PlatformError) as error:
+                        PlatformStore(path)
+                    self.assertEqual(error.exception.code, 'SCHEMA_VERSION')
+                    with closing(sqlite3.connect(path)) as db:
+                        self.assertEqual(list(db.iterdump()), before)
 
     def test_historical_reverse_refuses_nonempty_instance_history(self):
         with closing(sqlite3.connect(self.path)) as db:
