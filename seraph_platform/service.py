@@ -39,6 +39,9 @@ class Credential:
     scope_ids: frozenset
     expires_at: float
     permissions: frozenset | None = None
+    binding_id: str | None = None
+    instance_id: str | None = None
+    channel: str | None = None
 
     def __post_init__(self):
         if self.permissions is not None and (not isinstance(self.permissions,frozenset) or not self.permissions or not self.permissions <= {'read','write','accept','work','maintenance','admin'}):raise ValueError('Explicit delegated permission ceiling required')
@@ -77,6 +80,8 @@ class ToolService:
         self.coalesce_pending_reads=coalesce_pending_reads
         self.read_execution_slots=read_execution_slots
         self.store = store
+        from .instance_credentials import InstanceCredentials
+        self.instance_credentials = InstanceCredentials(store)
         self.read_connections=read_connections
         from .read_pool import ReadServicePool
         self.read_pool=ReadServicePool(self,read_connections,execution_slots=read_execution_slots,coalesce_pending_reads=coalesce_pending_reads) if read_connections else None
@@ -728,9 +733,11 @@ class ToolService:
         for credential in self.credentials:
             if hmac.compare_digest(credential.digest, hashed): matched = credential
         if matched is None and self.credential_lookup is not None:matched=self.credential_lookup(hashed)
+        if matched is None:matched=self.instance_credentials.lookup(hashed)
         if matched is None or matched.expires_at <= self.store.clock():
             fail('UNAUTHENTICATED', 'Authentication required.')
         with self.store._lock: self.store._principal(Session(matched.principal_id))
+        if matched.binding_id is not None:self.instance_credentials.note_use(matched)
         return matched
 
     def configure_upstream_host(self,vault,providers):
@@ -780,6 +787,7 @@ class ToolService:
 
     def _recheck_credential(self,credential):
         current=credential if credential in self.credentials else self.credential_lookup(credential.digest) if self.credential_lookup is not None else None
+        if credential.binding_id is not None:current=self.instance_credentials.lookup(credential.digest)
         validator=_account_session_validator.get()
         if current!=credential and validator is not None and validator[0] is self:current=validator[1]()
         if current!=credential or credential.expires_at<=self.store.clock():fail('UNAUTHENTICATED','Authentication is no longer valid.')
@@ -795,6 +803,10 @@ class ToolService:
             audit=preview(self,credential,include_sources=False,scope_id=scope_id)
             if not audit['complete']:fail('TOOL_AUTHORITY_INCOMPLETE','Native catalog authority review is incomplete.')
             allowed=set(audit['visible_reviewed'])
+            if credential.binding_id is not None:
+                self._recheck_credential(credential)
+                from .instance_credentials import TOOLS
+                allowed &= TOOLS
             return [tool for tool in self.descriptors() if tool['name'] in allowed]
 
     def mcp_descriptors(self,credential,*,cursor=None):
@@ -803,7 +815,7 @@ class ToolService:
             return self._mcp_descriptors(credential,cursor=cursor)
     def _mcp_descriptors(self,credential,*,cursor=None):
         tools=self.native_descriptors(credential);catalog_meta={}
-        if self.gateway_router.enabled:
+        if self.gateway_router.enabled and credential.binding_id is None:
             try:tools+=self.gateway_router.descriptors(credential)
             except PlatformError as error:
                 if cursor is not None:fail('GATEWAY_CATALOG_CHANGED','Gateway availability changed; restart listing.')
@@ -1121,6 +1133,13 @@ class ToolService:
         return result
 
     def call(self, credential, name, arguments):
+        if credential.binding_id is not None:
+            from .instance_credentials import TOOLS
+            self._recheck_credential(credential)
+            if name not in TOOLS or not isinstance(arguments,dict):
+                fail('FORBIDDEN','Channel credentials are limited to capabilities and L3 search.')
+            if name=='memory_search' and arguments.get('layer')!='L3':
+                fail('FORBIDDEN','Channel credentials require explicit L3 retrieval.')
         if self.legacy_http is not None and credential.digest in self.legacy_http.bindings:
             fail('FORBIDDEN','A legacy HTTP credential is limited to its transport envelope.')
         if not isinstance(name, str) or name not in self.tools or not isinstance(arguments, dict):
@@ -1180,6 +1199,14 @@ class ToolService:
             elif self.read_pool is not None and eligible(name,arguments):value=self.read_pool.call(credential,name,arguments)
             else:value=method(Session(credential.principal_id), **arguments)
             validate(name,value,arguments=arguments)
+            if credential.binding_id is not None and name == 'memory_capabilities':
+                # Server verified the Bearer before entering this call. A forwarded
+                # caller/project/producer label never participates in this binding.
+                value={**value,'credential_binding':{
+                    'id':credential.binding_id,'instance_id':credential.instance_id,
+                    'channel':credential.channel,'principal_id':credential.principal_id,
+                    'scope_id':scope,'permissions':['read'],'layer':'L3',
+                    'final_caller_verified':False}}
             if self.record_query_observations and name in ('memory_search','memory_semantic_search','memory_hybrid_search') and arguments.get('cursor') is None:
                 from .query_observer import record_result
                 record_result(self,credential,scope,layer=arguments.get('layer','L2'),

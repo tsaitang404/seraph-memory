@@ -84,7 +84,13 @@ EXTRACTION_EVENT_OBJECTS=RECALL_OBJECTS|{'extraction_job_events','extraction_job
                           'extraction_job_event_transition','immutable_extraction_job_events_update',
                           'immutable_extraction_job_events_delete'}|{
                               'read_mutation_track_extraction_job_events_'+op for op in ('insert','update','delete')}
-INSTANCE_OBJECTS=set(INSTANCE_TABLES)|INSTANCE_MUTATION_OBJECTS|EXTRACTION_EVENT_OBJECTS|{
+CHANNEL_OBJECTS={'instance_credentials','instance_credential_events','instance_credentials_live_binding',
+    'instance_credentials_scope_listing','instance_credential_events_no_update',
+    'instance_credential_events_no_delete','sqlite_autoindex_instance_credentials_1',
+    'sqlite_autoindex_instance_credentials_2','sqlite_autoindex_instance_credential_events_1'}|{
+    'read_mutation_track_'+table+'_'+op for table in ('instance_credentials','instance_credential_events')
+    for op in ('insert','update','delete')}
+INSTANCE_OBJECTS=set(INSTANCE_TABLES)|INSTANCE_MUTATION_OBJECTS|EXTRACTION_EVENT_OBJECTS|CHANNEL_OBJECTS|{
     'hermes_instances_principal','hermes_instance_events_cursor','plugin_documents_instance',
     'plugin_attempts_instance','hermes_memory_projection_cache','hermes_instance_revision_scope',
     'hermes_instance_migrations_scope',
@@ -92,7 +98,7 @@ INSTANCE_OBJECTS=set(INSTANCE_TABLES)|INSTANCE_MUTATION_OBJECTS|EXTRACTION_EVENT
     ('hermes_instances',4),('hermes_instance_runtime_state',1),('hermes_instance_events',1),
     ('hermes_memory_projections',2),('hermes_instance_revisions',1),('hermes_instance_migrations',3))
     for i in range(1,count+1)}
-POST_84_TABLES={'assertion_identity_link_heads','assertion_identity_link_revisions'}|COALESCENCE_EVIDENCE_TABLES|COALESCENCE_ADOPTION_TABLES|COALESCENCE_ADOPTION_STATE_TABLES|COALESCENCE_EXTENSION_TABLES|EVIDENCE_APPEND_SCAN_TABLES|set(INSTANCE_TABLES)|{'extraction_job_events'}|set(RECALL_TABLES)
+POST_84_TABLES={'assertion_identity_link_heads','assertion_identity_link_revisions','instance_credentials','instance_credential_events'}|COALESCENCE_EVIDENCE_TABLES|COALESCENCE_ADOPTION_TABLES|COALESCENCE_ADOPTION_STATE_TABLES|COALESCENCE_EXTENSION_TABLES|EVIDENCE_APPEND_SCAN_TABLES|set(INSTANCE_TABLES)|{'extraction_job_events'}|set(RECALL_TABLES)
 
 def pre_v101_extraction_fixture():
     """Prevent future-only events while seeding a synthetic pre-v101 fixture.
@@ -131,6 +137,14 @@ def pre_v101_extraction_fixture():
 
 
 def without_recall_observation_schema(connection):
+    # Historical synthetic copies must exclude the newer inbound identity
+    # tables before their version marker is lowered. Never discard real rows.
+    for table in ('instance_credential_events','instance_credentials'):
+        if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
+            if connection.execute('SELECT 1 FROM '+table+' LIMIT 1').fetchone():
+                raise RuntimeError('Never remove nonempty channel credential history from a historical fixture')
+            connection.execute('DROP TABLE '+table)
+    connection.execute('DELETE FROM platform_meta WHERE key=?',('migration_'+str(103)+'_digest',))
     for table in reversed(RECALL_TABLES):
         if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
             if connection.execute('SELECT 1 FROM '+table+' LIMIT 1').fetchone():
