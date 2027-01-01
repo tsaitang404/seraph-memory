@@ -309,6 +309,7 @@ class ToolService:
         self.gateway_recovery=GatewayRecovery(store,self.gateway_router.executors)
         self.upstream_authorization=None
         self.tools = {
+            'observability_snapshot':(self._observability_snapshot,'Read-only scoped observability snapshot shared with the Web dashboard. Includes overview, source changes, graph evolution and recall evaluation. Interval is [start,end) in Unix seconds; optional instance_id uses current binding visibility. Returns metadata only, without source bodies or query text.'),
             'memory_capabilities':(self._memory_capabilities,'Read-only scoped Agent onboarding: curated L1/L2/L3/context/verification tool contracts filtered for this exact scope, plus presently authorized read/write/work/accept flags under live grants and credential ceiling. Not a complete catalog, object-level approval, model availability, running worker or host delivery proof. No writes or network.'),
             'gateway_oauth_recovery_check':(self._oauth_recovery_check,'Original owner checks exact existing private guard, metadata-only grant identity and complete shared Core bindings. Nonblocking local observation; no tokens read, network, refresh, activation or service-resume authorization. Missing or busy original guards are refused, never recreated.'),
             'gateway_oauth_suspension_preview':(self._oauth_suspension_preview,'Original owner reviews complete shared references before local suspension. No upstream revocation or network. Existing issued calls are not declared cancelled.'),
@@ -845,6 +846,10 @@ class ToolService:
         if offset+len(selected)<len(tools):page['nextCursor']=str(offset+len(selected))+':'+fingerprint
         return page
 
+    def _observability_snapshot(self, session, scope_id, *, instance_id=None, start=None, end=None):
+        from .observability import snapshot
+        return snapshot(self.store, session, scope_id, instance_id=instance_id, start=start, end=end)
+
     def _memory_capabilities(self,session,scope_id):
         with self.store.transaction():
             self.store._authorize(session,scope_id,'read')
@@ -1029,6 +1034,9 @@ class ToolService:
                     properties[key] = {'type':'integer','minimum':64,'maximum':100000}
                 elif key == 'compress_at':
                     properties[key] = {'type':'number','minimum':.1,'maximum':1}
+                elif name == 'observability_snapshot' and key in ('start','end'):
+                    properties[key] = {'type':['number','null'],'minimum':0,'exclusiveMaximum':1e12,
+                                       'description':'Unix seconds; interval includes start and excludes end.'}
                 elif key in {'confidence','min_confidence','min_trust'}:
                     properties[key] = {'type':['number','null'] if param.default is None else 'number','minimum':0,'maximum':1}
                 elif key in {'evidence','parents'}:
