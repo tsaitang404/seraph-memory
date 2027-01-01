@@ -93,6 +93,11 @@ assert domain_key('例子.测试')==domain_key('xn--fsqu00a.xn--0zwm56d')
 assert domain_key('faß.de')!=domain_key('fass.de')
 print(json.dumps({'declared_runtime_dependency_verified':True,'module_origin_verified':True,'nontransitional_domain_rules_verified':True,'idna_version':idna.__version__}))"""
             domain_identity=json.loads(subprocess.check_output([sys.executable,'-I','-B','-c',code,str(site)],cwd=work,text=True))
+        skill_routes='seraph_platform/skill_routes.py' in modules
+        if skill_routes:
+            worker_help=subprocess.check_output(
+                [sys.executable,'-m','seraph_platform.plugin_worker','--help'],cwd=work,env=env,text=True)
+            assert '--skill-routes' in worker_help,'Hermes skill routing CLI is missing'
         protected_restore='seraph_platform/protected_restore.py' in modules
         if protected_restore:assert 'export-restore-protected' in run('--help'),'Protected restore CLI is missing'
         readme=(extracted/'usr/share/doc/seraph-memory/README.md').read_text()
@@ -136,6 +141,7 @@ print(json.dumps({'declared_runtime_dependency_verified':True,'module_origin_ver
             'base_commit':manifest['base_commit'],'working_tree_modified':manifest['working_tree_modified']}
     if domain_identity is not None:report['domain_identity_runtime']=domain_identity
     if protected_restore:report['protected_restore_cli_available']=True
+    if skill_routes:report['skill_routes_cli_available']=True
     report_path=ROOT/'artifacts/packaging'/f'seraph-memory-{release}.verification.json'
     if report_path.exists():
         assert json.loads(report_path.read_text())==report,'Existing verification evidence differs; do not overwrite it'
