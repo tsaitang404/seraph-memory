@@ -1,8 +1,8 @@
 """Browser-managed inbound identities. Bearer plaintext is delivered once only.
 
-No Magpie header, clientInfo, project or caller label is trusted. The Magpie
-channel stays disabled until native exclusive routing can be verified by a
-separate host integration; this module deliberately has no enable switch.
+No Magpie header, clientInfo, project or caller label is trusted. The shared
+listener only resolves Hermes credentials. A dedicated Magpie listener pins its
+own instance from trusted host configuration.
 """
 import hashlib
 import re
@@ -16,8 +16,9 @@ CHANNEL_BLOCKS = {'magpie': 'blocked_native_isolation', 'direct': 'blocked_direc
 
 
 class InstanceCredentials:
-    def __init__(self, store):
+    def __init__(self, store, *, magpie_instance_id=None):
         self.store = store
+        self.magpie_instance_id = magpie_instance_id
 
     def _instance(self, session, scope_id, instance_id):
         actor = self.store._admin(session)
@@ -149,9 +150,9 @@ class InstanceCredentials:
             row = self.store.db.execute('''SELECT c.* FROM instance_credentials c
                 JOIN hermes_instances i ON i.id=c.instance_id AND i.scope_id=c.scope_id
                 WHERE c.digest=? AND c.revoked_at IS NULL AND c.expires_at>?
-                AND c.channel='hermes' AND i.status='active' AND i.principal_id=c.principal_id''',
-                (digest, self.store.clock())).fetchone()
-            if row is None:
+                AND c.channel=? AND i.status='active' AND i.principal_id=c.principal_id''',
+                (digest, self.store.clock(), 'hermes' if self.magpie_instance_id is None else 'magpie')).fetchone()
+            if row is None or (self.magpie_instance_id is not None and row['instance_id'] != self.magpie_instance_id):
                 return None
             try:
                 self.store._authorize(Session(row['principal_id']), row['scope_id'], 'read')

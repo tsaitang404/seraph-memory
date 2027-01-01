@@ -1247,6 +1247,8 @@ def encode_response(value):
 
 def local_server(service, *, port=0):
     """Explicit loopback only; no startup side effects, global config or daemon."""
+    mcp_only = service.instance_credentials.magpie_instance_id is not None
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.0'
         def log_message(self, *_): pass
@@ -1279,6 +1281,8 @@ def local_server(service, *, port=0):
 
         def do_POST(self):
             try:
+                if mcp_only and self.path != '/mcp':
+                    self.reply(404, {'error': 'NOT_FOUND'}); return
                 credential = self.authenticated()
                 if (service.legacy_http is not None and credential.digest in service.legacy_http.bindings
                         and self.path!='/v1/memories'):
@@ -1343,6 +1347,8 @@ def local_server(service, *, port=0):
 
         def do_GET(self):
             try:
+                if mcp_only:
+                    self.reply(405 if self.path == '/mcp' else 404, {'error': 'METHOD_NOT_ALLOWED' if self.path == '/mcp' else 'NOT_FOUND'}); return
                 if self.path=='/health' and service.legacy_http is not None and service.legacy_http.bindings:
                     self.check_origin();self.reply(200,{'status':'ok','scope':'legacy_http_transport_only'});return
                 credential=self.authenticated()
