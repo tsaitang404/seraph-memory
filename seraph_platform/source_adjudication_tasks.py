@@ -12,15 +12,21 @@ def basis(store,session,scope,parent):
  if not normalized['reporter_known'] or not normalized['actor_distinct']:fail('SOURCE_ADJUDICATION_INDEPENDENCE_REQUIRED','A distinct known report author is required.')
  return dict(schema=SCHEMA,principal_id=owner,source_review_job_id=parent,preview=normalized),context
 
-def inputs_current(store,session,scope,payload,refs,*,pending=True):
- if session is None or type(payload) is not dict or set(payload)!={'schema','principal_id','source_review_job_id','preview'} or payload['schema']!=SCHEMA:return False
+def _current_basis(store,session,scope,payload,refs,*,pending=True):
+ # Return the checked basis within the caller's transaction, never cache it
+ # across requests or skip the parent/reference/native-decision checks.
+ if session is None or type(payload) is not dict or set(payload)!={'schema','principal_id','source_review_job_id','preview'} or payload['schema']!=SCHEMA:return None
  try:
-  expected,_=basis(store,session,scope,payload['source_review_job_id']);parent=EvidenceSourceReviews(store)._job(session,scope,payload['source_review_job_id'])
-  if payload!=expected or refs!=parent['input_versions']:return False
-  return not pending or SourceAdjudication(store)._native(session,scope,payload['source_review_job_id']) is None
+  expected,context=basis(store,session,scope,payload['source_review_job_id']);parent=EvidenceSourceReviews(store)._job(session,scope,payload['source_review_job_id'])
+  if payload!=expected or refs!=parent['input_versions']:return None
+  if pending and SourceAdjudication(store)._native(session,scope,payload['source_review_job_id']) is not None:return None
+  return expected,context
  except PlatformError as e:
   if e.code in ('INSUFFICIENT_SCOPE','UNAUTHENTICATED','SCOPE_RECOVERY_REQUIRED','SCOPE_ROLLED_BACK'):raise
-  return False
+  return None
+
+def inputs_current(store,session,scope,payload,refs,*,pending=True):
+ return _current_basis(store,session,scope,payload,refs,pending=pending) is not None
 
 class SourceAdjudicationTasks:
  def __init__(self,store):self.store=store;self.queue=JobQueue(store)
@@ -75,8 +81,9 @@ class SourceAdjudicationTasks:
  def context(self,session,scope_id,*,job_id):
   with self.store.transaction(read_only=True):
    job=self._job(session,scope_id,job_id);p=job['payload']
-   if not inputs_current(self.store,session,scope_id,p,job['input_versions']):fail('REVISION_CONFLICT','Source decision inputs or prior decision changed.')
-   expected,context=basis(self.store,session,scope_id,p['source_review_job_id']);agent=EvidenceSourceReviews(self.store).get(session,scope_id,job_id=p['source_review_job_id'])
+   checked=_current_basis(self.store,session,scope_id,p,job['input_versions'])
+   if checked is None:fail('REVISION_CONFLICT','Source decision inputs or prior decision changed.')
+   expected,context=checked;agent=EvidenceSourceReviews(self.store).get(session,scope_id,job_id=p['source_review_job_id'])
    result={**context,'schema':'seraph.source-adjudication-context/1','job_id':job_id,'source_review_job_id':p['source_review_job_id'],'binding_digest':digest(p),'agent_observation':agent['observation'],'decision_preview':expected['preview'],'task_versions_current':True,'read_only':True,'guidance':'Independently inspect the exact source and both preserved opinions under the actual owner lease. Opinions are not votes or proof. This context grants no truth, evidence approval, confidence or L3 authority.'}
    if len(encode(result).encode())>262144:fail('SOURCE_ADJUDICATION_LIMIT','Complete independent context exceeds its budget.')
    return result
