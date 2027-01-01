@@ -329,7 +329,9 @@ class LegacyFactTools:
         elif entity is not None or entities is not None:fail('INPUT_INVALID','Entity selection is action-specific.')
         if action=='contradict' and min_trust is not None:
             fail('INPUT_INVALID','Contradict does not accept a historical trust filter.')
-        with self.store.transaction():
+        # Keep eligibility, fact assembly and ranking in one snapshot without
+        # taking the WAL writer lock for the duration of a legacy scan.
+        with self.store.transaction(read_only=True):
             batch=LegacyAccess(self.store)._batch(session,scope_id,instance_id)
             if action=='contradict':
                 # The captured target has no HRR values. Preserve the old empty

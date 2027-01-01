@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import unittest
 import hashlib
 import threading
@@ -87,6 +88,52 @@ class LegacyFactReadTests(unittest.TestCase):
                 expected_revisions=result['results'][0]['native_revisions'],operation_id='http-feedback'))
             self.assertFalse(feedback['confidence_increased'])
         finally:server.shutdown();thread.join(5);server.server_close()
+
+    def test_authenticated_legacy_scan_allows_adjudication_and_sync_writes(self):
+        from seraph_platform.plugin_worker import NativePluginWorker
+        from seraph_platform.retrieval import Retrieval
+        from seraph_platform.verification import Verification
+
+        writer = self.f.open_store()
+        writer.db.execute('PRAGMA busy_timeout=50')
+        adjudication_job = self.f.job(kind='knowledge.adjudicate')
+        token = 'synthetic-legacy-contention-token'
+        credential = Credential(hashlib.sha256(token.encode()).hexdigest(), self.session.principal_id,
+                                frozenset({self.scope}), self.store.clock()+3600)
+        server = local_server(ToolService(self.store, [credential]))
+        server_thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .01}, daemon=True)
+        server_thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server_thread.join, 5)
+        self.addCleanup(server.shutdown)
+        client = PlatformClient(f'http://127.0.0.1:{server.server_port}', self.scope, 'secret://fixture',
+                                lambda _: token)
+        entered, release = threading.Event(), threading.Event()
+        original = Retrieval._eligible
+
+        def pause_scan(retrieval, *args, **kwargs):
+            if retrieval.store is self.store:
+                entered.set()  # The import lookup has already opened the snapshot.
+                if not release.wait(5):
+                    raise AssertionError('The test did not release the legacy scan')
+            return original(retrieval, *args, **kwargs)
+
+        with patch.object(Retrieval, '_eligible', pause_scan), ThreadPoolExecutor(max_workers=1) as executor:
+            response = executor.submit(client.call, 'legacy_fact_read',
+                                       {'instance_id': 'fixture', 'action': 'search', 'query': 'cloudflare'})
+            try:
+                self.assertTrue(entered.wait(5), 'The legacy HTTP request did not reach the scan')
+                with self.subTest(consumer='adjudication'):
+                    claim = Verification(writer).claim(self.f.admin, self.scope, stage='adjudicate')
+                    assert claim is not None
+                    self.assertEqual(claim['id'], adjudication_job['id'])
+                with self.subTest(consumer='sync'):
+                    worker = NativePluginWorker(writer, resolver=lambda _: None)
+                    worker.step(self.f.admin, self.scope)
+                    self.assertIsNotNone(worker._state(self.f.admin, self.scope, 'last_step', None))
+            finally:
+                release.set()
+            self.assertEqual([item['fact_id'] for item in response.result(timeout=5)['results']], [7])
 
     def test_feedback_replay_no_confidence_boost_and_negative_holds_complete_fact(self):
         first,long=self.read()['facts']
