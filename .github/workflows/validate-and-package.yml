@@ -5,6 +5,12 @@ on:
     branches: [master]
   pull_request:
   workflow_dispatch:
+    inputs:
+      repro:
+        description: 'Check Arch package reproducibility in a second clean job'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -34,30 +40,38 @@ jobs:
 
   package:
     needs: test
+    outputs:
+      repro_manifest: ${{ steps.snapshot.outputs.manifest }}
     runs-on: ubuntu-latest
-    container:
+    container: &arch_container
       image: archlinux:base-devel
       options: --ulimit nofile=4096:4096
     timeout-minutes: 90
     steps:
-      - name: Install package build tools
+      - &arch_tools
+        name: Install package build tools
         run: pacman -Sy --noconfirm python python-idna python-yaml nodejs npm git openssl libarchive zstd
-      - uses: actions/checkout@v4
-      - name: Trust checked-out workspace for Git in container
+      - &arch_checkout
+        uses: actions/checkout@v4
+      - &arch_trust
+        name: Trust checked-out workspace for Git in container
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - name: Initialize container identity and descriptor capacity
+      - &arch_init
+        name: Initialize container identity and descriptor capacity
         run: |
           if ! test -s /etc/machine-id; then
             python -c 'import os,pathlib;pathlib.Path("/etc/machine-id").write_text(os.urandom(16).hex()+"\n")'
           fi
           python -c 'import fcntl,os,resource;soft,hard=resource.getrlimit(resource.RLIMIT_NOFILE);assert soft>2048 and hard>2048,(soft,hard);assert len(open("/etc/machine-id").read().strip())==32;fd=os.open("/dev/null",os.O_RDONLY);high=fcntl.fcntl(fd,fcntl.F_DUPFD,2048);os.close(high);os.close(fd)'
-      - name: Build source and package
+      - &arch_build
+        name: Build source and package
         run: |
           useradd --create-home --shell /bin/bash seraph-builder
           chown -R seraph-builder:seraph-builder "$GITHUB_WORKSPACE"
           setpriv --reuid seraph-builder --regid seraph-builder --init-groups python -c 'import fcntl,os,resource;soft,hard=resource.getrlimit(resource.RLIMIT_NOFILE);assert soft>2048 and hard>2048,(soft,hard);fd=os.open("/dev/null",os.O_RDONLY);high=fcntl.fcntl(fd,fcntl.F_DUPFD,2048);os.close(high);os.close(fd)'
           setpriv --reuid seraph-builder --regid seraph-builder --init-groups python scripts/build_arch_package.py --force
-      - name: Verify package
+      - &arch_verify
+        name: Verify package
         shell: bash
         run: |
           package=$(find artifacts/packaging/packages -name '*.pkg.tar.zst' -type f | sort | tail -n 1)
@@ -73,3 +87,87 @@ jobs:
           name: seraph-memory-package-${{ github.sha }}
           path: artifacts/packaging/packages/*
           if-no-files-found: error
+      - &arch_snapshot
+        name: Record Arch build inputs and unsigned archives
+        id: snapshot
+        if: github.event_name == 'workflow_dispatch' && inputs.repro
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          root=artifacts/packaging
+          sources=("$root"/sources/*.tar.gz)
+          test "${#sources[@]}" -eq 1
+          python - "${sources[0]}" <<'PYTHON'
+          import json, os, sys, tarfile
+          with tarfile.open(sys.argv[1], 'r:gz') as archive:
+              manifest, = (p for p in archive if p.name.endswith('/RELEASE-MANIFEST.json'))
+              data = json.load(archive.extractfile(manifest))
+          if data['working_tree_modified'] is not False or data['base_commit'] != os.environ['GITHUB_SHA']:
+              raise SystemExit('Expected clean sources at GITHUB_SHA')
+          PYTHON
+          record=$(python packaging/arch/repro.py snapshot "$root/packages" \
+            --recipe "$root/recipe/PKGBUILD" --makepkg-config "$root/makepkg.conf" --source "${sources[0]}" \
+            --revision "$GITHUB_SHA" --epoch "$(git show -s --format=%ct HEAD)")
+          printf 'manifest=%s\n' "$record" >> "$GITHUB_OUTPUT"
+
+  reproducibility:
+    needs: package
+    if: github.event_name == 'workflow_dispatch' && inputs.repro
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    container: *arch_container
+    timeout-minutes: 90
+    steps:
+      - name: Require a baseline from the package job
+        env:
+          BASELINE: ${{ needs.package.outputs.repro_manifest }}
+        run: test -n "$BASELINE"
+      - *arch_tools
+      - *arch_checkout
+      - *arch_trust
+      - *arch_init
+      - *arch_build
+      - *arch_verify
+      - name: Exercise reproducibility checks
+        run: python -B -m unittest discover -s packaging/arch -p 'test_repro.py'
+      - *arch_snapshot
+      - name: Compare sources, build environment and all package files
+        if: always() && !cancelled()
+        shell: bash
+        env:
+          BASELINE: ${{ needs.package.outputs.repro_manifest }}
+          REBUILD: ${{ steps.snapshot.outputs.manifest }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/arch-repro"
+          mkdir -p "$out"
+          if [[ -z "$BASELINE" || -z "$REBUILD" ]]; then
+            echo '{"status":"INCONCLUSIVE","reason":"missing baseline or successful rebuild"}' > "$out/result.json"
+            echo '### Arch reproducibility — INCONCLUSIVE (check build logs)' >> "$GITHUB_STEP_SUMMARY"
+            echo '::warning::Arch reproducibility could not be evaluated.'
+            exit 0
+          fi
+          printf '%s\n' "$BASELINE" > "$out/first.json"
+          printf '%s\n' "$REBUILD" > "$out/second.json"
+          rc=0
+          python packaging/arch/repro.py compare "$out/first.json" "$out/second.json" > "$out/result.json" || rc=$?
+          test -s "$out/result.json"
+          {
+            echo '### Arch reproducibility'
+            echo '```json'
+            cat "$out/result.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if (( rc )); then
+            echo '::warning::Arch reproducibility did not match or is inconclusive. See summary.'
+          fi
+      - name: Keep only the reproducibility report
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: arch-repro-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/arch-repro/*.json
+          retention-days: 7
+          if-no-files-found: warn
