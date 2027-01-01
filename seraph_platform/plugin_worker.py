@@ -3,12 +3,13 @@ import json
 from .core import Session,PlatformError,digest,encode
 from .plugins import PluginRegistry
 from .config_sync import ConfigDocuments,DocumentSync,HermesFiles
+from .hermes_instances import HermesInstances
 from .trilium_connector import TriliumConnector
 from .client import ClientError
 
 
 class NativePluginWorker:
-    def __init__(self,store,*,resolver,files_factory=None,git_resolver=None,git_fetcher_factory=None,git_writer_factory=None,plugin_http_transport=None,gateway_enabled=False,gateway_resolver=None,gateway_client_factory=None,gateway_timeout=60,gateway_cleanup_timeout=2,instance_id=None):
+    def __init__(self,store,*,resolver,files_factory=None,git_resolver=None,git_fetcher_factory=None,git_writer_factory=None,plugin_http_transport=None,gateway_enabled=False,gateway_resolver=None,gateway_client_factory=None,gateway_timeout=60,gateway_cleanup_timeout=2,instance_id=None,skill_routes=None):
         from .gateway_transport import validate_budgets
         validate_budgets(gateway_timeout,gateway_cleanup_timeout);self.gateway_timeout=gateway_timeout;self.gateway_cleanup_timeout=gateway_cleanup_timeout
         if type(gateway_enabled) is not bool:raise PlatformError('GATEWAY_NETWORK_FLAG','Use an explicit gateway network flag.')
@@ -17,18 +18,17 @@ class NativePluginWorker:
         if instance_id is not None and not isinstance(instance_id,str):raise PlatformError('HERMES_INSTANCE_ID','Use an explicit Hermes instance identity.')
         self.git_resolver=git_resolver or (lambda ref:None);self.git_fetcher_factory=git_fetcher_factory;self.git_writer_factory=git_writer_factory
         self.files_factory=files_factory or self._hermes_files;self.plugin_http_transport=plugin_http_transport
+        self.skill_routes=skill_routes
     def _hermes_files(self,home):
         try:from tools.memory_tool_store import MemoryStore
         except ImportError:raise PlatformError('PLUGIN_AGENT_UNAVAILABLE','Hermes file adapter is not installed.') from None
         return HermesFiles(home,lock=MemoryStore._file_lock)
     def _verify_instance(self,session,scope):
         if self.instance_id:
-            from .hermes_instances import HermesInstances
             return HermesInstances(self.store).runtime_config(session,scope,instance_id=self.instance_id)
         return None
     def _state(self,session,scope,key,default):
         if self.instance_id:
-            from .hermes_instances import HermesInstances
             HermesInstances(self.store).active_for_worker(session,scope,instance_id=self.instance_id)
             row=self.store.db.execute('SELECT value_json FROM hermes_instance_runtime_state WHERE scope_id=? AND instance_id=? AND plugin_id=? AND key=?',(scope,self.instance_id,'trilium',key)).fetchone()
             return default if row is None else json.loads(row[0])
@@ -37,7 +37,6 @@ class NativePluginWorker:
     def _save(self,session,scope,key,value):
         with self.store.transaction():
             if self.instance_id:
-                from .hermes_instances import HermesInstances
                 HermesInstances(self.store).active_for_worker(session,scope,instance_id=self.instance_id)
                 self.store.db.execute('INSERT INTO hermes_instance_runtime_state VALUES (?,?,?,?,?,?,?) ON CONFLICT(scope_id,instance_id,plugin_id,key) DO UPDATE SET value_json=excluded.value_json,revision=hermes_instance_runtime_state.revision+1,updated_at=excluded.updated_at',(scope,self.instance_id,'trilium',key,encode(value),1,self.store.clock()))
             else:
@@ -126,7 +125,11 @@ class NativePluginWorker:
         binding=host.bind(session,scope,plugin_id='trilium',configuration_revision=t['revision'],capabilities=['notes.read','notes.write'])
         transport=host.trilium_transport(binding,timeout=15)
         remote=TriliumConnector(config['endpoint'],config['instance_id'],config['credential_ref'],lambda _:None,timeout=15,allow_writes=True,host_request=transport.request_json)
-        sync=DocumentSync(self.store,files=self.files_factory(h['config']['home']),remote=remote,instance_id=self.instance_id);out=[]
+        files=self.files_factory(h['config']['home'])
+        if self.skill_routes is not None:
+            from .skill_routes import routed_files
+            files=routed_files(files,self.skill_routes,self.store,session,scope,h['config']['profile_id'],self.instance_id)
+        sync=DocumentSync(self.store,files=files,remote=remote,instance_id=self.instance_id);out=[]
         local_files=HermesInstances(self.store).load_local_files(session,scope,instance_id=self.instance_id,files=sync.files) if self.instance_id else None
         from .memory_projection import HermesMemoryProjection
         projection=HermesMemoryProjection(self.store).project(session,scope,instance_id=self.instance_id,files=sync.files) if self.instance_id else {'state':'legacy'}
@@ -248,6 +251,7 @@ def main(argv=None):
     from .core import PlatformStore
     from .worker import load_secret_map
     parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--skill-routes',type=Path,help='Private host allowlist of existing Hermes skill bindings moved into Magpie')
     parser.add_argument('--database',type=Path,required=True);parser.add_argument('--principal',required=True);parser.add_argument('--scope',required=True);parser.add_argument('--instance-id',help='Registered Hermes instance identity; required for instance-scoped runtime state')
     parser.add_argument('--git-secrets',type=Path,help='Explicit existing Git secret-reference file; no fallback to Trilium credentials');parser.add_argument('--trilium-secrets',type=Path);parser.add_argument('--once',action='store_true')
     parser.add_argument('--enable-gateway-network',action='store_true');parser.add_argument('--gateway-secrets',type=Path,help='Existing private MCP upstream reference map; never falls back to Trilium, Git or model credentials')
@@ -257,7 +261,7 @@ def main(argv=None):
     args=parser.parse_args(argv);store=vault=None;stop=threading.Event()
     try:
         if not args.database.is_file() or args.database.is_symlink():raise ValueError()
-        secrets=load_secret_map(args.trilium_secrets) if args.trilium_secrets else {};store=PlatformStore(args.database);worker=NativePluginWorker(store,resolver=lambda ref:secrets.get(ref),git_resolver=(lambda ref:load_secret_map(args.git_secrets).get(ref)) if args.git_secrets else None,gateway_enabled=args.enable_gateway_network,gateway_resolver=(lambda ref:load_secret_map(args.gateway_secrets).get(ref)) if args.gateway_secrets else None,gateway_timeout=args.gateway_timeout,gateway_cleanup_timeout=args.gateway_cleanup_timeout,instance_id=args.instance_id)
+        secrets=load_secret_map(args.trilium_secrets) if args.trilium_secrets else {};store=PlatformStore(args.database);worker=NativePluginWorker(store,resolver=lambda ref:secrets.get(ref),git_resolver=(lambda ref:load_secret_map(args.git_secrets).get(ref)) if args.git_secrets else None,gateway_enabled=args.enable_gateway_network,gateway_resolver=(lambda ref:load_secret_map(args.gateway_secrets).get(ref)) if args.gateway_secrets else None,gateway_timeout=args.gateway_timeout,gateway_cleanup_timeout=args.gateway_cleanup_timeout,instance_id=args.instance_id,skill_routes=args.skill_routes)
         if args.upstream_oauth_owner is not None and args.upstream_oauth_owner!=args.principal:raise ValueError('The native worker must use the original vault owner')
         vault,providers=open_host_vault(worker,args,resolve_secret=worker.gateway_resolver)
         if vault is not None:
