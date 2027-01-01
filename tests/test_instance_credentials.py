@@ -6,11 +6,12 @@ import secrets
 import tempfile
 import threading
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from seraph_platform import PlatformStore, Session, HermesInstances
 from seraph_platform.instance_credentials import InstanceCredentials
-from seraph_platform.service import ToolService, local_server
+from seraph_platform.service import Credential, ToolService, local_server
 from seraph_platform.web_auth import WebAccounts
 from seraph_platform.web_server import website, COOKIE
 
@@ -33,7 +34,10 @@ class InstanceCredentialTests(unittest.TestCase):
         self.inst_a = instances.register(self.owner, self.scope_a, profile_id='a', home='/srv/a', principal_id=self.a, namespace='a', operation_id='reg-a')['id']
         self.inst_b = instances.register(self.owner, self.scope_b, profile_id='b', home='/srv/b', principal_id=self.b, namespace='b', operation_id='reg-b')['id']
         self.manager = InstanceCredentials(self.store)
-        self.service = ToolService(self.store, [])
+        self.legacy_token = secrets.token_urlsafe(24)
+        legacy = Credential(hashlib.sha256(self.legacy_token.encode()).hexdigest(), self.a,
+                            frozenset({self.scope_a}), self.now + 120, frozenset({'read', 'write'}))
+        self.service = ToolService(self.store, [legacy])
         self.api = local_server(self.service)
         self.thread = threading.Thread(target=self.api.serve_forever,kwargs={'poll_interval':.01},daemon=True)
         self.thread.start()
@@ -76,6 +80,21 @@ class InstanceCredentialTests(unittest.TestCase):
         self.manager.revoke(self.owner,self.scope_a,instance_id=self.inst_a,credential_id=rotated['id'],operation_id='revoke')
         self.assertEqual(self.native(rotated['token'])[0],401)
 
+    def test_legacy_native_write_works_after_managed_credential_revoked(self):
+        managed = self.issue()
+        self.manager.revoke(self.owner, self.scope_a, instance_id=self.inst_a,
+                            credential_id=managed['id'], operation_id='managed-revoke')
+        self.assertEqual(self.native(managed['token'])[0], 401)
+        status, payload = self.native(self.legacy_token)
+        self.assertEqual(status, 200)
+        self.assertNotIn('credential_binding', payload['result'])
+        args = {'scope_id': self.scope_a, 'system': 'synthetic', 'external_id': 'legacy',
+                'content': 'synthetic legacy evidence', 'operation_id': 'legacy-write'}
+        status, payload = self.native(self.legacy_token, 'source_record', args)
+        self.assertEqual(status, 200)
+        source = self.store.get_source(Session(self.a), self.scope_a, payload['result']['source_id'], 1)
+        self.assertEqual(source['content'], args['content'])
+
     def test_idempotence_and_magpie_fail_closed(self):
         first=self.issue(operation='repeat')
         replay=self.issue(operation='repeat')
@@ -84,8 +103,8 @@ class InstanceCredentialTests(unittest.TestCase):
         from seraph_platform.core import PlatformError
         with self.assertRaises(PlatformError) as error:self.issue(operation='duplicate')
         self.assertEqual(error.exception.code,'BINDING_EXISTS')
-        direct=self.issue(channel='direct',operation='direct')
-        self.assertEqual(self.native(direct['token'])[0],200)
+        with self.assertRaises(PlatformError) as error:self.issue(channel='direct',operation='direct')
+        self.assertEqual(error.exception.code,'INPUT_INVALID')
         magpie=self.issue(channel='magpie',operation='magpie')
         self.assertEqual(magpie['state'],'blocked_native_isolation')
         self.assertEqual(self.native(magpie['token'])[0],401)
@@ -99,14 +118,15 @@ class InstanceCredentialTests(unittest.TestCase):
         from seraph_platform.core import PlatformError
         first=self.issue(operation='a-hermes')
         second=self.issue(instance=self.inst_b,scope=self.scope_b,operation='b-hermes')
-        direct=self.issue(channel='direct',operation='a-direct')
+        magpie=self.issue(channel='magpie',operation='a-magpie')
         self.assertEqual(self.native(first['token'])[0],200)
         self.assertEqual(self.native(second['token'],arguments={'scope_id':self.scope_b})[0],200)
         self.assertEqual(self.native(second['token'])[0],404)
-        self.assertEqual(self.native(direct['token'])[0],200)
-        self.manager.revoke(self.owner,self.scope_a,instance_id=self.inst_a,credential_id=direct['id'],operation_id='revoke-a-direct')
+        self.assertEqual(self.native(magpie['token'])[0],401)
+        self.manager.revoke(self.owner,self.scope_a,instance_id=self.inst_a,credential_id=magpie['id'],operation_id='revoke-a-magpie')
+        rows=self.manager.list(self.owner,self.scope_a,instance_id=self.inst_a)['items']
+        self.assertEqual({row['channel']:row['state'] for row in rows},{'hermes':'active','magpie':'revoked'})
         self.assertEqual(self.native(first['token'])[0],200)
-        self.assertEqual(self.native(direct['token'])[0],401)
         HermesInstances(self.store).update(self.owner,self.scope_a,instance_id=self.inst_a,
             expected_revision=1,status='paused',reason='Synthetic pause',operation_id='pause-a')
         self.assertEqual(self.native(first['token'])[0],401)
@@ -118,7 +138,7 @@ class InstanceCredentialTests(unittest.TestCase):
         import sqlite3
         from seraph_platform.core import PlatformError
         source=Path(self.temp.name)/'v102.db'
-        with sqlite3.connect(source) as old:
+        with closing(sqlite3.connect(source)) as old:
             self.store.db.backup(old)
             old.execute('DROP TABLE instance_credential_events')
             old.execute('DROP TABLE instance_credentials')
@@ -130,7 +150,7 @@ class InstanceCredentialTests(unittest.TestCase):
         self.assertEqual(migrated.db.execute('SELECT id FROM hermes_instances WHERE id=?',(self.inst_a,)).fetchone()[0],self.inst_a)
         self.assertEqual(migrated.db.execute('PRAGMA foreign_key_check').fetchall(),[])
         migrated.close()
-        with sqlite3.connect(source) as old:
+        with closing(sqlite3.connect(source)) as old:
             old.execute("UPDATE platform_meta SET value='tampered' WHERE key=?", ('migration_' + str(103) + '_digest',))
             old.commit()
         with self.assertRaises(PlatformError) as error:PlatformStore(source,clock=lambda:self.now)

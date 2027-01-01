@@ -4,7 +4,7 @@
 
 ## 实际身份模型
 
-管理员在浏览器的「接入凭据」页为**已登记且处于 active 的实例**签发单独的 `hermes`、`direct`、`magpie` 渠道身份。每实例每渠道最多一份未撤销的凭据。凭据随机生成，数据库只存 SHA-256 摘要，响应只在首次签发或轮换成功时携带明文。相同 `operation_id` 重放返回脱敏回执，不再交付明文；结果不明时管理员应先查列表，再明确轮换，不能自动重试。旧凭据在轮换事务中原子撤销。凭据引用 `secret://seraph/<credential-id>` 是客户端本地私密文件中的引用，不是令牌，也不是 Magpie 上游 Authorization 值。
+管理员在浏览器的「接入凭据」页为**已登记且处于 active 的实例**签发单独的 `hermes` 渠道身份，或生成保持禁用的 `magpie` 渠道记录。普通客户端统一走 Magpie；管理页不签发普通客户端直连凭据。来自早期本地原型的 `direct` 记录仅支持查看和撤销。每实例每渠道最多一份未撤销的凭据。凭据随机生成，数据库只存 SHA-256 摘要，响应只在首次签发或轮换成功时携带明文。相同 `operation_id` 重放返回脱敏回执，不再交付明文；结果不明时管理员应先查列表，再明确轮换，不能自动重试。旧凭据在轮换事务中原子撤销。凭据引用 `secret://seraph/<credential-id>` 是客户端本地私密文件中的引用，不是令牌，也不是 Magpie 上游 Authorization 值。
 
 服务端由 Bearer 摘要查找 `instance_id`、`principal_id`、`channel`、单个 `scope_id`、到期和撤销状态，并在每次使用时重新检查实例 active、主体读授权和有限权限。只暴露 `memory_capabilities` 和显式 L3 的 `memory_search`；管理接口要求网页登录管理员、当前 scope 和 CSRF。所有请求里的 `instance_id`、`principal_id`、项目、producer 和 forwarded caller 标签均不参与认证，工具参数伪造身份被拒绝。`credential_binding` 是服务端解析的入口身份元数据，`final_caller_verified=false`：它不证明 Magpie 背后的实际调用人。项目参数当前没有授权语义，也不能扩大 scope。
 
@@ -14,7 +14,7 @@
 
 ## Magpie 待验证条件
 
-本地 Magpie CLI 帮助列出 `gateway-key mcp <id> [all|none|<server>|<server>/<tool> ...]` 和 `gateway-key key-group`。这些命令表明存在 Key 级显式 MCP 工具名单以及可共享设置的 Key 组；CLI 帮助不构成目标 Gateway 的实测隔离证据。此任务未读取线上 Key、未给 Key 设置名单、未启动独立 Library，也未真实测试 `all`、空名单、组、聚合、别名、单服务路径和撤销。因此尚不能确认某个 Key 独占一个独立上游入口，Magpie 始终保持关闭；任何共享上游的固定 Bearer 都不能作为最终调用方身份。接入原卡须先在经批准的隔离测试环境中逐一核对所有可达 Key 和路径，再另行决定是否开放明确批准的共享 L3 空间。
+本地 Magpie CLI 帮助列出 `gateway-key mcp <id> [all|none|<server>|<server>/<tool> ...]` 和 `gateway-key key-group`。这些命令表明存在 Key 级显式 MCP 工具名单以及可共享设置的 Key 组；CLI 帮助不构成目标 Gateway 的实测隔离证据。生产入口的独占性仍待验收，Magpie 保持关闭。同权目标采用独立渠道凭据，同一 Seraph 主体在同一 scope 内按同一策略授权，包括明确授予的写操作，并保留渠道审计。原型 `2f707ba` 基于 `8bc8b6f`，用隔离夹具中的普通凭据验证同权，不依赖运营统计工具。接入前仍需验证生产可达性和最终调用方身份，完成实例渠道写入及持久调用审计。共享固定 Bearer 不能证明最终调用方身份。
 
 ## 本地回滚与证据
 

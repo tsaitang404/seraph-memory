@@ -27,7 +27,10 @@ class ObservabilityMCPTests(PlatformCase):
         self.token = secrets.token_urlsafe(24)
         self.credential = Credential(hashlib.sha256(self.token.encode()).hexdigest(), self.agent.principal_id,
             frozenset({self.scope}), self.store.clock() + 10000, frozenset({'read'}))
-        self.service = ToolService(self.store, [self.credential])
+        self.second_token = secrets.token_urlsafe(24)
+        second_credential = Credential(hashlib.sha256(self.second_token.encode()).hexdigest(),
+            self.worker.principal_id, frozenset({self.scope}), self.store.clock() + 10000, frozenset({'read'}))
+        self.service = ToolService(self.store, [self.credential, second_credential])
         self.accounts = WebAccounts(self.path.parent / 'accounts.db')
         self.addCleanup(self.accounts.close)
         self.accounts.create('agent', 'synthetic-password', principal_id=self.agent.principal_id, scope_ids=[self.scope])
@@ -60,7 +63,7 @@ class ObservabilityMCPTests(PlatformCase):
              source, cid, instance['id']))
         return source
 
-    def web(self, path, *, login=False, cookie=None):
+    def web(self, path, *, login=False, cookie=None, username='agent'):
         conn = http.client.HTTPConnection('127.0.0.1', self.server.server_port, timeout=10)
         headers = {'Host': 'seraph.example'}
         if login:
@@ -68,7 +71,7 @@ class ObservabilityMCPTests(PlatformCase):
         if cookie:
             headers['Cookie'] = COOKIE + '=' + cookie
         conn.request('POST' if login else 'GET', path,
-                     json.dumps({'username':'agent', 'password':'synthetic-password'}) if login else None,
+                     json.dumps({'username':username, 'password':'synthetic-password'}) if login else None,
                      headers)
         response = conn.getresponse()
         body, status, result_headers = response.read(), response.status, dict(response.getheaders())
@@ -148,6 +151,28 @@ class ObservabilityMCPTests(PlatformCase):
         self.assertEqual(self.mcp(instance_id=self.first['id'],start=2000,end=2001)['isError'], False)
         self.assertEqual(json.loads(self.mcp(instance_id=self.first['id'],start=2000,end=2001)['content'][0]['text'])['summary']['source_change_events'],1)
         self.assertEqual(claim, value['l2_candidate_ids'][0])
+
+    def test_second_instance_authorized_web_matches_mcp(self):
+        only_second = self.cache.create(self.admin, self.scope, name='second.md', content='synthetic',
+            auto_compress=False, operation_id=self.op())['cache_id']
+        self.bind(only_second, self.second, 'second')
+        self.accounts.create('worker', 'synthetic-password', principal_id=self.worker.principal_id,
+            scope_ids=[self.scope])
+        status, _, headers = self.web('/auth/login', login=True, username='worker')
+        self.assertEqual(status, 200)
+        cookie = headers['Set-Cookie'].split(';')[0].split('=', 1)[1]
+        args = {'instance_id': self.second['id'], 'start': 1000, 'end': 2000}
+        url = '/api/observability?' + urlencode({'scope': self.scope, 'instance': args['instance_id'],
+            'start': args['start'], 'end': args['end']})
+        status, raw, _ = self.web(url, cookie=cookie)
+        self.assertEqual(status, 200)
+        http_status, payload = self.mcp_http('tools/call', arguments=args, token=self.second_token)
+        self.assertEqual(http_status, 200)
+        self.assertFalse(payload['result']['isError'])
+        value = json.loads(payload['result']['content'][0]['text'])
+        self.assertEqual(value, json.loads(raw))
+        self.assertEqual(value['summary']['l1_files'], 1)
+        self.assertNotIn(self.first['id'], str(value))
 
     def test_cross_instance_and_scope_are_denied_without_data(self):
         self.assertEqual(self.mcp(instance_id=self.second['id'])['content'][0]['text'], 'ACCESS_DENIED')

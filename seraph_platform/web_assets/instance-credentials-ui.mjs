@@ -1,7 +1,7 @@
 /* Inbound credentials are scoped to one live page and delivered once. */
-const STATES={active:'有效',revoked:'已撤销',expired:'已过期',blocked_native_isolation:'原生隔离未验证，禁止接入'};
+const STATES={active:'有效',revoked:'已撤销',expired:'已过期',blocked_native_isolation:'原生隔离未验证，禁止接入',blocked_direct_channel:'普通客户端直连已禁用'};
 const ACTIONS={issued:'签发',rotated:'轮换',revoked:'撤销'};
-const CHANNELS={hermes:'Hermes',direct:'直接调用',magpie:'Magpie（禁止启用）'};
+const CHANNELS={hermes:'Hermes',magpie:'Magpie（禁止启用）'};
 const stamp=value=>value==null?'无':new Date(value*1000).toLocaleString();
 export function createInstanceCredentialsUI({view,scopeId,request,element:e,button,message}){
  let generation=0,selection=0,query=0,selected='',secret=null,detail=null,template=null,delivery=null,pending=false;
@@ -18,7 +18,7 @@ export function createInstanceCredentialsUI({view,scopeId,request,element:e,butt
   secret=field(host,'一次性接入密钥','pass'+'word');secret.value=result.token;secret.readOnly=true;
   host.append(action('显示或隐藏密钥',g,()=>{if(secret)secret.type=secret.type==='text'?'pass'+'word':'text';},s),action('清除密钥',g,discard,s));
  }
- function summary(c,item){c.append(e('p',`${CHANNELS[item.channel]||item.channel} · ${STATES[item.state]||item.state}`),e('p','凭据编号：'+item.id),e('p','身份：'+item.principal_id),e('p','引用：'+item.credential_ref),e('p','权限：只读 · L3 · memory_capabilities、memory_search'),e('p','签发：'+stamp(item.created_at)+' · 到期：'+stamp(item.expires_at)),e('p','最近使用：'+stamp(item.last_used_at)+' · 撤销：'+stamp(item.revoked_at)));
+ function summary(c,item){c.append(e('p',`${CHANNELS[item.channel]||(item.channel==='direct'?'直接调用':item.channel)} · ${STATES[item.state]||item.state}`),e('p','凭据编号：'+item.id),e('p','身份：'+item.principal_id),e('p','引用：'+item.credential_ref),e('p','权限：只读 · L3 · memory_capabilities、memory_search'),e('p','签发：'+stamp(item.created_at)+' · 到期：'+stamp(item.expires_at)),e('p','最近使用：'+stamp(item.last_used_at)+' · 撤销：'+stamp(item.revoked_at)));
   if(item.replaced_by)c.append(e('p','已由 '+item.replaced_by+' 替换。'));
   c.append(e('p','最终调用方身份未验证。'));
  }
@@ -27,8 +27,10 @@ export function createInstanceCredentialsUI({view,scopeId,request,element:e,butt
   for(const item of data.items||[]){const c=heading(rows,item.id);summary(c,item);
    const controls=e('div');c.append(controls);
    if(item.state!=='revoked'&&item.state!=='expired'){
-    const ttl=duration(controls),confirm=field(controls,'确认轮换此凭据（输入凭据编号）');
-    controls.append(action('轮换此凭据',g,()=>mutate('rotate',item,ttl,confirm,g,s),s));
+    if(item.state!=='blocked_direct_channel'){
+     const ttl=duration(controls),confirm=field(controls,'确认轮换此凭据（输入凭据编号）');
+     controls.append(action('轮换此凭据',g,()=>mutate('rotate',item,ttl,confirm,g,s),s));
+    }
     const revoke=field(controls,'确认撤销此凭据（输入凭据编号）');
     controls.append(action('撤销此凭据',g,()=>mutate('revoke',item,null,revoke,g,s),s));
    }

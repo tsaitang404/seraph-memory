@@ -11,7 +11,8 @@ import secrets
 from .core import Session, PlatformError, fail, identifier
 
 TOOLS = frozenset(('memory_capabilities', 'memory_search'))
-CHANNELS = ('hermes', 'magpie', 'direct')
+CHANNELS = ('hermes', 'magpie')
+CHANNEL_BLOCKS = {'magpie': 'blocked_native_isolation', 'direct': 'blocked_direct_channel'}
 
 
 class InstanceCredentials:
@@ -41,7 +42,7 @@ class InstanceCredentials:
                       final_caller_verified=False, credential_ref='secret://seraph/'+row['id'])
         result['state'] = ('revoked' if row['revoked_at'] is not None else
             'expired' if row['expires_at'] <= self.store.clock() else
-            'blocked_native_isolation' if row['channel'] == 'magpie' else 'active')
+            CHANNEL_BLOCKS.get(row['channel'], 'active'))
         return result
 
     def list(self, session, scope_id, *, instance_id):
@@ -108,6 +109,8 @@ class InstanceCredentials:
                 old = self._credential(scope_id, instance_id, credential_id)
                 if old['revoked_at'] is not None:
                     fail('CREDENTIAL_REVOKED', 'Credential is already revoked.')
+                if old['channel'] not in CHANNELS:
+                    fail('INPUT_INVALID', 'Invalid channel.')
                 self.store.db.execute('UPDATE instance_credentials SET revoked_at=? WHERE id=?',
                     (self.store.clock(), credential_id))
                 self._event(session, credential_id, 'revoked')
@@ -146,7 +149,7 @@ class InstanceCredentials:
             row = self.store.db.execute('''SELECT c.* FROM instance_credentials c
                 JOIN hermes_instances i ON i.id=c.instance_id AND i.scope_id=c.scope_id
                 WHERE c.digest=? AND c.revoked_at IS NULL AND c.expires_at>?
-                AND c.channel!='magpie' AND i.status='active' AND i.principal_id=c.principal_id''',
+                AND c.channel='hermes' AND i.status='active' AND i.principal_id=c.principal_id''',
                 (digest, self.store.clock())).fetchone()
             if row is None:
                 return None
