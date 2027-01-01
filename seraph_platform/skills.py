@@ -37,7 +37,7 @@ class SkillRegistry:
         key=self._key(skill_id)
         if type(published) is not bool: fail('INPUT_INVALID','Published selection must be boolean.')
         if skill_revision is not None: revision(skill_revision,zero=True)
-        with self.store.transaction():
+        with self.store.transaction(read_only=True):
             self.store._authorize(session,scope_id,'read')
             head=self._head(scope_id,key)
             selected=skill_revision if skill_revision is not None else ((head['published_revision'] if published else head['revision']) if head else None)
@@ -55,7 +55,7 @@ class SkillRegistry:
     def list(self, session, scope_id, *, after=None, limit=50):
         if after is not None: after=self._key(after)
         if type(limit) is not int or not 1<=limit<=100: fail('INPUT_INVALID','Skill page size must be 1 to 100.')
-        with self.store.transaction():
+        with self.store.transaction(read_only=True):
             self.store._authorize(session,scope_id,'read')
             keys=set(BUILTINS)|{r[0] for r in self.store.db.execute('SELECT skill_id FROM skill_heads WHERE scope_id=?',(scope_id,))}
             keys=sorted(key for key in keys if after is None or key>after)

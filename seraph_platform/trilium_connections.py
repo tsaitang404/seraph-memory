@@ -22,7 +22,7 @@ class TriliumConnections:
 
     def get(self,session,scope_id,*,instance_id):
         instance_id=text(instance_id,'instance_id')
-        with self.store.transaction():
+        with self.store.transaction(read_only=True):
             self.store._authorize(session,scope_id,'read')
             return self._get(scope_id,instance_id)
 

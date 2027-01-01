@@ -17,7 +17,7 @@ class TriliumMapping:
         self.legacy = LegacyAccess(store)
 
     def snapshot(self, session, scope_id, entity_id):
-        with self.store.transaction():
+        with self.store.transaction(read_only=True):
             entity = self.store.get_entity(session,scope_id,entity_id)
             eligible = {x['assertion_id'] for x in Retrieval(self.store)._eligible(session,scope_id,'L3',None)}
             assertions = {}
@@ -135,7 +135,7 @@ class TriliumMapping:
         return self.store._command(session,scope_id,'admin',operation_id,'trilium.bind',payload,action)
 
     def get(self, session, scope_id, *, mapping_id):
-        with self.store.transaction():
+        with self.store.transaction(read_only=True):
             row = self._get(session,scope_id,mapping_id)
             baseline = self.store.db.execute('SELECT * FROM trilium_sync_baselines WHERE mapping_id=? AND revision=?',
                                             (mapping_id,row['revision'])).fetchone()

@@ -66,7 +66,7 @@ class ModelConfiguration:
         return {'revision':row['revision'],'embedding_generation':row['embedding_generation'],'values':json.loads(row['config_json'])} if row else {'revision':0,'embedding_generation':0,'values':None}
 
     def get(self, session, scope_id):
-        with self.store.transaction():
+        with self.store.transaction(read_only=True):
             self.store._authorize(session,scope_id,'read')
             return self._get(scope_id)
 
