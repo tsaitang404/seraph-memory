@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import sqlite3
@@ -99,7 +100,10 @@ class _ReadAuthoritySnapshot:
 class PlatformStore:
     SCHEMA_VERSION = '102'
 
-    def __init__(self, path, *, clock=time.time):
+    def __init__(self, path, *, clock=time.time, timeout=5):
+        if type(timeout) not in (int,float) or not math.isfinite(timeout) or not .01<=timeout<=60:
+            fail('DATABASE_TIMEOUT', 'Database lock wait must be between .01 and 60 seconds.')
+        self._busy_timeout_ms=max(1,int(timeout*1000))
         # Explicit path only. Native versioned migrations never discover or
         # import an unrelated legacy Hermes database.
         self.path = Path(path).absolute()
@@ -118,15 +122,15 @@ class PlatformStore:
         self._transaction_token = None
         self._read_authority = None
         self._reader = False
-        self.db = sqlite3.connect(str(self.path), timeout=5, isolation_level=None, check_same_thread=False)
+        self.db = sqlite3.connect(str(self.path), timeout=timeout, isolation_level=None, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         try:
             self.db.execute('PRAGMA foreign_keys=ON')
-            self.db.execute('PRAGMA busy_timeout=5000')
+            self.db.execute(f'PRAGMA busy_timeout={self._busy_timeout_ms}')
             from .evidence_runtime import install
             install(self)
             self._migrate()
-            self._enable_wal(self.db)
+            self._enable_wal(self.db, timeout=timeout)
             self.db.execute('PRAGMA synchronous=FULL')
             # Store-open maintenance only. Read paths never certify or repair
             # FTS, and a rejected derived index cannot disable canonical reads.
@@ -180,10 +184,10 @@ class PlatformStore:
             except BaseException:reader.db.close();raise
 
     @staticmethod
-    def _enable_wal(connection):
+    def _enable_wal(connection, *, timeout=5):
         # Journal-mode conversion can race another first opener after schema commit.
         # Retry only SQLite BUSY within the same startup deadline; never replay writes.
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + timeout
         try:
             while True:
                 remaining = max(1, int((deadline-time.monotonic())*1000))
@@ -198,7 +202,7 @@ class PlatformStore:
                         raise
                     time.sleep(min(.01, max(0, deadline-time.monotonic())))
         finally:
-            connection.execute('PRAGMA busy_timeout=5000')
+            connection.execute(f'PRAGMA busy_timeout={max(1,int(timeout*1000))}')
 
     def _migrate(self):
         # SQLite requires FK relaxation outside the table-rebuild transaction.

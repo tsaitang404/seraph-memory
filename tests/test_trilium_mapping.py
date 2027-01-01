@@ -28,6 +28,22 @@ class TriliumMappingTests(fixtures.ExecutorTests):
         args.update(changes)
         return self.sync.prepare(self.session,self.scope,**args)
 
+    def test_sync_reads_leave_the_wal_writer_available(self):
+        import sqlite3
+        from seraph_platform.trilium_connections import TriliumConnections
+        writer = sqlite3.connect(self.path, isolation_level=None)
+        try:
+            writer.execute('BEGIN IMMEDIATE')
+            self.store.db.execute('PRAGMA busy_timeout=30')
+            self.assertEqual(self.sync.snapshot(self.session,self.scope,self.entity)['document'], self.document)
+            self.assertEqual(self.sync.get(self.session,self.scope,mapping_id=self.mapping)['baseline'], self.document)
+            self.assertEqual(TriliumConnections(self.store).get(self.session,self.scope,instance_id='fixture')['revision'], 0)
+            self.assertTrue(writer.in_transaction)
+            self.assertFalse(self.store.db.in_transaction)
+        finally:
+            writer.rollback()
+            writer.close()
+
     def test_persisted_mapping_replay_and_acknowledgement(self):
         self.assertEqual(self.bind()['mapping_id'],self.mapping)
         prepared = self.prepare()

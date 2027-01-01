@@ -322,12 +322,15 @@ def main(argv=None):
     parser.add_argument('--refresh-resident-summary',action=argparse.BooleanOptionalAction,default=None,help='Use saved caller policy by default; explicit enable is a fallback only before a policy is saved, explicit disable always suppresses automatic scheduling.')
     parser.add_argument('--model-secrets',type=Path)
     parser.add_argument('--verification-config',type=Path,help='Explicit same-scope verification host configuration; requires model network opt-in.')
+    parser.add_argument('--batch-size',type=int,default=16,help='Events per bounded dispatch transaction (1..1000).')
+    parser.add_argument('--database-timeout',type=float,default=30.,help='SQLite lock admission wait in seconds (0.01..60), including store startup. Never retries transaction effects.')
     parser.add_argument('--once',action='store_true')
     parser.add_argument('--poll-seconds',type=float,default=2.)
     args=parser.parse_args(argv)
     store=None;handlers={};stop=threading.Event();resources=ExitStack();check_owner=None
     try:
-        if not args.database.is_file() or args.database.is_symlink() or not math.isfinite(args.poll_seconds) or not .1<=args.poll_seconds<=60:
+        if (not args.database.is_file() or args.database.is_symlink() or not math.isfinite(args.poll_seconds) or not .1<=args.poll_seconds<=60
+                or not 1<=args.batch_size<=1000 or not math.isfinite(args.database_timeout) or not .01<=args.database_timeout<=60):
             raise ValueError('An existing explicit database and bounded polling interval are required')
         consumer=None
         if args.verification_config is not None:
@@ -337,13 +340,13 @@ def main(argv=None):
             consumer,check_owner=resources.enter_context(open_consumer(args.verification_config,scope_id=args.scope,enable_model_network=True))
         secrets={} if args.model_secrets is None else load_secret_map(args.model_secrets)
         transport=ModelTransport(enabled=args.enable_model_network,resolve_secret=lambda ref:secrets.get(ref))
-        store=PlatformStore(args.database)
+        store=PlatformStore(args.database,timeout=args.database_timeout)
         worker=PipelineWorker(store,transport=transport,verification_consumer=consumer,refresh_resident_summary=args.refresh_resident_summary);session=Session(args.principal)
         for sig in (signal.SIGINT,signal.SIGTERM):
             handlers[sig]=signal.signal(sig,lambda *_:stop.set())
         while not stop.is_set():
             if check_owner is not None:check_owner()
-            outcome=worker.step(session,args.scope)
+            outcome=worker.step(session,args.scope,limit=args.batch_size)
             if args.once:
                 summary={'state':outcome['state']}
                 if 'reason' in outcome: summary['reason']=outcome['reason']
