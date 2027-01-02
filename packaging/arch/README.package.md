@@ -203,6 +203,9 @@ L3、语义与晋升冲突扫描不使用该选项。预处理数据不是知识
 
 `/usr/share/seraph-memory/integrations/trilium/` 提供可选后端脚本模块，
 `templates/hermes/seraph/` 提供未激活的接入模板；不自动注册路由或插件。
+`/usr/share/seraph-memory/` 同时提供 `deploy/magpie-pilot/` 模板及 `scripts/` 下的
+渲染与 HTTPS 探针。以该目录为工作目录可运行文档中的渲染命令。安装包仅交付模板，
+试点账号、服务、TLS 入口和凭据由授权部署流程配置。
 脚本生成器可选依赖 Node.js。服务、模型网络调用和 Trilium 发送均需显式配置，
 不要以安装此包代替配置、影子验证及最终切换确认。
 

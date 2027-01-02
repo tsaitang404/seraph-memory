@@ -65,6 +65,14 @@ def main():
     # archive. Only source files are included, never their artifacts or data.
     files.append(ROOT/'packaging/arch/PKGBUILD')
     files+=sorted((ROOT/'scripts').glob('*.py'))+sorted((ROOT/'scripts').glob('*.cjs'))
+    files.append(ROOT/'scripts/run_magpie_pilot.sh')
+    # Only ship the reviewed, inert pilot templates. Rendered plans and
+    # credentials never belong in the source archive.
+    files.extend(ROOT/'deploy/magpie-pilot'/name for name in (
+        'Caddyfile.in', 'edge.service.in', 'ingress.service.in', 'launch.py',
+        'magpie.service.in', 'pilot.example.json', 'routes.caddy',
+        'sysusers.conf.in', 'upstream.service.in',
+    ))
     files+=sorted((ROOT/'seraph_platform/web_assets').glob('*'))
     files.append(ROOT/'packaging/arch/seraph-memory-web')
     files.append(ROOT/'scripts/validate_caddy_privacy.py')

@@ -60,6 +60,23 @@ def main():
                 assert hashlib.sha256((extracted/'usr/share/seraph-memory/templates/hermes/seraph'/Path(relative).name).read_bytes()).hexdigest()==sha
             if relative.startswith('docs/'):
                 assert hashlib.sha256((extracted/'usr/share/doc/seraph-memory'/relative).read_bytes()).hexdigest()==sha
+        pilot_files = {p: sha for p, sha in manifest['files'].items() if p.startswith('deploy/magpie-pilot/')}
+        if pilot_files:
+            share = extracted/'usr/share/seraph-memory'
+            deployed = {str(path.relative_to(share)) for path in (share/'deploy/magpie-pilot').iterdir()}
+            assert deployed == set(pilot_files), 'Pilot template inventory differs from the source manifest'
+            for relative in ('scripts/render_magpie_pilot.py', 'scripts/check_magpie_pilot_https.py',
+                             'scripts/probe_magpie_pilot.py'):
+                pilot_files[relative] = manifest['files'][relative]
+            for relative, sha in pilot_files.items():
+                path = share/relative
+                assert path.stat().st_mode & 0o777 == 0o644
+                assert hashlib.sha256(path.read_bytes()).hexdigest() == sha
+            subprocess.run([sys.executable, '-I', '-B', str(share/'scripts/render_magpie_pilot.py'),
+                            str(share/'deploy/magpie-pilot/pilot.example.json'), '--dry-run'],
+                           cwd=work, check=True, stdout=subprocess.DEVNULL)
+            subprocess.run([sys.executable, '-B', str(share/'scripts/check_magpie_pilot_https.py'), '--help'],
+                           cwd=work, check=True, stdout=subprocess.DEVNULL)
         assert hashlib.sha256((extracted/'usr/share/licenses/seraph-memory/LICENSE').read_bytes()).hexdigest()==manifest['files']['LICENSE']
         cli=extracted/'usr/bin/seraph-memory-migrate'
         assert os.access(cli,os.X_OK)
@@ -142,6 +159,7 @@ print(json.dumps({'declared_runtime_dependency_verified':True,'module_origin_ver
     if domain_identity is not None:report['domain_identity_runtime']=domain_identity
     if protected_restore:report['protected_restore_cli_available']=True
     if skill_routes:report['skill_routes_cli_available']=True
+    if pilot_files:report['pilot_templates_verified']=len(pilot_files)
     report_path=ROOT/'artifacts/packaging'/f'seraph-memory-{release}.verification.json'
     if report_path.exists():
         assert json.loads(report_path.read_text())==report,'Existing verification evidence differs; do not overwrite it'
