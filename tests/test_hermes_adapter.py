@@ -32,7 +32,8 @@ class HermesAdapterTests(unittest.TestCase):
         client = PlatformClient(f'http://127.0.0.1:{fixture.server.server_port}',
                                 fixture.scope, 'secret://owner', lambda _: token)
         raw = client.tools()['tools']
-        self.assertEqual(len(fixture.service.tools), 394)
+        self.assertEqual(len(fixture.service.tools), 395)
+        self.assertIn('observability_snapshot', fixture.service.tools)
         self.assertEqual(len(raw), len(fixture.service.native_descriptors(owner)))
         provider = NativeHermesProvider(client)
         provider.initialize('full-catalog')

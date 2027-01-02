@@ -12,12 +12,13 @@ import {createTriliumSyncUI} from './trilium-sync-ui.mjs';
 import {createPluginManifestReader} from './plugin-contributions.mjs';
 import {createGatewayUI} from './gateway-ui.mjs';
 import {createGitPublicationsUI} from './git-publications-ui.mjs';
+import {createInstanceCredentialsUI} from './instance-credentials-ui.mjs';
 let renderTicket=0,sessionTicket=0;
 let identity=null,page=location.hash.slice(1)||'overview',scope=null,availableScopes=[];
 let observedFilter={scope:null,instance:null,days:0};
-let knowledgeUI,processingUI,settingsUI,profilesUI,pluginsUI,gatewayUI,gitPublicationsUI,triliumSyncUI;
+let knowledgeUI,processingUI,settingsUI,profilesUI,pluginsUI,gatewayUI,gitPublicationsUI,triliumSyncUI,instanceCredentialsUI;
 const scopes=createScopeSession(request);
-const controllers=()=>[knowledgeUI,processingUI,settingsUI,profilesUI,pluginsUI,gatewayUI,gitPublicationsUI,triliumSyncUI];
+const controllers=()=>[knowledgeUI,processingUI,settingsUI,profilesUI,pluginsUI,gatewayUI,gitPublicationsUI,triliumSyncUI,instanceCredentialsUI];
 const $=s=>document.querySelector(s), view=$('#view');
 const mobileNav=matchMedia('(max-width:700px)');
 function setSidebar(open,returnFocus=false){
@@ -57,7 +58,7 @@ function bindControllers(context){
  context.readPlugins=createPluginManifestReader({call:context.call,active:context.active,publish:items=>pluginNavigation(items,context)});
  const deps={view,scopeId:context.scopeId,call:(name,args)=>name==='plugin_list'?context.readPlugins(args):context.call(name,args),request:context.request,element,button:(text,fn)=>button(text,fn,context.active),message:(...args)=>{if(context.active())message(...args);},navigate:next=>{if(context.active())navigate(next);}};
  triliumSyncUI=createTriliumSyncUI(deps);knowledgeUI=createKnowledgeUI(deps);processingUI=createProcessingUI(deps);settingsUI=createSettingsUI(deps);profilesUI=createProfilesUI(deps);gatewayUI=createGatewayUI(deps);gitPublicationsUI=createGitPublicationsUI(deps);
- pluginsUI=createPluginsUI(deps);
+ pluginsUI=createPluginsUI(deps);instanceCredentialsUI=null;
 }
 function pluginNavigation(items,context=scopes.current){
  if(!context?.active())return;
@@ -91,8 +92,9 @@ async function session(){
  }catch(error){if(ticket===sessionTicket){if(authenticated&&!['UNAUTHENTICATED','LOGIN_REQUIRED'].includes(error.message)){renderError(error);return;}loggedOut();throw error;}}
 }
 $('#scope-selector').addEventListener('change',e=>{selectScope(e.currentTarget.value).catch(renderError);});
-async function render(){if(!identity||!scopes.current)return;const context=scopes.current,call=context.call,request=context.request;const ticket=++renderTicket,activeView=()=>context.active()&&ticket===renderTicket;knowledgeUI.deactivate();processingUI.deactivate();settingsUI.deactivate();profilesUI.deactivate();pluginsUI.deactivate();gitPublicationsUI.deactivate();gatewayUI.deactivate();triliumSyncUI.deactivate();view.replaceChildren();message('');document.querySelectorAll('[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===page));const titles={overview:'工作台',caches:'L1 记忆缓存',entities:'实体列表','migration-review':'迁移身份审核',memories:'L2 记忆数据库',graph:'L3 知识图谱',documents:'技能与画像同步','trilium-sync':'知识同步',plugins:'插件管理',gateway:'MCP 网关','git-publications':'Git Skill 发布',skills:'处理 Skill',settings:'设置',profiles:'用户画像'};$('#title').textContent=titles[page];
+async function render(){if(!identity||!scopes.current)return;const context=scopes.current,call=context.call,request=context.request;const ticket=++renderTicket,activeView=()=>context.active()&&ticket===renderTicket;knowledgeUI.deactivate();processingUI.deactivate();settingsUI.deactivate();profilesUI.deactivate();pluginsUI.deactivate();gitPublicationsUI.deactivate();gatewayUI.deactivate();triliumSyncUI.deactivate();instanceCredentialsUI?.deactivate();view.replaceChildren();message('');document.querySelectorAll('[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===page));const titles={overview:'工作台',caches:'L1 记忆缓存',entities:'实体列表','migration-review':'迁移身份审核',memories:'L2 记忆数据库',graph:'L3 知识图谱',documents:'技能与画像同步','trilium-sync':'知识同步',plugins:'插件管理',gateway:'MCP 网关','git-publications':'Git Skill 发布','instance-credentials':'接入凭据',skills:'处理 Skill',settings:'设置',profiles:'用户画像'};$('#title').textContent=titles[page];
  if(availableScopes.find(item=>item.id===scope)?.recovery_required){const paused=card('恢复核对中','此空间的知识读取已暂停，不代表资料已删除。请先补齐停止记录并完成校验。');paused.append(button('刷新恢复状态',session,activeView));message('恢复校验通过并解冻后，才会恢复普通读取。',true);await renderRecoveryStatus({host:paused,call,element,active:activeView});return;}
+ if(page==='instance-credentials'){instanceCredentialsUI??=createInstanceCredentialsUI({view,scopeId:context.scopeId,request,element,button:(text,fn)=>button(text,fn,context.active),message:(...args)=>{if(context.active())message(...args);}});return instanceCredentialsUI.render();}
  if(page==='profiles')return profilesUI.render();
  if(page==='settings')return settingsUI.render();
  if(page==='caches')return processingUI.renderCaches();

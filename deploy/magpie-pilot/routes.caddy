@@ -1,0 +1,24 @@
+# Arguments: instance suffix, client token (64 lowercase hex), private socket.
+# Import only in the dedicated private HTTPS site after checking token values.
+(seraph_pilot_route) {
+	@pilot_{args[0]} expression `{http.request.uri} == '/pilot/{args[0]}/mcp'`
+	handle @pilot_{args[0]} {
+		@authorized header Authorization "Bearer {args[1]}"
+		handle @authorized {
+			@streamable method POST GET DELETE
+			handle @streamable {
+				request_body {
+					max_size 256KiB
+				}
+				rewrite * /mcp
+				reverse_proxy unix/{args[2]} {
+					header_up -Authorization
+					header_up -Cookie
+				}
+			}
+			respond 405
+		}
+		header WWW-Authenticate Bearer
+		respond 401
+	}
+}

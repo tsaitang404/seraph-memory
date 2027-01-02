@@ -44,6 +44,38 @@ Trilium 中配置以原生 pre/code 文本块编辑，保留 Unicode、CRLF 和�
 原文须是明确的 adopt_local 操作，完整旧正文留在基线及意图中。删除文件/笔记
 只报异常，不传播删除，也不因找不到目标而自行新建。
 
+### 已迁入 Magpie 的 Hermes 技能
+
+`python -m seraph_platform.plugin_worker` 默认从注册的 Hermes home 读取文档。
+旧 0.3.0-94 本地包使用的 `--skill-routes /absolute/path/routes.json` 可显式启用
+Magpie 路由。清单须为工作器用户拥有且仅该用户可访问的普通文件。示例使用合成标识：
+
+```json
+{
+  "schema": "seraph.magpie-skills/1",
+  "home": "/example/hermes-home",
+  "profile_id": "fixture-profile",
+  "scope_id": "fixture-scope-id",
+  "instance_id": null,
+  "root": "/example/private-magpie-root",
+  "documents": {
+    "skills/category/example/SKILL.md": {
+      "document_id": "fixture-document-id",
+      "note_id": "fixture-note-id"
+    }
+  }
+}
+```
+
+旧单实例入口使用 `instance_id: null`。使用 `--instance-id` 时，清单须填写同一个
+已注册实例 ID。工作器核对每项的现有文档与笔记绑定，并从 Magpie 根目录的
+`library.json` 验证技能路由已启用、该名称唯一、只注册到 Hermes，且来源目录与
+绑定原路径一致。原路径须空出，规范文件须已存在于根目录下的
+`library/skills/<name>/SKILL.md`。未列出的文档继续使用 Hermes 原路径。
+
+清单无效时文档同步周期报告 `PLUGIN_SKILL_ROUTE`。单个技能的注册或路径冲突
+在对应文档项中报告同一错误码。规范文件沿用原有文件锁、三方冲突处理和同步重试。
+
 ## 事务、队列与恢复
 
 Schema 30 增加插件修订、文档绑定/基线、发送意图、结果及调度状态。任务复用

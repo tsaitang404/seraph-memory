@@ -104,6 +104,7 @@ def website(service,accounts,*,origin,port=0,oauth=None,upstream_authorization=N
                 assets['/entity-change-history-ui.mjs']='entity-change-history-ui.mjs'
                 assets['/composite-history-ui.mjs']='composite-history-ui.mjs'
                 assets['/knowledge-history-ui.mjs']='knowledge-history-ui.mjs'
+                assets['/instance-credentials-ui.mjs']='instance-credentials-ui.mjs'
                 if path in assets:
                     asset=assets[path]
                     kind='text/javascript; charset=utf-8' if asset.endswith(('.js','.mjs')) else 'text/css; charset=utf-8' if asset.endswith('.css') else 'text/html; charset=utf-8'
@@ -124,6 +125,23 @@ def website(service,accounts,*,origin,port=0,oauth=None,upstream_authorization=N
                             items.append(item)
                     items.sort(key=lambda item:(item['name'].casefold(),item['id']))
                     return self.reply(200,{'username':identity['username'],'items':items})
+                if path=='/api/instance-credentials':
+                    from .instance_credentials import InstanceCredentials
+                    params=parse_qs(urlsplit(self.path).query,keep_blank_values=True)
+                    if set(params)-{'scope','instance'} or any(len(v)!=1 for v in params.values()):raise ValueError('Invalid fields')
+                    scope=params.get('scope',[''])[0]
+                    if scope not in identity['scope_ids']:raise LoginError('Scope unavailable')
+                    session=Session(identity['principal_id'])
+                    manager=InstanceCredentials(service.store)
+                    if 'instance' in params:
+                        return self.reply(200,manager.list(session,scope,instance_id=params['instance'][0]))
+                    with service.store.transaction(read_only=True):
+                        actor=service.store._admin(session)
+                        service.store._authorize(session,scope,'admin')
+                        rows=service.store.db.execute('''SELECT i.id,i.profile_id,i.status FROM hermes_instances i
+                            JOIN scopes s ON s.id=i.scope_id AND s.workspace_id=?
+                            WHERE i.scope_id=? ORDER BY i.id LIMIT 101''',(actor['workspace_id'],scope)).fetchall()
+                        return self.reply(200,{'instances':[dict(r) for r in rows[:100]],'truncated':len(rows)>100})
                 if path=='/api/tools':return self.reply(200,{'tools':service.descriptors()})
                 if path=='/api/observability':
                     from .observability import snapshot
@@ -199,6 +217,19 @@ def website(service,accounts,*,origin,port=0,oauth=None,upstream_authorization=N
                     if set(args)-allowed:raise ValueError('Invalid fields')
                     function=record if path.endswith('/record') else feedback
                     return self.reply(200,function(service.store,Session(identity['principal_id']),scope,**args))
+                if path.startswith('/api/instance-credentials/'):
+                    from .instance_credentials import InstanceCredentials
+                    action=path.removeprefix('/api/instance-credentials/')
+                    expected={'issue':{'scope_id','instance_id','channel','lifetime_seconds','operation_id'},
+                              'rotate':{'scope_id','instance_id','credential_id','lifetime_seconds','operation_id'},
+                              'revoke':{'scope_id','instance_id','credential_id','operation_id'},
+                              'template':{'scope_id','instance_id','credential_id'}}
+                    if action not in expected or set(body)!=expected[action]:raise ValueError('Invalid fields')
+                    scope=body['scope_id']
+                    if scope not in identity['scope_ids']:raise LoginError('Scope unavailable')
+                    manager=InstanceCredentials(service.store)
+                    return self.reply(200,getattr(manager,action)(Session(identity['principal_id']),scope,
+                        **{k:v for k,v in body.items() if k!='scope_id'}))
                 if path=='/api/call':
                     if set(body)!={'name','arguments'}:raise ValueError('Invalid fields')
                     def resolve_account():

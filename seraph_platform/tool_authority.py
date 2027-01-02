@@ -244,6 +244,7 @@ REVIEWED.update({
     'knowledge_edit':Requirement('seraph_platform.knowledge_views.KnowledgeViews.edit',('read', 'write')),
     'knowledge_promote':Requirement('seraph_platform.knowledge_views.KnowledgeViews.promote',('read', 'accept')),
     'knowledge_conflicts':Requirement('seraph_platform.conflicts.KnowledgeConflicts.find',('read',)),
+    'observability_snapshot':Requirement('seraph_platform.service.ToolService._observability_snapshot',('read',)),
     'memory_capabilities':Requirement('seraph_platform.service.ToolService._memory_capabilities',('read',)),
     'entity_identity_lookup':Requirement('seraph_platform.entity_identity.EntityIdentity.lookup',('read',)),
     'entity_identity_get':Requirement('seraph_platform.trust.EvidenceTrust.identity_get',('read',)),
