@@ -53,6 +53,11 @@ class AgentMemory:
             result = apply()
             self.store._event(scope_id, 'assertion', result['assertion_id'], result['revision'],
                               f'agent_memory.{verb}.{channel}', operation_id)
+            if verb in ('save', 'update'):
+                self.store.db.execute('''INSERT INTO operations_memory_contributions
+                    VALUES (?,?,?,?,?,?) ON CONFLICT(scope_id,source_id,source_revision) DO NOTHING''',
+                    (scope_id, result['source_id'], result['source_revision'], session.principal_id,
+                     verb, self.store.clock()))
             return result
 
         with self.store.transaction():

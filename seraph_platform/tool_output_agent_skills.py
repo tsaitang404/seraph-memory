@@ -1,6 +1,6 @@
 """Agent skill input and result contracts shared by native HTTP and MCP."""
 
-from .agent_skills import FEEDBACK, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, NAME, ROLES
+from .agent_skills import FEEDBACK, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, NAME, OUTCOMES, OUTCOME_ID, ROLES
 
 STRING = {'type': 'string'}
 ID = {'type': 'string', 'minLength': 1}
@@ -11,6 +11,7 @@ NULL = {'type': 'null'}
 STATE = {'type': 'string', 'enum': ['pending', 'approve', 'reject']}
 DECISION = {'type': 'string', 'enum': ['approve', 'reject']}
 KIND = {'type': 'string', 'enum': list(FEEDBACK)}
+OUTCOME = {'type': 'string', 'enum': list(OUTCOMES)}
 
 
 def nullable(schema):
@@ -47,6 +48,11 @@ def input_property(name, key):
         return DECISION
     if key == 'kind':
         return KIND
+    if key == 'outcome':
+        return OUTCOME
+    if key == 'operation_id' and name == 'agent_skill_outcome_record':
+        return {'type': 'string', 'pattern': '^' + OUTCOME_ID + '$',
+                'description': 'Stable execution UUID. Reuse for retries of the same observation.'}
     if key == 'limit':
         return {'type': 'integer', 'minimum': 1, 'maximum': 100}
     if key == 'after':
@@ -82,6 +88,7 @@ def schemas(obj):
                                         'plan_digest': SHA, 'content': STRING, 'attachments': files_schema(obj)}),
         'agent_skill_decide': obj({'proposal_id': ID, 'name': NAME_SCHEMA, 'state': DECISION, 'revision': nullable(REV)}),
         'agent_skill_feedback': obj({'name': NAME_SCHEMA, 'revision': REV, 'kind': KIND}),
+        'agent_skill_outcome_record': obj({'report_id': ID, 'name': NAME_SCHEMA, 'revision': REV, 'outcome': OUTCOME}),
     }
 
 
@@ -92,8 +99,10 @@ def consistent(name, value, arguments):
         return False
     if name in ('agent_skill_get', 'agent_skill_version_get') and value['file'] != arguments.get('file', 'SKILL.md'):
         return False
-    if name in ('agent_skill_version_get', 'agent_skill_feedback') and value['revision'] != arguments['skill_revision']:
+    if name in ('agent_skill_version_get', 'agent_skill_feedback', 'agent_skill_outcome_record') and value['revision'] != arguments['skill_revision']:
         return False
+    if name == 'agent_skill_outcome_record':
+        return value['outcome'] == arguments['outcome']
     if name == 'agent_skill_feedback':
         return value['kind'] == arguments['kind']
     if name == 'agent_skill_register':

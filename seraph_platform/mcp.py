@@ -53,12 +53,19 @@ def dispatch(service, credential, message, *, protocol_version='2025-03-26'):
             except Exception:return error(request_id,-32603,'Internal error')
             return {'jsonrpc':'2.0','id':request_id,'result':result}
         try:
-            value = service.call(credential, params['name'], params.get('arguments',{}))
-            body = value['text'] if params['name'] == 'get_skill' else encode(value)
-            result = {'content':[{'type':'text','text':body}],'isError':False}
-            from .tool_outputs import OUTPUTS
-            if protocol_version in ('2025-06-18','2025-11-25') and params['name'] in OUTPUTS:
-                result['structuredContent']=value
+            from .operational_observations import observe_native_call
+            tool, arguments = params['name'], params.get('arguments', {})
+
+            def invoke():
+                value = service.call(credential, tool, arguments)
+                body = value['text'] if tool == 'get_skill' else encode(value)
+                reply = {'content': [{'type': 'text', 'text': body}], 'isError': False}
+                from .tool_outputs import OUTPUTS
+                if protocol_version in ('2025-06-18', '2025-11-25') and tool in OUTPUTS:
+                    reply['structuredContent'] = value
+                return reply
+
+            result = observe_native_call(service, credential, tool, arguments, invoke)
         except TokenScopeError:raise
         except PlatformError as exc:
             result = {'content':[{'type':'text','text':exc.code}],'isError':True}

@@ -16,6 +16,8 @@ MAX_ATTACHMENTS = 32
 MAX_ATTACHMENT_BYTES = 65_536
 MAX_BUNDLE_BYTES = 120_000
 FEEDBACK = ('helpful', 'needs_revision', 'unsafe')
+OUTCOMES = ('succeeded', 'failed', 'unknown')
+OUTCOME_ID = r'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}'
 TABLES = ('agent_skills', 'agent_skill_versions', 'agent_skill_proposals',
           'agent_skill_decisions', 'agent_skill_feedback')
 ROLES = {
@@ -32,8 +34,11 @@ ROLES = {
     'agent_skill_proposal_get': ('proposal_get', ('read',), False, 'Inspect your proposal or one you are authorized to review and obtain its exact plan digest.'),
     'agent_skill_decide': ('decide', ('read', 'write', 'accept'), True, 'Approve or reject another principal’s exact proposal. Approval stages the bound SKILL.md through existing document CAS.'),
     'agent_skill_feedback': ('feedback', ('read', 'write'), False, 'Record one structured observation for the caller and an approved revision.'),
+    'agent_skill_outcome_record': ('outcome_record', ('read', 'write'), False,
+        'Report the caller’s observed result for an exact approved skill revision; accepts only a result enum and an opaque execution UUID. Does not verify the execution or promote knowledge.'),
 }
-WRITE_TOOLS = frozenset({'agent_skill_register', 'agent_skill_propose', 'agent_skill_decide', 'agent_skill_feedback'})
+WRITE_TOOLS = frozenset({'agent_skill_register', 'agent_skill_propose', 'agent_skill_decide',
+                         'agent_skill_feedback', 'agent_skill_outcome_record'})
 
 
 def _schema_objects(db):
@@ -187,6 +192,8 @@ class AgentSkills:
                 if entry is None:
                     fail('NOT_FOUND', 'Approved Agent skill attachment is unavailable.')
                 content = entry['content']
+            from .operational_observations import note_skill_delivery
+            note_skill_delivery(name, row['revision'], file == 'SKILL.md')
             return {'name': name, 'revision': row['revision'], 'bundle_digest': row['bundle_digest'],
                     'file': file, 'content': content, 'attachments': [item['path'] for item in attachments]}
 
@@ -433,6 +440,27 @@ class AgentSkills:
             target = self._version(scope, name, proposal['target_revision'])
             source = {'source_id': target['source_id'], 'revision': target['source_revision']}
         return self._append(session, scope, name, current['revision'] + 1, document, source, content, files, operation_id)['revision']
+
+    def outcome_record(self, session, scope_id, *, name, skill_revision, outcome, operation_id):
+        from .source_blocks import blocked
+        skill_name(name)
+        revision(skill_revision)
+        if outcome not in OUTCOMES or not isinstance(operation_id, str) or not re.fullmatch(OUTCOME_ID, operation_id):
+            fail('INPUT_INVALID', 'Use an outcome enum and a stable execution UUID.')
+        with self.store.transaction():
+            self.store._authorize(session, scope_id, 'read')
+            row = self._version(scope_id, name, skill_revision)
+            if blocked(self.store, scope_id, row['source_id'], row['source_revision']):
+                fail('NOT_FOUND', 'Approved Agent skill version is unavailable.')
+
+            def apply():
+                report_id = identifier()
+                self.store.db.execute('INSERT INTO operations_skill_outcomes VALUES (?,?,?,?,?,?,?)',
+                    (report_id, scope_id, session.principal_id, name, skill_revision, outcome, self.store.clock()))
+                return {'report_id': report_id, 'name': name, 'revision': skill_revision, 'outcome': outcome}
+
+            return self.store._command(session, scope_id, 'write', operation_id, 'agent_skill.outcome',
+                {'name': name, 'revision': skill_revision, 'outcome': outcome}, apply)
 
     def feedback(self, session, scope_id, *, name, skill_revision, kind, operation_id):
         skill_name(name)

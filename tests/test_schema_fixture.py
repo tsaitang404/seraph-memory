@@ -86,6 +86,8 @@ EXTRACTION_EVENT_OBJECTS=RECALL_OBJECTS|{'extraction_job_events','extraction_job
                               'read_mutation_track_extraction_job_events_'+op for op in ('insert','update','delete')}
 from seraph_platform.agent_skills import TABLES as AGENT_SKILL_TABLES, expected_schema_objects as agent_skill_objects
 AGENT_SKILL_OBJECTS=set(agent_skill_objects())
+from seraph_platform.operational_observations import TABLES as OPERATIONS_TABLES, expected_schema_objects as operations_objects
+OPERATIONS_OBJECTS=set(operations_objects())
 CHANNEL_TABLES=('instance_credentials','instance_credential_events')
 CHANNEL_OBJECTS=set(CHANNEL_TABLES)|{'instance_credentials_live_binding',
     'instance_credentials_scope_listing','instance_credential_events_no_update',
@@ -93,7 +95,7 @@ CHANNEL_OBJECTS=set(CHANNEL_TABLES)|{'instance_credentials_live_binding',
     'sqlite_autoindex_instance_credentials_2','sqlite_autoindex_instance_credential_events_1'}|{
     'read_mutation_track_'+table+'_'+op for table in CHANNEL_TABLES
     for op in ('insert','update','delete')}
-INSTANCE_OBJECTS=set(INSTANCE_TABLES)|INSTANCE_MUTATION_OBJECTS|EXTRACTION_EVENT_OBJECTS|CHANNEL_OBJECTS|AGENT_SKILL_OBJECTS|{
+INSTANCE_OBJECTS=set(INSTANCE_TABLES)|INSTANCE_MUTATION_OBJECTS|EXTRACTION_EVENT_OBJECTS|CHANNEL_OBJECTS|AGENT_SKILL_OBJECTS|OPERATIONS_OBJECTS|{
     'hermes_instances_principal','hermes_instance_events_cursor','plugin_documents_instance',
     'plugin_attempts_instance','hermes_memory_projection_cache','hermes_instance_revision_scope',
     'hermes_instance_migrations_scope',
@@ -101,7 +103,7 @@ INSTANCE_OBJECTS=set(INSTANCE_TABLES)|INSTANCE_MUTATION_OBJECTS|EXTRACTION_EVENT
     ('hermes_instances',4),('hermes_instance_runtime_state',1),('hermes_instance_events',1),
     ('hermes_memory_projections',2),('hermes_instance_revisions',1),('hermes_instance_migrations',3))
     for i in range(1,count+1)}
-POST_84_TABLES={'assertion_identity_link_heads','assertion_identity_link_revisions'}|set(CHANNEL_TABLES)|set(AGENT_SKILL_TABLES)|COALESCENCE_EVIDENCE_TABLES|COALESCENCE_ADOPTION_TABLES|COALESCENCE_ADOPTION_STATE_TABLES|COALESCENCE_EXTENSION_TABLES|EVIDENCE_APPEND_SCAN_TABLES|set(INSTANCE_TABLES)|{'extraction_job_events'}|set(RECALL_TABLES)
+POST_84_TABLES={'assertion_identity_link_heads','assertion_identity_link_revisions'}|set(CHANNEL_TABLES)|set(AGENT_SKILL_TABLES)|set(OPERATIONS_TABLES)|COALESCENCE_EVIDENCE_TABLES|COALESCENCE_ADOPTION_TABLES|COALESCENCE_ADOPTION_STATE_TABLES|COALESCENCE_EXTENSION_TABLES|EVIDENCE_APPEND_SCAN_TABLES|set(INSTANCE_TABLES)|{'extraction_job_events'}|set(RECALL_TABLES)
 
 def pre_v101_extraction_fixture():
     """Prevent future-only events while seeding a synthetic pre-v101 fixture.
@@ -139,7 +141,17 @@ def pre_v101_extraction_fixture():
     return construction()
 
 
+def without_operations_schema(connection):
+    for table in reversed(OPERATIONS_TABLES):
+        if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+            if connection.execute('SELECT 1 FROM '+table+' LIMIT 1').fetchone():
+                raise RuntimeError('Never remove nonempty operational history from a historical fixture')
+            connection.execute('DROP TABLE '+table)
+    connection.execute('DELETE FROM platform_meta WHERE key=?', ('migration_'+str(105)+'_digest',))
+
+
 def without_agent_skill_schema(connection):
+    without_operations_schema(connection)
     for table in reversed(AGENT_SKILL_TABLES):
         if connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
             if connection.execute('SELECT 1 FROM '+table+' LIMIT 1').fetchone():

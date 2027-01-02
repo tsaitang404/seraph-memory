@@ -4,11 +4,13 @@ import http.client
 import json
 import secrets
 import threading
+from unittest.mock import patch
 from urllib.parse import urlencode
 
 from test_platform_core import PlatformCase
 from seraph_platform import HermesInstances
 from seraph_platform.cache import MemoryCache
+from seraph_platform.core import request_authority
 from seraph_platform.mcp import dispatch
 from seraph_platform.service import Credential, ToolService, local_server
 from seraph_platform.web_auth import WebAccounts
@@ -95,6 +97,79 @@ class ObservabilityMCPTests(PlatformCase):
         status, raw = response.status, response.read()
         conn.close()
         return status, json.loads(raw)
+
+    def test_operational_metrics_match_web_and_count_only_authenticated_requests(self):
+        self.service.record_operational_observations = True
+        self.assertIsNone(json.loads(self.mcp()['content'][0]['text'])['operations']['native_mcp'])
+
+        def call(token, tool, **arguments):
+            packet = {'jsonrpc':'2.0','id':1,'method':'tools/call',
+                      'params':{'name':tool,'arguments':{'scope_id':self.scope, **arguments}}}
+            credential = self.service.authenticate('Bearer ' + token)
+            return dispatch(self.service, credential, packet)['result']
+
+        self.clock.now = 1998
+        self.assertFalse(call(self.token, 'memory_search', query='synthetic-query-marker')['isError'])
+        self.clock.now = 1999
+        for _ in range(2):
+            self.assertTrue(call(self.token, 'memory_search', query='synthetic-query-marker', limit=0)['isError'])
+        self.assertFalse(call(self.second_token, 'memory_search', query='second-actor')['isError'])
+        self.clock.now = 2000
+        self.assertFalse(call(self.token, 'memory_search', query='boundary')['isError'])
+        self.assertTrue(call(self.token, 'memory_search', scope_id='outside', query='outside')['isError'])
+        self.assertEqual(self.mcp_http('tools/call', arguments={})[0], 401)
+        _, _, headers = self.web('/auth/login', login=True)
+        cookie = headers['Set-Cookie'].split(';')[0].split('=', 1)[1]
+        url = '/api/observability?' + urlencode({'scope':self.scope, 'start':1998, 'end':2000})
+        before = self.store.db.total_changes
+        status, body, _ = self.web(url, cookie=cookie)
+        self.assertEqual(status, 200)
+        result = json.loads(self.mcp(start=1998, end=2000)['content'][0]['text'])
+        self.assertEqual(json.loads(body), result)
+        self.assertEqual(self.store.db.total_changes, before)
+        metrics = result['operations']
+        self.assertEqual(metrics['native_mcp']['calls'], 3)
+        self.assertEqual(metrics['native_mcp']['latency']['samples'], 3)
+        self.assertEqual(metrics['native_mcp']['error_rate'], {'numerator':2, 'denominator':3, 'value':2/3})
+        self.assertEqual(metrics['experience']['recurrence_rate'], {'numerator':1, 'denominator':2, 'value':0.5})
+        self.assertEqual(metrics['experience']['candidates'], [
+            {'tool':'memory_search','failure_class':'invalid_input','occurrences':2}])
+        self.assertEqual(metrics['skills']['deliveries'], {'instructions':0, 'attachments':0})
+        self.assertIsNone(metrics['skills']['reported_outcomes'])
+        self.assertNotIn(b'synthetic-query-marker', body)
+        self.assertNotIn('synthetic-query-marker', repr([tuple(row) for row in self.store.db.execute(
+            'SELECT * FROM operations_mcp_events')]))
+        self.assertIsNone(json.loads(self.mcp(instance_id=self.first['id'])['content'][0]['text'])
+                          ['operations']['native_mcp'])
+        self.assertTrue(self.mcp(instance_id=self.second['id'])['isError'])
+
+        from seraph_platform.observability import snapshot
+        admin_metrics = snapshot(self.store, self.admin, self.scope, start=1998, end=2000)['operations']
+        self.assertEqual(admin_metrics['native_mcp']['calls'], 4)
+        self.assertEqual(admin_metrics['native_mcp']['actors'], 2)
+        with request_authority({self.scope}, {'read'}):
+            private = snapshot(self.store, self.admin, self.scope)['operations']
+        self.assertIsNone(private['native_mcp'])
+
+        self.store.set_grants(self.admin, self.agent.principal_id, self.scope, [])
+        before = self.store.db.execute('SELECT count(*) FROM operations_mcp_events').fetchone()[0]
+        self.assertTrue(call(self.token, 'memory_search', query='revoked')['isError'])
+        self.assertTrue(self.mcp()['isError'])
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM operations_mcp_events').fetchone()[0], before)
+
+    def test_operational_recording_is_opt_in_and_cannot_change_tool_reply(self):
+        packet = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {
+            'name': 'memory_search', 'arguments': {'scope_id': self.scope, 'query': 'synthetic'}}}
+        expected = dispatch(self.service, self.credential, packet)
+        self.assertFalse(expected['result']['isError'])
+        self.assertEqual(self.store.db.execute('SELECT count(*) FROM operations_mcp_events').fetchone()[0], 0)
+        self.service.record_operational_observations = True
+        with patch('seraph_platform.operational_observations._record', side_effect=RuntimeError) as record:
+            self.assertEqual(dispatch(self.service, self.credential, packet), expected)
+            packet['params']['arguments']['limit'] = 0
+            failure = dispatch(self.service, self.credential, packet)
+            self.assertEqual(failure['result']['content'][0]['text'], 'INPUT_INVALID')
+            self.assertEqual(record.call_count, 2)
 
     def test_web_mcp_same_scope_interval_dedup_and_private_visibility(self):
         shared = self.cache.create(self.admin, self.scope, name='shared.md', content='SECRET_SOURCE_BODY',

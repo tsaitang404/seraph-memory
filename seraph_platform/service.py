@@ -82,7 +82,7 @@ class Credential:
 
 class ToolService:
     def __init__(self, store, credentials, *, model_transport=None,legacy_http_bindings=None,
-                 trilium_resolver=None,trilium_read_enabled=False,trilium_write_enabled=False,gateway_routing_enabled=False,gateway_resolver=None,gateway_client_factory=None,gateway_timeout=60,gateway_cleanup_timeout=2,credential_lookup=None,lexical_index_enabled=False,read_connections=0,read_execution_slots=0,l2_result_projection=False,prepared_bodies=False,l2_source_refresh=False,coalesce_pending_reads=False,staged_semantic_reads=False,vector_numeric_facts=None,vector_numeric_kernel=None,record_query_observations=False):
+                 trilium_resolver=None,trilium_read_enabled=False,trilium_write_enabled=False,gateway_routing_enabled=False,gateway_resolver=None,gateway_client_factory=None,gateway_timeout=60,gateway_cleanup_timeout=2,credential_lookup=None,lexical_index_enabled=False,read_connections=0,read_execution_slots=0,l2_result_projection=False,prepared_bodies=False,l2_source_refresh=False,coalesce_pending_reads=False,staged_semantic_reads=False,vector_numeric_facts=None,vector_numeric_kernel=None,record_query_observations=False,record_operational_observations=False):
         if type(lexical_index_enabled) is not bool:raise ValueError('Explicit boolean lexical index switch required')
         if type(read_connections) is not int or not 0<=read_connections<=10:raise ValueError('Use 0..10 read connections')
         if type(read_execution_slots) is not int or not 0<=read_execution_slots<=read_connections:raise ValueError('Use 0..read_connections execution slots')
@@ -91,6 +91,9 @@ class ToolService:
         if type(record_query_observations) is not bool or record_query_observations and getattr(store,'_reader',False):
             raise ValueError('Query recording requires an explicit host opt-in on a writable service.')
         self.record_query_observations=record_query_observations
+        if type(record_operational_observations) is not bool or record_operational_observations and getattr(store, '_reader', False):
+            raise ValueError('Operational recording requires an explicit host opt-in on a writable service.')
+        self.record_operational_observations = record_operational_observations
         self.staged_semantic_reads=staged_semantic_reads
         if type(l2_result_projection) is not bool or (l2_result_projection and not read_connections and not getattr(store,'_reader',False)):
             raise ValueError('L2 result projection requires an explicit native reader host opt-in.')
@@ -360,7 +363,7 @@ class ToolService:
             'agent_memory_update': (agent_memory.update, 'Submit a candidate correction with current assertion and acceptance revisions.'),
             'agent_memory_forget_preview': (agent_memory.forget_preview, 'Review current memory withdrawal impact and obtain the exact plan digest and revisions.'),
             'agent_memory_forget': (agent_memory.forget, 'Apply the reviewed withdrawal to stop L2 and L3 recall. Retains evidence and history.'),
-            'observability_snapshot':(self._observability_snapshot,'Read-only scoped observability snapshot shared with the Web dashboard. Includes overview, source changes, graph evolution and recall evaluation. Interval is [start,end) in Unix seconds; optional instance_id uses current binding visibility. Returns metadata only, without source bodies or query text.'),
+            'observability_snapshot':(self._observability_snapshot,'Read-only scoped observability snapshot shared with the Web dashboard. Includes overview, source changes, graph evolution, recall evaluation and scoped Agent, Skill and MCP operations. Interval is [start,end) in Unix seconds; optional instance_id uses current binding visibility. Returns metadata only, without source bodies or query text.'),
             'memory_capabilities':(self._memory_capabilities,'Read-only scoped Agent onboarding: curated L1/L2/L3/context/verification tool contracts filtered for this exact scope, plus presently authorized read/write/work/accept flags under live grants and credential ceiling. Not a complete catalog, object-level approval, model availability, running worker or host delivery proof. No writes or network.'),
             'gateway_oauth_recovery_check':(self._oauth_recovery_check,'Original owner checks exact existing private guard, metadata-only grant identity and complete shared Core bindings. Nonblocking local observation; no tokens read, network, refresh, activation or service-resume authorization. Missing or busy original guards are refused, never recreated.'),
             'gateway_oauth_suspension_preview':(self._oauth_suspension_preview,'Original owner reviews complete shared references before local suspension. No upstream revocation or network. Existing issued calls are not declared cancelled.'),

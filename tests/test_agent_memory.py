@@ -87,6 +87,17 @@ class AgentMemoryTests(unittest.TestCase):
                                  assertion_revision=memory['revision'], expected_assertion_revision=memory['revision'],
                                  expected_acceptance_revision=0, reason='fixture review', operation_id='fixture-accept')
 
+    def test_operational_contributions_deduplicate_across_channels(self):
+        saved = self.save()
+        self.assertEqual(self.call('magpie', 'save', content='synthetic project marker',
+                                   operation_id='fixture-save'), saved)
+        from seraph_platform.observability import snapshot
+        counts = snapshot(self.store, self.owner, self.project)['operations']['contributions']
+        self.assertEqual((counts['memory_saved'], counts['memory_updated']), (1, 0))
+        self.assertIsNone(snapshot(self.store, self.owner, self.other)['operations']
+                          ['contributions']['memory_saved'])
+        self.assertNotIn('synthetic project marker', json.dumps(counts))
+
     def test_native_and_mcp_discovery_and_identity(self):
         status, rpc = self.mcp('magpie', 'initialize', {'protocolVersion': '2025-11-25', 'capabilities': {},
                                                        'clientInfo': {'name': 'fixture', 'version': '1'}})

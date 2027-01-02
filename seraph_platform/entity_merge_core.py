@@ -12,6 +12,7 @@ from .working_memory_retention import WORKING_TABLES
 from .fixed_context_retention import CONTEXT_TABLES
 from .skill_identity_retention import SKILL_TABLES
 from .agent_skills import TABLES as AGENT_SKILL_TABLES
+from .operational_observations import TABLES as OPERATIONAL_TABLES
 from .evidence_identity_retention import EVIDENCE_IDENTITY_TABLES
 
 RETAINED_TABLES=frozenset('''entities entity_keys entity_revisions entity_type_revisions
@@ -21,7 +22,7 @@ RETAINED_TABLES=frozenset('''entities entity_keys entity_revisions entity_type_r
  entity_redirect_revisions entity_redirect_heads'''.split())|IMPORT_TABLES|EVIDENCE_IDENTITY_TABLES
 
 
-SAFE_SCOPE_TABLES=frozenset({'scope_mutation_epochs'})|RETAINED_TABLES|PROFILE_TABLES|WORKING_TABLES|CONTEXT_TABLES|SKILL_TABLES|frozenset(AGENT_SKILL_TABLES)|frozenset('''scope_grants sources source_revisions source_attestations source_attestation_heads outbox outbox_deliveries jobs pipeline_cursors assertion_interpretations'''.split())
+SAFE_SCOPE_TABLES=frozenset({'scope_mutation_epochs'})|RETAINED_TABLES|PROFILE_TABLES|WORKING_TABLES|CONTEXT_TABLES|SKILL_TABLES|frozenset(AGENT_SKILL_TABLES)|frozenset(OPERATIONAL_TABLES)|frozenset('''scope_grants sources source_revisions source_attestations source_attestation_heads outbox outbox_deliveries jobs pipeline_cursors assertion_interpretations'''.split())
 
 REVIEWED_BLOCKERS=frozenset(('MERGE_APPLY_NOT_IMPLEMENTED','REFERENCE_CATALOG_INCOMPLETE','UNCLASSIFIED_REFERENCE_REVIEW_REQUIRED',
  'KEY_NAMESPACE_REVIEW_REQUIRED','ACCEPTED_KNOWLEDGE_REVIEW_REQUIRED','TRILIUM_WRITE_HISTORY_REVIEW_REQUIRED'))

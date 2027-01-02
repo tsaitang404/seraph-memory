@@ -249,6 +249,68 @@ class AgentSkillTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_credentials(path)
 
+    def test_operational_deliveries_and_outcomes_have_independent_counts(self):
+        self.service.record_operational_observations = True
+        self.register()
+        for args in ({}, {'name':self.name}, {'name':self.name,'file':'references/guide.md'}):
+            status, body = self.mcp('reader', 'tools/call', {'name':'get_skill', 'arguments':args})
+            self.assertEqual(status, 200)
+            self.assertFalse(body['result']['isError'])
+        _, missing = self.mcp('reader', 'tools/call', {'name':'get_skill',
+            'arguments':{'name':self.name,'file':'references/missing.md'}})
+        self.assertTrue(missing['result']['isError'])
+        op = '00000000-0000-0000-0000-000000000123'
+        args = {'name':self.name,'skill_revision':1,'outcome':'failed','operation_id':op}
+        report = self.call('writer', 'outcome_record', **args)
+        self.assertEqual(self.call('writer', 'outcome_record', **args), report)
+        self.assertEqual(self.call('writer', 'outcome_record', **{**args,'outcome':'succeeded','status':400}),
+                         'OPERATION_REUSED')
+        self.assertEqual(self.call('writer', 'outcome_record', **{**args,'outcome':'command body','status':400}),
+                         'INPUT_INVALID')
+        self.assertEqual(self.call('reader', 'outcome_record', **{**args,'status':403}), 'FORBIDDEN')
+        self.propose()
+        from seraph_platform.observability import snapshot
+        overall = snapshot(self.store, self.owner, self.scope)['operations']
+        self.assertEqual(overall['skills']['deliveries'], {'instructions':1,'attachments':1})
+        self.assertEqual(overall['skills']['reported_outcomes'], {'succeeded':0,'failed':1,'unknown':0})
+        self.assertEqual(overall['contributions']['skill_releases'], 1)
+        self.assertEqual(overall['contributions']['skill_proposals'], 1)
+        own = snapshot(self.store, Session(self.reader), self.scope)['operations']
+        self.assertEqual(own['native_mcp']['error_rate']['numerator'], 1)
+        self.assertIsNone(own['skills']['reported_outcomes'])
+        self.assertEqual(own['contributions']['skill_proposals'], 0)
+        self.assertIsNone(snapshot(self.store, Session(self.reader), self.other)['operations']['native_mcp'])
+        for marker in (self.original, self.files[0]['path'], self.files[0]['content'], op, 'command body'):
+            self.assertNotIn(marker, json.dumps(overall))
+
+    def test_operational_schema_upgrade_preserves_registered_skill_and_is_atomic(self):
+        from test_schema_fixture import without_operations_schema
+        self.register()
+        clone = self.root / 'operations-upgrade.db'
+        with closing(sqlite3.connect(clone)) as db, db:
+            with self.store._lock:
+                self.store.db.backup(db)
+            without_operations_schema(db)
+            db.execute("UPDATE platform_meta SET value='104' WHERE key='schema_version'")
+            before = list(db.iterdump())
+        original = Path.read_text
+
+        def interrupted(path, *args, **kwargs):
+            sql = original(path, *args, **kwargs)
+            return sql + '\nCREATE TABLE interrupted(' if path.name == 'migration_v105.sql' else sql
+
+        with patch.object(Path, 'read_text', interrupted), self.assertRaises(PlatformError):
+            PlatformStore(clone)
+        with closing(sqlite3.connect(clone)) as db:
+            self.assertEqual(list(db.iterdump()), before)
+        for _ in range(2):
+            with closing(PlatformStore(clone)) as upgraded:
+                assert_current_schema(self, upgraded)
+                self.assertEqual(upgraded.db.execute('SELECT name FROM agent_skill_versions').fetchone()[0], self.name)
+                self.assertEqual(upgraded.db.execute('SELECT count(*) FROM operations_mcp_events').fetchone()[0], 0)
+                self.assertEqual(upgraded.db.execute('PRAGMA foreign_key_check').fetchall(), [])
+                self.assertEqual(upgraded.db.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
+
     def test_migrate_populated_v103_without_registering_existing_binding(self):
         clone = self.root / 'migration.db'
         with closing(sqlite3.connect(clone)) as db, db:

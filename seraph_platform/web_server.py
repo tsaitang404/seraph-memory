@@ -90,6 +90,7 @@ def website(service,accounts,*,origin,port=0,oauth=None,upstream_authorization=N
                 assets['/vector-status-ui.mjs']='vector-status-ui.mjs'
                 assets['/observability-graph-ui.mjs']='observability-graph-ui.mjs'
                 assets['/observability-lineage-ui.mjs']='observability-lineage-ui.mjs'
+                assets['/observability-operations-ui.mjs']='observability-operations-ui.mjs'
                 assets['/recall-observations-ui.mjs']='recall-observations-ui.mjs'
                 assets['/promotion-evidence-ui.mjs']='promotion-evidence-ui.mjs'
                 assets['/entity-name-aliases.mjs']='entity-name-aliases.mjs'

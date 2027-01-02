@@ -16,6 +16,7 @@ Agent 技能向项目内授权的客户端提供已批准的 `SKILL.md` 和文�
 | `agent_skill_proposals`、`agent_skill_proposal_get` | `read` | 查阅自己的提案。管理员可查阅其他提案，列表须显式指定 `review_all=true` |
 | `agent_skill_decide` | 管理员及 `read`、`write`、`accept` | 由另一主体按已查阅的摘要批准或拒绝提案 |
 | `agent_skill_feedback` | `read`、`write` | 针对已批准版本提交 `helpful`、`needs_revision` 或 `unsafe`。同一主体、版本仅记录一次 |
+| `agent_skill_outcome_record` | `read`、`write` | 用稳定执行 UUID 向准确的批准版本提交 `succeeded`、`failed` 或 `unknown`。上报口径见 [运营统计](observability.md#agent技能经验与-mcp) |
 
 `get_skill` 从凭据推导项目，接受 Magpie 形态的可选 `name`、`file`，通过 MCP 返回原样文本。目录返回包含 `items` 与 `next_after` 的 JSON 文本，继续分页可授权使用 `agent_skill_list`。原版 Magpie 通过配置的上游 MCP 路由使用带路由前缀的 `get_skill`。其余 Agent 技能工具显式接收 `scope_id`。通用记忆凭据、实例渠道凭据、旧 HTTP 和其他原生工具继续使用各自的权限入口。
 
