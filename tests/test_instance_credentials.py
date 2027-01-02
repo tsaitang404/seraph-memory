@@ -57,6 +57,26 @@ class InstanceCredentialTests(unittest.TestCase):
         response=connection.getresponse();status=response.status;payload=json.loads(response.read());connection.close()
         return status,payload
 
+    def test_operational_instance_attribution_uses_live_channel_binding(self):
+        from seraph_platform.mcp import dispatch
+        from seraph_platform.observability import snapshot
+        self.service.record_operational_observations = True
+        bound = self.issue()
+        for token in (bound['token'], self.legacy_token):
+            credential = self.service.authenticate('Bearer ' + token)
+            result = dispatch(self.service, credential, {'jsonrpc':'2.0','id':1,'method':'tools/call',
+                'params':{'name':'memory_search','arguments':{'scope_id':self.scope_a,
+                        'layer':'L3','query':'fixture'}}})
+            self.assertFalse(result['result']['isError'])
+        all_visible = snapshot(self.store, Session(self.a), self.scope_a)['operations']
+        selected = snapshot(self.store, Session(self.a), self.scope_a, instance_id=self.inst_a)['operations']
+        self.assertEqual(all_visible['native_mcp']['calls'], 2)
+        self.assertEqual(all_visible['native_mcp']['unattributed_calls'], 1)
+        self.assertEqual(selected['native_mcp']['calls'], 1)
+        self.assertEqual(selected['native_mcp']['unattributed_calls'], 0)
+        self.assertIsNone(selected['contributions'])
+        self.assertIsNone(snapshot(self.store, Session(self.b), self.scope_b)['operations']['native_mcp'])
+
     def test_credential_ceiling_spoofed_labels_and_revocation(self):
         first=self.issue(); token=first['token']
         self.assertTrue(first['delivery_available']);self.assertEqual(first['channel'],'hermes')
@@ -142,11 +162,13 @@ class InstanceCredentialTests(unittest.TestCase):
             self.store.db.backup(old)
             old.execute('DROP TABLE instance_credential_events')
             old.execute('DROP TABLE instance_credentials')
+            from test_schema_fixture import without_agent_skill_schema
+            without_agent_skill_schema(old)
             old.execute("DELETE FROM platform_meta WHERE key=?", ('migration_' + str(103) + '_digest',))
             old.execute("UPDATE platform_meta SET value='102' WHERE key='schema_version'")
             old.commit()
         migrated=PlatformStore(source,clock=lambda:self.now)
-        self.assertEqual(migrated.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()[0],'103')
+        self.assertEqual(migrated.db.execute("SELECT value FROM platform_meta WHERE key='schema_version'").fetchone()[0],PlatformStore.SCHEMA_VERSION)
         self.assertEqual(migrated.db.execute('SELECT id FROM hermes_instances WHERE id=?',(self.inst_a,)).fetchone()[0],self.inst_a)
         self.assertEqual(migrated.db.execute('PRAGMA foreign_key_check').fetchall(),[])
         migrated.close()

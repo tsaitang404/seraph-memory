@@ -289,7 +289,10 @@ def snapshot(store, session, scope_id, *, instance_id=None, start=None, end=None
                     raise
                 observations = {'unavailable': 'too_many_observations'}
         from .observability_lineage import file_activity, extraction_funnel, candidate_states
-        return {'scope_id': scope_id, 'instance_id': instance_id,
+        from .observability_operations import snapshot as operations_snapshot
+        operations = operations_snapshot(store, session, scope_id, admin=bool(principal['admin']),
+                                         instance_id=instance_id, start=start, end=end)
+        return {'scope_id': scope_id, 'instance_id': instance_id, 'operations': operations,
                 'file_activity': file_activity(items, changes),
                 'extraction_funnel': extraction_funnel(extraction_jobs, linked),
                 'candidate_states': candidate_states(store, scope_id, assertion_ids),

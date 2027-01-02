@@ -86,7 +86,8 @@ def seed(store, owner, label):
             'client': secrets.token_hex(32)}
 
 
-def request(port, path, token, method, params=None, *, notification=False, verb='POST', sessions=None):
+def request(port, path, token, method, params=None, *, notification=False, verb='POST', sessions=None,
+            connection=None):
     headers = {'Content-Type': 'application/json', 'Accept': 'application/json, text/event-stream'}
     if sessions is not None and path in sessions:
         headers['Mcp-Session-Id'] = sessions[path]
@@ -96,7 +97,7 @@ def request(port, path, token, method, params=None, *, notification=False, verb=
     body = {'jsonrpc': '2.0', 'method': method, 'params': params or {}}
     if not notification:
         body['id'] = 22
-    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=10)
+    conn = connection if connection is not None else http.client.HTTPConnection('127.0.0.1', port, timeout=10)
     with closing(conn):
         conn.request(verb, path, json.dumps(body) if verb == 'POST' else None, headers)
         reply = conn.getresponse()

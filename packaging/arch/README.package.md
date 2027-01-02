@@ -1,9 +1,12 @@
 # Seraph Memory 0.3.0 本地候选包
 
-当前源码提供独立平台 Python 核心（schema 103）、离线迁移、HTTP/MCP、模型/流水线、
+当前源码提供独立平台 Python 核心（schema 105）、离线迁移、HTTP/MCP、模型/流水线、
 Agent 适配、原生插件宿主和 Trilium 同步组件。当前仍是候选实现，不代表线上迁移已验收。
 没有 systemd 服务、安装钩子、自动建库、自动迁移、用户创建、凭据写入或线上访问。
 安装不会替换 Hermes 插件，不包含私人快照、数据库、日志或交互原型。
+
+Schema 104 为显式授权的 Agent 技能目录、审批、版本与反馈添加独立表。
+Schema 105 添加脱敏 MCP 观测、技能结果上报及 Agent 记忆贡献记录，升级时不补写历史。
 
 Schema 103 增加实例渠道凭据及其审计事件。实例凭据绑定现有空间和实例，隔离试点
 由部署者显式启用。Hermes 技能同步可通过 `plugin_worker --skill-routes` 加载既有显式
@@ -200,6 +203,9 @@ L3、语义与晋升冲突扫描不使用该选项。预处理数据不是知识
 
 `/usr/share/seraph-memory/integrations/trilium/` 提供可选后端脚本模块，
 `templates/hermes/seraph/` 提供未激活的接入模板；不自动注册路由或插件。
+`/usr/share/seraph-memory/` 同时提供 `deploy/magpie-pilot/` 模板及 `scripts/` 下的
+渲染与 HTTPS 探针。以该目录为工作目录可运行文档中的渲染命令。安装包仅交付模板，
+试点账号、服务、TLS 入口和凭据由授权部署流程配置。
 脚本生成器可选依赖 Node.js。服务、模型网络调用和 Trilium 发送均需显式配置，
 不要以安装此包代替配置、影子验证及最终切换确认。
 

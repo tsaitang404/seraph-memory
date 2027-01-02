@@ -152,6 +152,14 @@ intake_metadata={'anyOf':[obj({**intake_common,'mode':{'type':'string','enum':['
 OUTPUTS['assertion_create']={'type':'object','anyOf':[OUTPUTS['assertion_create'],obj({'assertion_id':ID,'revision':REV,'coalescence':intake_metadata})]}
 OUTPUTS['assertion_accept']=obj({'assertion_id':ID,'accepted_revision':REV,'acceptance_revision':REV,
     'status':{'type':'string','enum':['accepted','disputed','retracted']}})
+from .agent_memory import WRITE_TOOLS as AGENT_MEMORY_WRITES
+from .tool_output_agent_memory import schemas as agent_memory_schemas
+OUTPUTS.update(agent_memory_schemas(obj, OUTPUTS))
+TRANSACTIONAL_WRITES |= AGENT_MEMORY_WRITES
+from .agent_skills import WRITE_TOOLS as AGENT_SKILL_WRITES, ROLES as AGENT_SKILL_ROLES
+from .tool_output_agent_skills import schemas as agent_skill_schemas
+OUTPUTS.update(agent_skill_schemas(obj))
+TRANSACTIONAL_WRITES |= AGENT_SKILL_WRITES
 ANNOTATIONS={'readOnlyHint':True,'destructiveHint':False,'idempotentHint':True,'openWorldHint':False}
 
 
@@ -197,7 +205,7 @@ def metadata(name):
     if name not in OUTPUTS:return {}
     annotations=deepcopy(ANNOTATIONS)
     if name in TRANSACTIONAL_WRITES or name in SCHEDULER_WRITES or name in LEASED_SCHEDULER_WRITES:annotations["readOnlyHint"]=False
-    if name=="assertion_accept":annotations["destructiveHint"]=True
+    if name in ("assertion_accept", "agent_memory_forget"):annotations["destructiveHint"]=True
     if name in ("memory_semantic_search","memory_hybrid_search"):annotations["openWorldHint"]=True
     return dict(outputSchema=deepcopy(OUTPUTS[name]),annotations=annotations)
 
@@ -244,6 +252,16 @@ def validate(name,value,*,arguments=None):
     schema=OUTPUTS.get(name)
     if schema is None:return
     if not _matches(value,schema):fail('OUTPUT_CONTRACT_INVALID','Native tool result does not match its declared contract.')
+    if name in AGENT_SKILL_ROLES:
+        from .tool_output_agent_skills import consistent
+        if not consistent(name, value, arguments):
+            fail('OUTPUT_CONTRACT_INVALID', 'Agent skill result differs from the exact request.')
+        return
+    if name.startswith('agent_memory_'):
+        from .tool_output_agent_memory import consistent
+        if not consistent(name, value, arguments):
+            fail('OUTPUT_CONTRACT_INVALID', 'Agent memory result differs from the exact request.')
+        return
     if name in EVIDENCE_APPEND_READS or name in EVIDENCE_APPEND_WRITES:
         from .tool_output_evidence_append import consistent
         if not consistent(name,value,arguments):fail('OUTPUT_CONTRACT_INVALID','Delegated evidence result differs from exact policy, scope or decision.')

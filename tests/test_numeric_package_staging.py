@@ -31,7 +31,16 @@ class NumericPackageStagingTests(unittest.TestCase):
                 # assets referenced by repository symlinks. Materialize those
                 # inputs here too; do not copy private prototype snapshots.
                 shutil.copytree(ROOT/folder,source/folder,ignore=shutil.ignore_patterns('__pycache__','*.pyc'),symlinks=False)
-            (source/'scripts').mkdir();shutil.copy2(ROOT/'scripts/build_numeric_kernel.py',source/'scripts/build_numeric_kernel.py')
+            # Use only release inputs. A locally rendered pilot may contain private settings.
+            pilot_files = [Path('deploy/magpie-pilot') / name for name in (
+                'Caddyfile.in', 'edge.service.in', 'ingress.service.in', 'launch.py',
+                'magpie.service.in', 'pilot.example.json', 'routes.caddy',
+                'sysusers.conf.in', 'upstream.service.in')]
+            pilot_files.extend(Path('scripts') / name for name in (
+                'render_magpie_pilot.py', 'check_magpie_pilot_https.py', 'probe_magpie_pilot.py'))
+            for relative in [Path('scripts/build_numeric_kernel.py'), *pilot_files]:
+                (source / relative).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / relative, source / relative)
             shutil.copy2(ROOT/'LICENSE',source/'LICENSE')
             # Explicit synthetic marker, never a sealed release manifest.
             (source/'RELEASE-MANIFEST.json').write_text(json.dumps({'synthetic_staging_only':True}))
@@ -59,6 +68,12 @@ class NumericPackageStagingTests(unittest.TestCase):
             self.assertFalse(list(destination.rglob('*.c')))
             self.assertTrue((site/'seraph_platform/web_assets/vector-status-ui.mjs').is_file())
             self.assertTrue((destination/'usr/bin/seraph-memory-web').is_file())
+            share = destination / 'usr/share/seraph-memory'
+            installed = {p.relative_to(share) for folder in ('deploy', 'scripts')
+                         for p in (share / folder).rglob('*') if p.is_file()}
+            self.assertEqual(installed, set(pilot_files))
+            for relative in pilot_files:
+                self.assertEqual((share / relative).read_bytes(), (ROOT / relative).read_bytes(), relative)
             code='''
 import json,struct,sys
 from pathlib import Path

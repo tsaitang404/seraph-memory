@@ -32,9 +32,17 @@ class HermesAdapterTests(unittest.TestCase):
         client = PlatformClient(f'http://127.0.0.1:{fixture.server.server_port}',
                                 fixture.scope, 'secret://owner', lambda _: token)
         raw = client.tools()['tools']
-        self.assertEqual(len(fixture.service.tools), 395)
-        self.assertIn('observability_snapshot', fixture.service.tools)
-        self.assertEqual(len(raw), len(fixture.service.native_descriptors(owner)))
+        registered = set(fixture.service.tools)
+        self.assertEqual(len(registered), 415)
+        self.assertIn('observability_snapshot', registered)
+        # The general Hermes credential must not inherit either project channel.
+        project_only = {name for name in registered
+                        if name.startswith(('agent_memory_', 'agent_skill_')) or name == 'get_skill'}
+        self.assertEqual(len(project_only), 20)
+        visible = {tool['name'] for tool in raw}
+        self.assertTrue(project_only.isdisjoint(visible))
+        self.assertEqual(visible, {tool['name'] for tool in fixture.service.native_descriptors(owner)})
+        self.assertEqual(len(raw), len(visible))
         provider = NativeHermesProvider(client)
         provider.initialize('full-catalog')
         schemas = provider.get_tool_schemas()

@@ -1,0 +1,35 @@
+[Unit]
+Description=Seraph pilot @SLUG@ private TLS edge
+BindsTo=seraph-pilot-@SLUG@-ingress.service
+After=network.target seraph-pilot-@SLUG@-ingress.service
+
+[Service]
+User=@SLUG@-sp-web
+Group=@SLUG@-sp-web
+SupplementaryGroups=@SLUG@-sp-sock
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=@BIND_IPV4@/32 @CLIENT_CIDR@
+StateDirectory=seraph-pilot-@SLUG@-edge
+StateDirectoryMode=0700
+Environment=HOME=/var/lib/seraph-pilot-@SLUG@-edge
+LoadCredential=edge-token:/etc/seraph-magpie-pilot/@SLUG@/credentials/edge-token
+LoadCredential=tls-chain:/etc/seraph-magpie-pilot/@SLUG@/credentials/tls-chain
+LoadCredential=tls-key:/etc/seraph-magpie-pilot/@SLUG@/credentials/tls-key
+ExecStartPre=/usr/bin/python3 -I /etc/seraph-magpie-pilot/launch.py caddy validate /etc/seraph-magpie-pilot/@SLUG@/Caddyfile
+ExecStart=/usr/bin/python3 -I /etc/seraph-magpie-pilot/launch.py caddy run /etc/seraph-magpie-pilot/@SLUG@/Caddyfile
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+TimeoutStopSec=20s
+StandardOutput=null
+StandardError=null

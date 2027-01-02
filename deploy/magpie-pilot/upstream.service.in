@@ -1,0 +1,23 @@
+[Unit]
+Description=Seraph pilot @SLUG@ read-only upstream and network namespace
+
+[Service]
+User=@SLUG@-sp-db
+Group=@SLUG@-sp-db
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+ReadWritePaths=/var/lib/seraph-pilot-@SLUG@-db
+ExecStart=/usr/bin/python3 -I -m seraph_platform.magpie_pilot upstream --database /var/lib/seraph-pilot-@SLUG@-db/platform.db --instance-id @INSTANCE_ID@ --port @UPSTREAM_PORT@
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+TimeoutStopSec=20s

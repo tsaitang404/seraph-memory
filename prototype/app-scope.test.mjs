@@ -6,6 +6,7 @@ import {createPluginManifestReader} from '../seraph_platform/web_assets/plugin-c
 import {renderRecoveryStatus} from '../seraph_platform/web_assets/recovery-ui.mjs';
 import {renderGraphChanges} from '../seraph_platform/web_assets/observability-graph-ui.mjs';
 import {renderSourceLineage} from '../seraph_platform/web_assets/observability-lineage-ui.mjs';
+import {renderOperations} from '../seraph_platform/web_assets/observability-operations-ui.mjs';
 import {renderRecallObservations} from '../seraph_platform/web_assets/recall-observations-ui.mjs';
 import {createScopeSession,savedScope,saveScope} from '../seraph_platform/web_assets/scope-session.mjs';
 class Node {
@@ -28,13 +29,17 @@ function harness({saved=null,empty=false,deferA=false,blockedStorage=false,rever
  const storage=new Map(saved?[['seraph.selected-scope/fixture',saved]]:[]),bindings=[],sent=[];let resolveA,resolveRecovery,resolvePlugins,resolveObservation,pluginDeferredIssued=false,observationDeferredIssued=false;
  const window={addEventListener(){},scrollTo(){}};Object.defineProperty(window,'sessionStorage',{get(){if(blockedStorage)throw Error('blocked');return {getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)};}});
  function factory(type){return deps=>{const binding={type,deps,manifests:null};bindings.push(binding);return {clear(){binding.manifests=null;},deactivate(){},setPluginManifests(items){binding.manifests=structuredClone(items);},async renderCaches(){const value=await deps.call('memory_cache_list');for(const row of value.items)deps.view.append(new Node('p',row.name));},async render(){},async renderSkills(){}};};}
- const globals={matchMedia:()=>({matches:false,addEventListener(){}}),document:{body:new Node('body'),addEventListener(){},querySelector:get,querySelectorAll:selector=>selector==='[data-page]'?walk(nav).filter(n=>n.dataset.page):walk(nav).filter(n=>n.dataset.pluginPage),createElement:(tag)=>new Node(tag)},window,location:{hash:overview?'#overview':'#caches'},crypto:{randomUUID:()=> 'fixture-operation'},createScopeSession,savedScope,saveScope,renderRecoveryStatus,renderGraphChanges,renderSourceLineage,renderRecallObservations,createPluginManifestReader,
+ const globals={matchMedia:()=>({matches:false,addEventListener(){}}),document:{body:new Node('body'),addEventListener(){},querySelector:get,querySelectorAll:selector=>selector==='[data-page]'?walk(nav).filter(n=>n.dataset.page):walk(nav).filter(n=>n.dataset.pluginPage),createElement:(tag)=>new Node(tag)},window,location:{hash:overview?'#overview':'#caches'},crypto:{randomUUID:()=> 'fixture-operation'},createScopeSession,savedScope,saveScope,renderRecoveryStatus,renderGraphChanges,renderSourceLineage,renderOperations,renderRecallObservations,createPluginManifestReader,
   fetch:async(path,options={})=>{const body=options.body?JSON.parse(options.body):undefined;sent.push({path,body});let value;
    if(path==='/api/session')value={username:'fixture',scope_ids:['a','b'],csrf:'synthetic-csrf'};
    else if(path==='/api/scopes')value={username:'fixture',items:empty?[]:(reverseList?[{id:'b',name:'空间 B'},{id:'a',name:'空间 A',recovery_required:recoveryA}]:[{id:'a',name:'空间 A',recovery_required:recoveryA},{id:'b',name:'空间 B'}])};
    else if(path.startsWith('/api/observability?')){
     const selected=new URLSearchParams(path.split('?')[1]).get('scope');
     value={available_instances:[selected+'-instance'],summary:{l1_files:1,source_change_events:0,distinct_l2_candidates:0,extraction_jobs:0,extraction_claim_candidates:0},promotion:{value:null,numerator:0,denominator:0,as_of:1000,items:[]},current_review:null,source_changes:[],files:[],extraction_jobs:[],projections:{summary:{documents:1,delivery_attempts:0,synced:0,failed:0,pending:0,conflict_documents:0},events:[]}};
+    const filters=new URLSearchParams(path.split('?')[1]);
+    const hasSamples=!filters.has('instance')||filters.has('start');
+    value.operations={unavailable:[],native_mcp:hasSamples?{calls:1,actors:1,unattributed_calls:0,
+      error_rate:{value:0,numerator:0,denominator:1},latency:{samples:1,p50_ms:0,p95_ms:0},tools:[],tool_count:0}:null};
     if(selected==='a'&&deferObservationA&&!observationDeferredIssued){observationDeferredIssued=true;value=await new Promise(resolve=>resolveObservation=resolve);}
    }else if(path==='/api/call'){if(denySourceA&&body.name==='memory_cache_list'&&body.arguments.scope_id==='a')return {ok:false,status:400,json:async()=>({error:'SOURCE_USE_BLOCKED'})};if(denyRecoveryA&&body.name==='memory_cache_list'&&body.arguments.scope_id==='a')return {ok:false,status:400,json:async()=>({error:'SCOPE_RECOVERY_REQUIRED'})};
     if(body.name==='forgetting_recovery_status'){
@@ -56,11 +61,15 @@ test('overview uses only fenced observability counts across instance and period 
  const h=harness({overview:true});await until(()=>walk(h.get('#view')).some(n=>n.textContent==='可见 L1 文件'));
  assert.equal(h.sent.some(r=>r.path==='/api/overview'),false);
  assert.equal(walk(h.get('#view')).some(n=>n.textContent==='后台任务'),false);
+ const displays=text=>walk(h.get('#view')).some(n=>n.textContent===text);
+ assert.ok(displays('0.0%（0/1）'));
  const picker=()=>walk(h.get('#view')).find(n=>n['aria-label']==='记忆变化实例筛选');picker().value='a-instance';picker().listeners.change();
  await until(()=>h.sent.some(r=>r.path.includes('&instance=a-instance')));
- await until(()=>walk(h.get('#view')).some(n=>n['aria-label']==='来源变化时间范围'));
- const period=walk(h.get('#view')).find(n=>n['aria-label']==='来源变化时间范围');period.value='7';period.listeners.change();
+ await until(()=>displays('所选范围暂无数据。'));
+ assert.equal(displays('0.0%（0/1）'),false);
+ const period=walk(h.get('#view')).find(n=>n['aria-label']==='观测时间范围');period.value='7';period.listeners.change();
  await until(()=>h.sent.some(r=>r.path.includes('&instance=a-instance&start=')));
+ await until(()=>displays('0.0%（0/1）'));
  assert.equal(h.sent.some(r=>r.path==='/api/overview'),false);
 });
 test('late denied observation cannot log out a newly selected scope',async()=>{

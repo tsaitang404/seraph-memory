@@ -1,6 +1,7 @@
 from test_schema_fixture import without_forgetting_schema
 """Authenticated MCP aggregation -> reviewed ACL -> actual TLS upstream calls."""
 import hashlib,json,secrets,threading,sqlite3,unittest
+from unittest.mock import patch
 import test_gateway as fixtures
 from seraph_platform import PlatformError,Session
 from seraph_platform.service import Credential,ToolService,local_server
@@ -42,6 +43,39 @@ class RoutingTests(unittest.TestCase):
         return self.routing.approval_apply(self.owner,self.scope,upstream_id='synthetic',tool_name='inspect',caller_principal_id=self.agent.principal_id,arguments=args,call_operation_id=operation,plan_digest=plan['plan_digest'],valid_for=300,reason='Approve one exact fictional mutation',operation_id=self.op())['id']
     def assert_error(self,response,code):
         self.assertTrue(response['result']['isError']);self.assertEqual(response['result']['content'][0]['text'],code)
+    def test_operational_snapshot_distinguishes_gateway_receipts_and_retries(self):
+        self.policy()
+        self.assertFalse(self.routed(operation='stats-success')['result']['isError'])
+        self.assertFalse(self.routed(operation='stats-success')['result']['isError'])
+        self.f.business_error = True
+        self.assertTrue(self.routed(operation='stats-known-error')['result']['isError'])
+        self.f.business_error = False
+        self.http.now += 1
+        interval_end = self.http.now
+        original_call = self.f.on_call
+        assert callable(original_call)
+
+        def lose_reply(params):
+            result = original_call(params)
+            self.f.wrong_id = True
+            return result
+
+        with patch.object(self.f, 'on_call', lose_reply):
+            self.assert_error(self.routed(operation='stats-unknown'), 'GATEWAY_PROTOCOL')
+        self.f.wrong_id = False
+        from seraph_platform.observability import snapshot
+        result = snapshot(self.store, self.agent, self.scope)['operations']
+        self.assertIsNone(result['native_mcp'])
+        gateway = result['gateway_mcp']
+        self.assertEqual((gateway['requests'], gateway['issued'], gateway['successes'], gateway['tool_errors'],
+                          gateway['unknown']), (3, 3, 1, 1, 1))
+        earlier = snapshot(self.store, self.agent, self.scope, end=interval_end)['operations']['gateway_mcp']
+        self.assertEqual((earlier['requests'], earlier['unknown']), (2, 0))
+        self.assertEqual(gateway['latency']['samples'], 2)
+        self.assertEqual(gateway['error_rate'], {'numerator':1,'denominator':2,'value':0.5})
+        self.assertNotIn('Transient private upstream response', json.dumps(gateway))
+        self.assertNotIn('stats-success', json.dumps(gateway))
+
     def test_default_deny_aggregate_catalog_and_native_read_result_with_no_knowledge_write_grant(self):
         self.assertNotIn(self.read_name,[t['name'] for t in self.catalog()]);before=len(self.f.requests);self.assert_error(self.routed(),'GATEWAY_ROUTE_UNAVAILABLE');self.assertEqual(len(self.f.requests),before)
         self.policy();self.store.set_grants(self.owner,self.agent.principal_id,self.scope,['read'])

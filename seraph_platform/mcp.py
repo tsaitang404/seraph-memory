@@ -46,18 +46,26 @@ def dispatch(service, credential, message, *, protocol_version='2025-03-26'):
         if set(params) - {'name','arguments','_meta'} or not isinstance(params.get('name'),str) or not isinstance(params.get('arguments',{}),dict):
             return error(request_id,-32602,'Invalid tool call params')
         if params['name'] not in service.tools:
-            if not service.gateway_router.enabled or not params['name'].startswith('gw_'):return error(request_id,-32602,'Unknown tool')
+            if credential.agent_only or not service.gateway_router.enabled or not params['name'].startswith('gw_'):return error(request_id,-32602,'Unknown tool')
             try:result=service.gateway_router.call(credential,params['name'],params.get('arguments',{}))
             except TokenScopeError:raise
             except PlatformError as exc:result={'content':[{'type':'text','text':exc.code}],'isError':True}
             except Exception:return error(request_id,-32603,'Internal error')
             return {'jsonrpc':'2.0','id':request_id,'result':result}
         try:
-            value = service.call(credential, params['name'], params.get('arguments',{}))
-            result = {'content':[{'type':'text','text':encode(value)}],'isError':False}
-            from .tool_outputs import OUTPUTS
-            if protocol_version in ('2025-06-18','2025-11-25') and params['name'] in OUTPUTS:
-                result['structuredContent']=value
+            from .operational_observations import observe_native_call
+            tool, arguments = params['name'], params.get('arguments', {})
+
+            def invoke():
+                value = service.call(credential, tool, arguments)
+                body = value['text'] if tool == 'get_skill' else encode(value)
+                reply = {'content': [{'type': 'text', 'text': body}], 'isError': False}
+                from .tool_outputs import OUTPUTS
+                if protocol_version in ('2025-06-18', '2025-11-25') and tool in OUTPUTS:
+                    reply['structuredContent'] = value
+                return reply
+
+            result = observe_native_call(service, credential, tool, arguments, invoke)
         except TokenScopeError:raise
         except PlatformError as exc:
             result = {'content':[{'type':'text','text':exc.code}],'isError':True}

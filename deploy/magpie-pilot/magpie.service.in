@@ -1,0 +1,36 @@
+[Unit]
+Description=Seraph pilot @SLUG@ dedicated Magpie
+BindsTo=seraph-pilot-@SLUG@-upstream.service
+After=seraph-pilot-@SLUG@-upstream.service
+JoinsNamespaceOf=seraph-pilot-@SLUG@-upstream.service
+
+[Service]
+User=@SLUG@-sp-mg
+Group=@SLUG@-sp-mg
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+StateDirectory=seraph-pilot-@SLUG@-magpie
+StateDirectoryMode=0700
+Environment=HOME=/var/lib/seraph-pilot-@SLUG@-magpie
+Environment=XDG_CONFIG_HOME=/var/lib/seraph-pilot-@SLUG@-magpie/config
+Environment=XDG_DATA_HOME=/var/lib/seraph-pilot-@SLUG@-magpie/data
+Environment=XDG_CACHE_HOME=/var/lib/seraph-pilot-@SLUG@-magpie/cache
+Environment=MAGPIE_NO_ACCOUNTS=1
+Environment=MAGPIE_ADDR=127.0.0.1:@GATEWAY_PORT@
+LoadCredential=upstream-token:/etc/seraph-magpie-pilot/@SLUG@/credentials/upstream-token
+ExecStart=/usr/bin/python3 -I /etc/seraph-magpie-pilot/launch.py magpie
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+TimeoutStopSec=20s
+StandardOutput=null
+StandardError=null
