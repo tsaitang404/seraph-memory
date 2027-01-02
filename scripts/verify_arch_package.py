@@ -38,6 +38,7 @@ def main():
         directory=Path(tmp);extracted=directory/'root';extracted.mkdir();work=directory/'work';work.mkdir()
         subprocess.run(['bsdtar','-xf',str(package),'-C',str(extracted)],check=True)
         site=next(extracted.glob('usr/lib/python*/site-packages'))
+        env={**os.environ,'PYTHONPATH':str(site),'PYTHONNOUSERSITE':'1','PYTHONDONTWRITEBYTECODE':'1'}
         manifest=json.loads((extracted/'usr/share/doc/seraph-memory/RELEASE-MANIFEST.json').read_text())
         assert manifest['package']=='seraph-memory-'+version and str(manifest['pkgrel'])==release.rsplit('-',1)[1]
         modules={p:sha for p,sha in manifest['files'].items() if p.startswith('seraph_platform/') and p.endswith(('.py','.sql'))}
@@ -76,7 +77,7 @@ def main():
                             str(share/'deploy/magpie-pilot/pilot.example.json'), '--dry-run'],
                            cwd=work, check=True, stdout=subprocess.DEVNULL)
             subprocess.run([sys.executable, '-B', str(share/'scripts/check_magpie_pilot_https.py'), '--help'],
-                           cwd=work, check=True, stdout=subprocess.DEVNULL)
+                           cwd=work, env=env, check=True, stdout=subprocess.DEVNULL)
         assert hashlib.sha256((extracted/'usr/share/licenses/seraph-memory/LICENSE').read_bytes()).hexdigest()==manifest['files']['LICENSE']
         cli=extracted/'usr/bin/seraph-memory-migrate'
         assert os.access(cli,os.X_OK)
@@ -84,7 +85,6 @@ def main():
         minor=site.parent.name.removeprefix('python')
         major,small=map(int,minor.split('.'));next_minor=f'{major}.{small+1}'
         assert f'depend = python>={minor}\n' in metadata and f'depend = python<{next_minor}\n' in metadata
-        env={**os.environ,'PYTHONPATH':str(site),'PYTHONNOUSERSITE':'1','PYTHONDONTWRITEBYTECODE':'1'}
         def run(*arguments):
             return subprocess.check_output([str(cli),*arguments],cwd=work,env=env,text=True)
         assert version in run('--version')
