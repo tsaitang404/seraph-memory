@@ -42,6 +42,7 @@ class Credential:
     binding_id: str | None = None
     instance_id: str | None = None
     channel: str | None = None
+    agent_memory_channel: str | None = None
 
     def __post_init__(self):
         if self.permissions is not None and (not isinstance(self.permissions,frozenset) or not self.permissions or not self.permissions <= {'read','write','accept','work','maintenance','admin'}):raise ValueError('Explicit delegated permission ceiling required')
@@ -51,6 +52,13 @@ class Credential:
             raise ValueError('Explicit credential scope ceiling is required')
         if type(self.expires_at) not in (float, int) or not math.isfinite(self.expires_at):
             raise ValueError('Finite credential expiry is required')
+        if self.agent_memory_channel is not None:
+            from .agent_memory import CHANNELS
+            if (not isinstance(self.agent_memory_channel, str) or self.agent_memory_channel not in CHANNELS
+                    or len(self.scope_ids) != 1
+                    or self.binding_id is not None or self.permissions is None
+                    or 'read' not in self.permissions or not self.permissions <= {'read', 'write', 'accept'}):
+                raise ValueError('Agent memory requires one project, an explicit channel and bounded permissions')
 
 
 class ToolService:
@@ -93,6 +101,16 @@ class ToolService:
         self.credential_lookup=credential_lookup
         if len({c.digest for c in self.credentials}) != len(self.credentials):
             raise ValueError('Duplicate credential digest')
+        memory_policy = {}
+        for credential in self.credentials:
+            if credential.agent_memory_channel is None:
+                continue
+            with store._lock:
+                if store.db.execute('SELECT 1 FROM instance_credentials WHERE digest=?', (credential.digest,)).fetchone():
+                    raise ValueError('Agent memory cannot reuse an instance credential')
+            subject = (credential.principal_id, credential.scope_ids)
+            if memory_policy.setdefault(subject, credential.permissions) != credential.permissions:
+                raise ValueError('Agent memory channels for one project identity require the same permission ceiling')
         from .legacy_http import LegacyHTTP
         self.legacy_http=LegacyHTTP(store,self.credentials,legacy_http_bindings) if legacy_http_bindings is not None else None
         from .maintenance import ScopeMaintenance
@@ -308,7 +326,15 @@ class ToolService:
         from .gateway_executors import GatewayRecovery
         self.gateway_recovery=GatewayRecovery(store,self.gateway_router.executors)
         self.upstream_authorization=None
+        from .agent_memory import AgentMemory
+        agent_memory = AgentMemory(self)
         self.tools = {
+            'agent_memory_context': (agent_memory.context, 'Build project memory context from accepted L3 and caller-specific L3 pins.'),
+            'agent_memory_search': (agent_memory.search, 'Search project memory. Defaults to accepted L3. Explicit L2 returns eligible candidates.'),
+            'agent_memory_save': (agent_memory.save, 'Archive submitted text as evidence and create an L2 candidate in one operation.'),
+            'agent_memory_update': (agent_memory.update, 'Submit a candidate correction with current assertion and acceptance revisions.'),
+            'agent_memory_forget_preview': (agent_memory.forget_preview, 'Review current memory withdrawal impact and obtain the exact plan digest and revisions.'),
+            'agent_memory_forget': (agent_memory.forget, 'Apply the reviewed withdrawal to stop L2 and L3 recall. Retains evidence and history.'),
             'observability_snapshot':(self._observability_snapshot,'Read-only scoped observability snapshot shared with the Web dashboard. Includes overview, source changes, graph evolution and recall evaluation. Interval is [start,end) in Unix seconds; optional instance_id uses current binding visibility. Returns metadata only, without source bodies or query text.'),
             'memory_capabilities':(self._memory_capabilities,'Read-only scoped Agent onboarding: curated L1/L2/L3/context/verification tool contracts filtered for this exact scope, plus presently authorized read/write/work/accept flags under live grants and credential ceiling. Not a complete catalog, object-level approval, model availability, running worker or host delivery proof. No writes or network.'),
             'gateway_oauth_recovery_check':(self._oauth_recovery_check,'Original owner checks exact existing private guard, metadata-only grant identity and complete shared Core bindings. Nonblocking local observation; no tokens read, network, refresh, activation or service-resume authorization. Missing or busy original guards are refused, never recreated.'),
@@ -735,7 +761,8 @@ class ToolService:
             if hmac.compare_digest(credential.digest, hashed): matched = credential
         if matched is None and self.credential_lookup is not None:matched=self.credential_lookup(hashed)
         if matched is None:matched=self.instance_credentials.lookup(hashed)
-        if matched is None or matched.expires_at <= self.store.clock():
+        if (matched is None or matched.expires_at <= self.store.clock()
+                or (matched.agent_memory_channel is not None and matched not in self.credentials)):
             fail('UNAUTHENTICATED', 'Authentication required.')
         with self.store._lock: self.store._principal(Session(matched.principal_id))
         if matched.binding_id is not None:self.instance_credentials.note_use(matched)
@@ -787,6 +814,8 @@ class ToolService:
         finally:_account_session_validator.reset(token)
 
     def _recheck_credential(self,credential):
+        if credential.agent_memory_channel is not None and credential not in self.credentials:
+            fail('UNAUTHENTICATED', 'Agent memory requires a trusted host credential.')
         current=credential if credential in self.credentials else self.credential_lookup(credential.digest) if self.credential_lookup is not None else None
         if credential.binding_id is not None:current=self.instance_credentials.lookup(credential.digest)
         validator=_account_session_validator.get()
@@ -794,6 +823,8 @@ class ToolService:
         if current!=credential or credential.expires_at<=self.store.clock():fail('UNAUTHENTICATED','Authentication is no longer valid.')
     def _gateway_authorize(self,credential,scope,permission):
         self._recheck_credential(credential)
+        if credential.agent_memory_channel is not None:
+            fail('FORBIDDEN', 'Agent memory credentials cannot route upstream tools.')
         if self.legacy_http is not None and credential.digest in self.legacy_http.bindings:fail('FORBIDDEN','Legacy credentials cannot route native tools.')
         if not isinstance(scope,str) or scope not in credential.scope_ids:fail('NOT_FOUND','Scope is unavailable.')
         self.store._authorize(Session(credential.principal_id),scope,permission)
@@ -816,7 +847,7 @@ class ToolService:
             return self._mcp_descriptors(credential,cursor=cursor)
     def _mcp_descriptors(self,credential,*,cursor=None):
         tools=self.native_descriptors(credential);catalog_meta={}
-        if self.gateway_router.enabled and credential.binding_id is None:
+        if self.gateway_router.enabled and credential.binding_id is None and credential.agent_memory_channel is None:
             try:tools+=self.gateway_router.descriptors(credential)
             except PlatformError as error:
                 if cursor is not None:fail('GATEWAY_CATALOG_CHANGED','Gateway availability changed; restart listing.')
@@ -1015,9 +1046,9 @@ class ToolService:
                     properties[key]={'type':['array','null'],'items':{'type':'string'},'maxItems':20,'uniqueItems':True}
                 elif name=='memory_context_build' and key in ('include_profile','include_l2','include_pins','include_resident_summary'):
                     properties[key]={'type':'boolean'}
-                elif name=='memory_context_build' and key in ('budget_chars','knowledge_limit'):
+                elif name in ('memory_context_build', 'agent_memory_context') and key in ('budget_chars','knowledge_limit'):
                     properties[key]={'type':'integer','minimum':64 if key=='budget_chars' else 1,'maximum':100000 if key=='budget_chars' else 50}
-                elif name=='memory_context_build' and key=='task':
+                elif name in ('memory_context_build', 'agent_memory_context') and key=='task':
                     properties[key]={'type':'string','minLength':1,'maxLength':500}
                 elif key == 'entity_ids':
                     properties[key] = {'type':['array','null'],'items':{'type':'string'},'maxItems':80,'uniqueItems':True}
@@ -1122,6 +1153,8 @@ class ToolService:
                 if key == 'visibility': properties[key]={'type':'string','enum':['shared','private']}
                 if key == 'category' and name=='profile_file_create': properties[key]={'type':'string','enum':['identity','user','other']}
                 if name=='graph_tags_append' and key=='tags': properties[key]['minItems']=1
+                if name == 'agent_memory_forget' and key == 'plan_digest':
+                    properties[key] = {'type': 'string', 'pattern': '^[0-9a-f]{64}$'}
                 if key == 'operation_id':
                     properties[key]['description'] = 'Stable request identity. Reuse exactly for retries; never reuse for different input.'
                 if key == 'scope_id':
@@ -1152,6 +1185,12 @@ class ToolService:
             fail('FORBIDDEN','A legacy HTTP credential is limited to its transport envelope.')
         if not isinstance(name, str) or name not in self.tools or not isinstance(arguments, dict):
             fail('INPUT_INVALID', 'Unknown tool or invalid arguments.')
+        from .agent_memory import MEMORY_PREFIX, channel_context
+        agent_memory = name.startswith(MEMORY_PREFIX)
+        if agent_memory != (credential.agent_memory_channel is not None):
+            fail('FORBIDDEN', 'This credential is not admitted to the requested tool.')
+        if agent_memory:
+            self._recheck_credential(credential)
         method = self.tools[name][0]
         signature = inspect.signature(method)
         if 'session' in arguments or 'principal_id' in arguments:
@@ -1192,7 +1231,12 @@ class ToolService:
                 # Native command savepoints, operation receipts and outbox effects
                 # remain inside this outer commit boundary until output is valid.
                 with self.store.transaction():
-                    value=method(Session(credential.principal_id),**arguments)
+                    channel = channel_context.set(credential.agent_memory_channel) if agent_memory else None
+                    try:
+                        value=method(Session(credential.principal_id),**arguments)
+                    finally:
+                        if channel is not None:
+                            channel_context.reset(channel)
                     validate(name,value,arguments=arguments)
                     validate_write_receipt(self.store,Session(credential.principal_id),arguments["operation_id"],value)
                     return value
@@ -1420,11 +1464,21 @@ def load_credentials(path):
     if not isinstance(data, dict) or set(data) != {'credentials'} or not isinstance(data['credentials'], list):
         raise ValueError('Invalid credential document')
     records = []
+    base_fields = {'sha256', 'principal_id', 'scope_ids', 'expires_at'}
     for record in data['credentials']:
-        if not isinstance(record, dict) or set(record) != {'sha256','principal_id','scope_ids','expires_at'}:
+        if not isinstance(record, dict) or set(record) not in (base_fields, base_fields | {'permissions', 'agent_memory_channel'}):
             raise ValueError('Invalid credential record')
-        if not isinstance(record['scope_ids'], list): raise ValueError('Invalid credential scope list')
-        records.append(Credential(record['sha256'], record['principal_id'], frozenset(record['scope_ids']), record['expires_at']))
+        scopes = record['scope_ids']
+        permissions = record.get('permissions')
+        channel = record.get('agent_memory_channel')
+        if not isinstance(scopes, list) or not all(isinstance(scope, str) for scope in scopes):
+            raise ValueError('Invalid credential scope list')
+        if 'agent_memory_channel' in record and (not isinstance(channel, str) or not isinstance(permissions, list)
+                                                 or not all(isinstance(p, str) for p in permissions)):
+            raise ValueError('Invalid Agent memory channel or permissions')
+        records.append(Credential(record['sha256'], record['principal_id'], frozenset(scopes), record['expires_at'],
+                                  permissions=None if permissions is None else frozenset(permissions),
+                                  agent_memory_channel=channel))
     if not records: raise ValueError('At least one explicit credential is required')
     return records
 

@@ -46,7 +46,7 @@ def dispatch(service, credential, message, *, protocol_version='2025-03-26'):
         if set(params) - {'name','arguments','_meta'} or not isinstance(params.get('name'),str) or not isinstance(params.get('arguments',{}),dict):
             return error(request_id,-32602,'Invalid tool call params')
         if params['name'] not in service.tools:
-            if not service.gateway_router.enabled or not params['name'].startswith('gw_'):return error(request_id,-32602,'Unknown tool')
+            if credential.agent_memory_channel is not None or not service.gateway_router.enabled or not params['name'].startswith('gw_'):return error(request_id,-32602,'Unknown tool')
             try:result=service.gateway_router.call(credential,params['name'],params.get('arguments',{}))
             except TokenScopeError:raise
             except PlatformError as exc:result={'content':[{'type':'text','text':exc.code}],'isError':True}

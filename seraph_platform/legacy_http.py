@@ -17,6 +17,7 @@ class LegacyHTTP:
                 raise ValueError('Invalid legacy HTTP binding')
             sha=row['credential_sha256'];scope=row['scope_id'];instance=row['instance_id']
             if (not isinstance(sha,str) or sha not in known or sha in self.bindings
+                    or known[sha].agent_memory_channel is not None
                     or not isinstance(scope,str) or scope not in known[sha].scope_ids
                     or not isinstance(instance,str) or not instance.strip()):raise ValueError('Invalid legacy HTTP binding')
             LegacyAccess(store)._batch(Session(known[sha].principal_id),scope,instance)
