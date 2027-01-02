@@ -1,0 +1,34 @@
+{
+  "instances": [
+    {
+      "slug": "lab-a",
+      "scope_id": "00000000-0000-4000-8000-000000000001",
+      "instance_id": "00000000-0000-4000-8000-000000000002",
+      "principal_id": "00000000-0000-4000-8000-000000000003",
+      "credential_id": "00000000-0000-4000-8000-000000000004",
+      "bind_ipv4": "10.72.4.10",
+      "client_cidr": "10.72.5.21/32",
+      "tls_name": "pilot-a.example.invalid",
+      "tls_port": 8443,
+      "gateway_port": 38671,
+      "upstream_port": 38672,
+      "dsh_host": "dsh-a.example.invalid",
+      "dsh_profile": "seraph-pilot-a"
+    },
+    {
+      "slug": "lab-b",
+      "scope_id": "00000000-0000-4000-8000-000000000011",
+      "instance_id": "00000000-0000-4000-8000-000000000012",
+      "principal_id": "00000000-0000-4000-8000-000000000013",
+      "credential_id": "00000000-0000-4000-8000-000000000014",
+      "bind_ipv4": "10.72.4.10",
+      "client_cidr": "10.72.5.22/32",
+      "tls_name": "pilot-b.example.invalid",
+      "tls_port": 8444,
+      "gateway_port": 38671,
+      "upstream_port": 38672,
+      "dsh_host": "dsh-b.example.invalid",
+      "dsh_profile": "seraph-pilot-b"
+    }
+  ]
+}

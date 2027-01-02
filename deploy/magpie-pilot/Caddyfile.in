@@ -1,0 +1,21 @@
+{
+	admin off
+	persist_config off
+	auto_https disable_redirects
+	servers {
+		protocols h1 h2
+		strict_sni_host on
+	}
+}
+
+import ../routes.caddy
+https://@TLS_NAME@:@TLS_PORT@ {
+	bind @BIND_IPV4@
+	tls {$CREDENTIALS_DIRECTORY}/tls-chain {$CREDENTIALS_DIRECTORY}/tls-key
+	route {
+		@outside not remote_ip @CLIENT_CIDR@
+		respond @outside 403
+		import seraph_pilot_route @SLUG@ {$SERAPH_PILOT_EDGE_TOKEN} /run/seraph-pilot-@SLUG@-ingress/mcp.sock
+		respond 404
+	}
+}

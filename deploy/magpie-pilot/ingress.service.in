@@ -1,0 +1,28 @@
+[Unit]
+Description=Seraph pilot @SLUG@ MCP guard
+BindsTo=seraph-pilot-@SLUG@-upstream.service seraph-pilot-@SLUG@-magpie.service
+After=seraph-pilot-@SLUG@-upstream.service seraph-pilot-@SLUG@-magpie.service
+JoinsNamespaceOf=seraph-pilot-@SLUG@-upstream.service
+
+[Service]
+User=@SLUG@-sp-in
+Group=@SLUG@-sp-sock
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RuntimeDirectory=seraph-pilot-@SLUG@-ingress
+RuntimeDirectoryMode=0750
+LoadCredential=gateway-key:/etc/seraph-magpie-pilot/@SLUG@/credentials/gateway-key
+ExecStart=/usr/bin/python3 -I -m seraph_platform.magpie_pilot ingress --socket /run/seraph-pilot-@SLUG@-ingress/mcp.sock --gateway-port @GATEWAY_PORT@ --library pilot-@SLUG@ --key-file %d/gateway-key
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+TimeoutStopSec=20s

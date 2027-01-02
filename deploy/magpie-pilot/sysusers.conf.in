@@ -1,0 +1,6 @@
+# One set per pilot; ad-hoc clients never join the socket group.
+g @SLUG@-sp-sock -
+u @SLUG@-sp-db - "Seraph pilot upstream" - /usr/bin/nologin
+u @SLUG@-sp-mg - "Seraph pilot Magpie" /var/lib/seraph-pilot-@SLUG@-magpie /usr/bin/nologin
+u @SLUG@-sp-in -:@SLUG@-sp-sock "Seraph pilot ingress" - /usr/bin/nologin
+u @SLUG@-sp-web - "Seraph pilot TLS edge" /var/lib/seraph-pilot-@SLUG@-edge /usr/bin/nologin

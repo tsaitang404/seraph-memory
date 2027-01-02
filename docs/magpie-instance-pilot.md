@@ -44,13 +44,52 @@ node --test prototype/instance-credentials-ui.test.mjs
 
 本次使用 Magpie `v0.1.7625` 和 Caddy `v2.11.7`。隔离端到端脚本退出码为 0，47 项定向 Python 测试与 6 项前端回归通过。HTTP 测试使用隔离的本地回环，合成进程共用测试账号。真实私有地址的 TLS、服务账号与 socket 的文件权限、容量、DSH 注入均要在部署侧验收。
 
-## 最小线上变更清单（待授权部署）
+## 部署审查与 dry-run
 
-1. **先确认 Seraph 版本与试点数据。** 部署含本变更的 Seraph 版本，等已有升级流程完成 schema 103 后才启动试点。启动器用只读连接预检版本，再由 `PlatformStore` 做正常校验和打开维护。先使用专用合成 scope。上游 Seraph 服务账号需要数据库及 WAL 的常规权限，包括更新 `last_used_at`；只读限制施加在 MCP 工具与业务数据授权层。Magpie、守卫和 Caddy 的服务账号均无需数据库权限。通过已验证的实例凭据管理能力为每个试点身份单独发行 `magpie` 凭据，核对 scope、到期时间和凭据 ID。
-2. **为每实例创建专用隔离进程。** 生产候选用独立 Linux 网络命名空间，每个只有已启用的 `lo`。例如由宿主受信部署流程通过 `ip netns add` 维护命名空间，再在该实例的三个 systemd 服务中配置 `NetworkNamespacePath=/run/netns/seraph-pilot-%i`，确保命名空间就绪后才启动。不给后端增加 veth、NAT、TCP 代理或端口发布。为每个 Magpie 使用独立服务账号、私有 HOME/XDG 和独立配置。后端管理命令仅在受信进程及对应命名空间中运行。
-3. **添加两个专用后端。** 启动 `python -m seraph_platform.magpie_pilot upstream --database "$PILOT_DB" --instance-id "$PILOT_INSTANCE" --port "$PILOT_SERAPH_PORT"`。在同一命名空间启动原版 `magpie serve`，由 `MAGPIE_ADDR` 指向该空间的回环端口，配置 `MAGPIE_NO_ACCOUNTS=1`。按本地探针用 `library mcp add … --local` 注册唯一项，使用字面参数 `'header=Authorization=Bearer ${SERAPH_PILOT_UPSTREAM_TOKEN}'`，由 Magpie 服务进程从受限凭据源解析环境变量。给守卫签发唯一内部 Gateway Key，使用 `gateway-key mcp` 将其限于该 Library 项，打开专属实例 router。只把内部 Key 写进守卫可读的凭据文件，避免把发行输出放进日志。核对配置中只有一个上游、显式 allowlist、无共组或缺省 Key；测试发行的默认 Key 仅用作本地拒绝对照。
-4. **添加受认证的私有入口。** 同一后端空间内运行 `python -m seraph_platform.magpie_pilot ingress --socket "$PILOT_SOCKET" --gateway-port "$PILOT_MAGPIE_PORT" --library "$PILOT_LIBRARY" --key-file "$PILOT_GATEWAY_KEY_FILE"`。用两个独立受限 runtime 目录、专用 socket 组和 `0660` socket，将连接权限只交给各守卫和受信 Caddy。Caddy 绑定已批准的私有地址，启用受信 TLS，在独立站点导入 `deploy/magpie-pilot/routes.caddy`，分别导入 `seraph_pilot_route a/b` 的单独条目并保留末尾 `respond 404`。每条条目依次传入实例后缀、该实例独有的入口 Bearer（64 个小写十六进制字符）、对应的 socket 绝对路径。先验证所有实例、路由、socket 和秘密值互不重复。渲染配置和 Caddy 管理面限受信账号，禁止通过公开站点、管理端口或访问日志暴露试点凭据。`caddy validate` 后才加载。配置与支撑进程均为增量，现有线上 Magpie 的 Library、默认 Key 和匿名本地入口不参与试点。
-5. **先验网络再发放入口 Bearer。** 在目标机读回 namespace、进程归属、各层监听与 socket 权限。分别从宿主的普通本地账号、另一个实例的执行域和实际试点客户端确认原始后端不可达。全程只做连接状态和授权断言。由受信部署方在私有 TLS 入口重复表中的矩阵，确认路由和 Seraph 撤销各自生效，随后才交给原接入卡做目标 DSH 验收。
+`deploy/magpie-pilot/` 提供每实例四个 systemd 单元、sysusers 账号、独立 Caddyfile 和非秘密参数示例。上游服务创建仅有 `lo` 的 `PrivateNetwork`，Magpie 和守卫通过 `JoinsNamespaceOf`、`After`、`BindsTo` 加入同一个命名空间。各实例名称不同，可以复用后端回环端口。Caddy 单独运行在宿主侧，用 Unix socket 跨越网络命名空间。它只在指定 RFC 1918 IPv4 地址和非特权端口监听 TLS，同时检查实际 TCP 对端的私网 CIDR。保留宿主或私网防火墙的来源限制，并以实际网络探针验收。
+
+```sh
+python3 scripts/render_magpie_pilot.py deploy/magpie-pilot/pilot.example.json --dry-run
+stage_parent=$(mktemp -d "${TMPDIR:?Use a controlled scratch directory}/seraph-pilot-review.XXXXXX")
+python3 scripts/render_magpie_pilot.py deploy/magpie-pilot/pilot.example.json --stage "$stage_parent/stage"
+systemd-analyze verify --recursive-errors=yes "$stage_parent/stage"/etc/systemd/system/*.service
+systemd-sysusers --dry-run --root="$stage_parent/stage"
+```
+
+dry-run 在内存中渲染。`--stage` 只写入调用者私有父目录中的新子目录。按目标核对示例中的 scope、实例、主体和凭据 UUID，TLS 私网地址、监听端口、DNS 证书名、实际客户端 CIDR、目标 DSH 主机和独立 profile。校验会拒绝跨实例共用 scope、实例 ID、主体 ID、凭据 ID、TLS 名称、监听地址与端口组合或 DSH 主机与 profile 组合。输入表单只放这些非秘密字段。目标主机是否拥有该地址、证书 SAN 和信任链是否吻合、端口与 UID/GID 是否有冲突，需在各自的管理面和目标机核对。
+
+Caddy 语法也可在隔离 staging 验证。将合成 `edge-token`、`tls-chain`、`tls-key` 放在专用 scratch 目录，用 `CREDENTIALS_DIRECTORY="$PILOT_SYNTHETIC_CREDENTIAL_DIR" python3 "$stage_parent/stage/etc/seraph-magpie-pilot/launch.py" caddy validate "$stage_parent/stage/etc/seraph-magpie-pilot/lab-a/Caddyfile"` 校验。对 `lab-b` 重复。Python、Caddy 和原版 Magpie 的绝对路径取自 Arch 包。
+
+### 待授权部署的输入和步骤
+
+1. 管理员从正式 Seraph Web「接入凭据」为选定 scope 的活动实例签发 `magpie` 渠道。签发者须有该 scope 的 `admin`，实例主体须有 `read`。设定覆盖测试窗口的最短有效期，记录 ID、scope、实例、主体、到期时间和 `read`/`L3` 工具范围。明文只由管理员从一次性响应安全交付。管理页的 `blocked_native_isolation` 描述共享入口策略，专用上游仍须用现场调用确认。若签发响应丢失，先查正式记录，按管理面轮换并核对新的 ID。已有静态凭据不用于本试点。
+2. 确认 Seraph 已安装的 Python 环境可用 `python3 -I` 导入 `seraph_platform.magpie_pilot`。为每个上游准备 `/var/lib/seraph-pilot-<slug>-db/platform.db`，该库须由正式管理面实时管理并已迁移到当前 schema。示例以独立试点库为边界，复制凭据库会切断正式撤销。上游账号只需该库目录的 DB/WAL 权限，`last_used_at` 仍会更新。目录用 `0700`，数据库及伴随文件用 `0600`，由部署方核对实际所有权及管理面所用身份；其余三个账号无需访问。源代码、单元和配置由管理员持有并负责安装，服务账号只有执行或读取所需文件的权限。
+3. 在管理员控制的 `/etc/seraph-magpie-pilot/<slug>/credentials/` 提供 `upstream-token`、`gateway-key`、`edge-token`、`tls-chain`、`tls-key`。目录 `root:root 0700`，源文件 `root:root 0600`。每个单元通过 `LoadCredential=` 取得自己的文件。入口 Bearer 使用每实例独立的 64 位小写十六进制值，只有对应 DSH profile 和边缘服务持有它。证书链和私钥须对应指定 DNS 名。安装前由受信管理员确认各实例的入口、内部 Key 和上游 token 没有复用。Magpie 和 Caddy 启动器从 systemd 凭据目录加载所需值，日志和 `ExecStart` 无需携带明文。`caddy adapt` 的完整输出可包含入口 Bearer，审查请用合成凭据。
+4. 经授权后先准备上游和 Magpie，再在该实例 Magpie 账号、HOME/XDG、回环地址和命名空间下进行原版 CLI 初始化。按 `scripts/probe_magpie_pilot.py` 的 CLI 顺序注册唯一 `pilot-<slug>` Library 项，指向专属上游回环 `/mcp`，保留 `--local` 和字面参数 `'header=Authorization=Bearer ${SERAPH_PILOT_UPSTREAM_TOKEN}'`。发行守卫内部 Gateway Key，给 Key 配置明确的单 Library allowlist，打开专属 router。发行输出走受控凭据存储。读回确认只有该 Library，内部 Key 无组共享或默认 all。默认权限 Key 的拒绝对照使用本试点专门获批的测试身份。验收后随试点回收该对照身份。
+5. 守卫的 `RuntimeDirectory` 为 `0750`，守卫创建 `0660` socket。入口账号只有自己的 `*-sp-sock` 附加组，普通账号、其他试点和共享 Caddy 无需加入。`StateDirectory` 为 `0700`。Caddy 管理接口和配置持久化关闭，避免误接共享管理面或留下含明文的自动保存配置。先用有合成证书和 Bearer 的 staging 配置验证语法。批准上线后由目标服务执行实际 `validate`，应用层验收之前不注册 DSH profile。四个单元均未声明开机安装目标。
+
+### 目标机与实际授权验收
+
+- 通过 `systemctl show` 读取各单元 `MainPID`、`User`、`Group`、`SupplementaryGroups` 和命名空间属性。比较 `/proc/<pid>/ns/net` 的 inode，确认同实例三个后端相同、A/B 互异、与宿主侧 Caddy 互异。通过 `nsenter --target <upstream-pid> --net ip -brief link` 及同空间的 `ip route`、`ss -ltn` 验证只有 `lo`、没有外部路由、TCP 只绑定回环。宿主 `ss -ltnup` 只应新增批准的单实例私网 TLS 监听。确认试点依赖没有连到共享服务。
+- 用 `namei -l`、`stat -c '%a %U %G %F'` 和 ACL 读回验证实际路径。以各实例 Caddy 账号按 unit 的有效附加组实测能连接自己的 socket，宿主普通账号和另一实例账号连接被拒。以同样的身份确认 DB、凭据和对方状态目录不可读。再从另一实例、普通宿主账号和目标客户端实际检查后端 TCP 不可达。网络拒绝和 Unix 文件权限分别留证据。
+- 从获批的 DSH 运行地址执行下方探针。它直连参数中的私网 IP，验证批准的 CA 和证书 DNS 名，对照管理面签发回执校验 `credential_binding`，完成真实 MCP 目录、空 L3 与拒绝路径。A/B 双边均运行，有独立凭据对照时可额外传入 `--other-edge-token-file`、`--default-key-file`。拒绝路径另从不在 CIDR 内的来源验证。管理员随后核对正式管理面的 `last_used_at` 和撤销事件，保存状态码及非秘密身份、权限和时间信息。接口探针通过后再验 DSH 自身的工具注入。
+
+```sh
+PYTHONPATH=. python3 scripts/check_magpie_pilot_https.py "$PILOT_PLAN" "$PILOT_SLUG" \
+  --ca "$PILOT_CA_FILE" --edge-token-file "$PILOT_CLIENT_TOKEN_FILE"
+```
+
+探针使用客户端自己的私有 token 文件，文件权限应为 `0600`，不经 argv 传入明文。`check_magpie_pilot_https.py` 会发送 DELETE 结束它创建的会话，并接受服务器不支持主动关闭时的 HTTP 405。回滚要另保留一次实际 DSH 会话作为旧会话对照。
+
+### 合成部署验收记录
+
+在 cynic 执行，使用原版 Magpie `v0.1.7625`、Caddy `v2.11.7` 和合成凭据。两实例的 8 个单元通过 `systemd-analyze verify`，两套服务账号通过 `systemd-sysusers --dry-run`，两份 TLS 配置通过 `caddy validate`。5 项渲染和参数测试、6 项实例凭据回归通过。
+
+- 原有 `scripts/run_magpie_pilot.sh` 通过。A/B 回环端口独立，工具目录精确限定为两个只读工具。撤下 A 路由后旧会话和新请求都得到 HTTP 404。恢复路由并撤销 A 的 Seraph 凭据后，旧会话读取被拒，B 继续读取。
+- 单独的离线容器运行渲染出的两份 TLS 配置，复用原探针的合成库和原版 Magpie 后端。证书校验、来源 CIDR、作用域与凭据绑定、空 L3 和拒绝路径通过。不在允许 CIDR 内的连接得到 HTTP 403。以渲染的服务账号验证自有 socket 可连，另一实例 Caddy 身份和普通账号均得到 `EACCES`。
+- 在同一 TLS 实验撤销 A 的 Seraph 凭据，A 的旧会话读取被拒，B 继续读取。停掉 A 的独立 Caddy 后 A 的 TCP 连接被拒，B 仍可读。两个后端退出，实验 socket 路径已清理。
+
+systemd 单元本轮做静态校验。合成运行使用 `unshare` 和实际进程 UID/GID；目标机上的 `JoinsNamespaceOf`、`LoadCredential`、cgroup 来源限制及 `RuntimeDirectory` 回收仍由现场验收。正式管理员签发、私网证书和 DSH profile 绑定由接入卡继续处理。
 
 ## DSH 会话验收（待原卡执行）
 
@@ -60,6 +99,8 @@ node --test prototype/instance-credentials-ui.test.mjs
 
 ## 回滚清单
 
-1. 对应 Seraph `magpie` 凭据撤销后，验证已发现会话不能读取。移除该实例的 Caddy pilot route、校验并加载受保护的配置，确认新旧请求被拒和其他实例仍可读。回滚全部试点时移除整个专用站点。
-2. 从受影响 DSH profile 撤掉试点 URL 与入口 Bearer 引用，按客户端支持的方式重新加载或新建会话，验证试点工具消失。失效入口 Bearer、守卫专用 Gateway Key 和 Magpie 的上游秘密引用。
-3. 停止对应的专用守卫、Magpie 实例和 Seraph 上游，核对无遗留 PID、socket 或监听后回收这些试点资源。不需要撤回 t_c11a5584 的实例凭据和统计集成，不运行数据库降级。生产接入原卡 `t_97136e62` 的关闭状态由其既有验收决定。
+部署前保留单实例清单、批准的 DSH 引用、其他实例和原有 Hermes 直连的健康基线。正式回滚只作用于对应 slug，记录每一步的状态与时间。
+
+1. 在正式 Seraph 管理面撤销该实例的 `magpie` 凭据，保存撤销回执。在私网边缘仍可达时复用旧 DSH/MCP 会话做一次空 L3 读取，须得到明确的 MCP 拒绝。同期验证其他实例和独立 Hermes 仍可用。若管理面不可用，先隔离该入口并继续追踪凭据撤销。
+2. 停止该实例专用的 `seraph-pilot-<slug>-edge.service`。模板每实例一个站点，停止边缘即可撤下路由。以新连接验证目标 TLS listener 消失，用原会话确认无法再读。其他实例应照常提供 TLS 和 L3。对于历史合成共用站点，现有脚本以删除单条路由验收，预期是 HTTP 404。两种拓扑分别记录实际结果。
+3. 从目标 DSH profile 移除该 URL 和入口 Bearer 引用，按该版本支持的方式重新加载或新建会话，核对相关工具消失。撤销专用内部 Gateway Key 和入口 Bearer 引用，再停止该实例守卫、Magpie 和 Seraph 上游。核对单元 inactive、PID 已退出、`RuntimeDirectory` 与 socket 已回收、没有残留监听。根据保留策略收回该实例的凭据文件、本地配置、单元和服务账号。上游试点库按现有备份与保留流程处理。生产接入卡 `t_97136e62` 继续负责目标私网、正式凭据和 DSH 的现场验收。
