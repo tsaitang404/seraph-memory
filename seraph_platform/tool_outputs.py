@@ -156,6 +156,10 @@ from .agent_memory import WRITE_TOOLS as AGENT_MEMORY_WRITES
 from .tool_output_agent_memory import schemas as agent_memory_schemas
 OUTPUTS.update(agent_memory_schemas(obj, OUTPUTS))
 TRANSACTIONAL_WRITES |= AGENT_MEMORY_WRITES
+from .agent_skills import WRITE_TOOLS as AGENT_SKILL_WRITES, ROLES as AGENT_SKILL_ROLES
+from .tool_output_agent_skills import schemas as agent_skill_schemas
+OUTPUTS.update(agent_skill_schemas(obj))
+TRANSACTIONAL_WRITES |= AGENT_SKILL_WRITES
 ANNOTATIONS={'readOnlyHint':True,'destructiveHint':False,'idempotentHint':True,'openWorldHint':False}
 
 
@@ -248,6 +252,11 @@ def validate(name,value,*,arguments=None):
     schema=OUTPUTS.get(name)
     if schema is None:return
     if not _matches(value,schema):fail('OUTPUT_CONTRACT_INVALID','Native tool result does not match its declared contract.')
+    if name in AGENT_SKILL_ROLES:
+        from .tool_output_agent_skills import consistent
+        if not consistent(name, value, arguments):
+            fail('OUTPUT_CONTRACT_INVALID', 'Agent skill result differs from the exact request.')
+        return
     if name.startswith('agent_memory_'):
         from .tool_output_agent_memory import consistent
         if not consistent(name, value, arguments):

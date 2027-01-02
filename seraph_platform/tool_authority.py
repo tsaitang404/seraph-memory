@@ -6,7 +6,7 @@ replace command authorization; incomplete catalog coverage fails closed.
 from dataclasses import dataclass
 import inspect
 from .core import PlatformError,Session,fail,request_authority
-from .agent_memory import MEMORY_PREFIX
+from .agent_skills import ROLES as AGENT_SKILL_ROLES
 
 
 @dataclass(frozen=True)
@@ -19,6 +19,8 @@ class Requirement:
 
 
 REVIEWED={
+    **{name: Requirement('seraph_platform.agent_skills.AgentSkills.' + method, rights, admin)
+       for name, (method, rights, admin, _) in AGENT_SKILL_ROLES.items()},
     'agent_memory_context': Requirement('seraph_platform.agent_memory.AgentMemory.context', ('read',)),
     'agent_memory_search': Requirement('seraph_platform.agent_memory.AgentMemory.search', ('read',)),
     'agent_memory_save': Requirement('seraph_platform.agent_memory.AgentMemory.save', ('read', 'write')),
@@ -516,7 +518,7 @@ def preview(service,credential,*,include_sources=True,scope_id=None):
             fail('FORBIDDEN','Legacy credentials cannot route native tools.')
         with request_authority(credential.scope_ids,credential.permissions):
             for entry in report['reviewed']:
-                if entry['name'].startswith(MEMORY_PREFIX) != (credential.agent_memory_channel is not None):
+                if not credential.admits_native_tool(entry['name']):
                     hidden.append(entry['name'])
                     continue
                 rule=REVIEWED[entry['name']];allowed=False

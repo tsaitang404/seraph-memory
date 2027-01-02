@@ -2,6 +2,8 @@
 
 通用记忆接口通过 Seraph ToolService 提供，支持 MCP 与原生 `/v1/tools/call`。凭据记录显式启用后，工具目录才向该凭据展示这些接口。项目使用现有的 `scope_id`，调用时必须携带该项目的 ID。
 
+Agent 技能目录使用独立的工具和凭据。[Agent 技能目录](agent-skills.md)
+
 | 工具 | 权限 | 行为 |
 | --- | --- | --- |
 | `agent_memory_context` | `read` | 返回项目中可召回的 L3 和调用者自己的 L3 固定项，遵守字数预算 |

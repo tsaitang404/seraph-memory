@@ -43,6 +43,7 @@ class Credential:
     instance_id: str | None = None
     channel: str | None = None
     agent_memory_channel: str | None = None
+    agent_skill_tools: frozenset | None = None
 
     def __post_init__(self):
         if self.permissions is not None and (not isinstance(self.permissions,frozenset) or not self.permissions or not self.permissions <= {'read','write','accept','work','maintenance','admin'}):raise ValueError('Explicit delegated permission ceiling required')
@@ -59,6 +60,24 @@ class Credential:
                     or self.binding_id is not None or self.permissions is None
                     or 'read' not in self.permissions or not self.permissions <= {'read', 'write', 'accept'}):
                 raise ValueError('Agent memory requires one project, an explicit channel and bounded permissions')
+        if self.agent_skill_tools is not None:
+            from .agent_skills import ROLES
+            if (self.agent_memory_channel is not None or self.binding_id is not None or len(self.scope_ids) != 1
+                    or not isinstance(self.agent_skill_tools, frozenset) or not self.agent_skill_tools
+                    or not self.agent_skill_tools <= ROLES.keys() or self.permissions is None
+                    or 'read' not in self.permissions or not self.permissions <= {'read', 'write', 'accept', 'admin'}):
+                raise ValueError('Agent skills require one project, an explicit tool allowlist and bounded permissions')
+
+    @property
+    def agent_only(self):
+        return self.agent_memory_channel is not None or self.agent_skill_tools is not None
+
+    def admits_native_tool(self, name):
+        from .agent_memory import MEMORY_PREFIX
+        from .agent_skills import ROLES
+        if self.agent_skill_tools is not None:
+            return name in self.agent_skill_tools
+        return name not in ROLES and name.startswith(MEMORY_PREFIX) == (self.agent_memory_channel is not None)
 
 
 class ToolService:
@@ -103,11 +122,13 @@ class ToolService:
             raise ValueError('Duplicate credential digest')
         memory_policy = {}
         for credential in self.credentials:
-            if credential.agent_memory_channel is None:
+            if not credential.agent_only:
                 continue
             with store._lock:
                 if store.db.execute('SELECT 1 FROM instance_credentials WHERE digest=?', (credential.digest,)).fetchone():
-                    raise ValueError('Agent memory cannot reuse an instance credential')
+                    raise ValueError('Agent tools cannot reuse an instance credential')
+            if credential.agent_memory_channel is None:
+                continue
             subject = (credential.principal_id, credential.scope_ids)
             if memory_policy.setdefault(subject, credential.permissions) != credential.permissions:
                 raise ValueError('Agent memory channels for one project identity require the same permission ceiling')
@@ -327,8 +348,12 @@ class ToolService:
         self.gateway_recovery=GatewayRecovery(store,self.gateway_router.executors)
         self.upstream_authorization=None
         from .agent_memory import AgentMemory
+        from .agent_skills import AgentSkills, ROLES as SKILL_ROLES
         agent_memory = AgentMemory(self)
+        agent_skills = AgentSkills(store)
         self.tools = {
+            **{name: (getattr(agent_skills, method), description)
+               for name, (method, _, _, description) in SKILL_ROLES.items()},
             'agent_memory_context': (agent_memory.context, 'Build project memory context from accepted L3 and caller-specific L3 pins.'),
             'agent_memory_search': (agent_memory.search, 'Search project memory. Defaults to accepted L3. Explicit L2 returns eligible candidates.'),
             'agent_memory_save': (agent_memory.save, 'Archive submitted text as evidence and create an L2 candidate in one operation.'),
@@ -762,7 +787,7 @@ class ToolService:
         if matched is None and self.credential_lookup is not None:matched=self.credential_lookup(hashed)
         if matched is None:matched=self.instance_credentials.lookup(hashed)
         if (matched is None or matched.expires_at <= self.store.clock()
-                or (matched.agent_memory_channel is not None and matched not in self.credentials)):
+                or (matched.agent_only and matched not in self.credentials)):
             fail('UNAUTHENTICATED', 'Authentication required.')
         with self.store._lock: self.store._principal(Session(matched.principal_id))
         if matched.binding_id is not None:self.instance_credentials.note_use(matched)
@@ -814,8 +839,8 @@ class ToolService:
         finally:_account_session_validator.reset(token)
 
     def _recheck_credential(self,credential):
-        if credential.agent_memory_channel is not None and credential not in self.credentials:
-            fail('UNAUTHENTICATED', 'Agent memory requires a trusted host credential.')
+        if credential.agent_only and credential not in self.credentials:
+            fail('UNAUTHENTICATED', 'Agent tools require a trusted host credential.')
         current=credential if credential in self.credentials else self.credential_lookup(credential.digest) if self.credential_lookup is not None else None
         if credential.binding_id is not None:current=self.instance_credentials.lookup(credential.digest)
         validator=_account_session_validator.get()
@@ -823,8 +848,8 @@ class ToolService:
         if current!=credential or credential.expires_at<=self.store.clock():fail('UNAUTHENTICATED','Authentication is no longer valid.')
     def _gateway_authorize(self,credential,scope,permission):
         self._recheck_credential(credential)
-        if credential.agent_memory_channel is not None:
-            fail('FORBIDDEN', 'Agent memory credentials cannot route upstream tools.')
+        if credential.agent_only:
+            fail('FORBIDDEN', 'Agent credentials cannot route upstream tools.')
         if self.legacy_http is not None and credential.digest in self.legacy_http.bindings:fail('FORBIDDEN','Legacy credentials cannot route native tools.')
         if not isinstance(scope,str) or scope not in credential.scope_ids:fail('NOT_FOUND','Scope is unavailable.')
         self.store._authorize(Session(credential.principal_id),scope,permission)
@@ -847,7 +872,7 @@ class ToolService:
             return self._mcp_descriptors(credential,cursor=cursor)
     def _mcp_descriptors(self,credential,*,cursor=None):
         tools=self.native_descriptors(credential);catalog_meta={}
-        if self.gateway_router.enabled and credential.binding_id is None and credential.agent_memory_channel is None:
+        if self.gateway_router.enabled and credential.binding_id is None and not credential.agent_only:
             try:tools+=self.gateway_router.descriptors(credential)
             except PlatformError as error:
                 if cursor is not None:fail('GATEWAY_CATALOG_CHANGED','Gateway availability changed; restart listing.')
@@ -914,13 +939,18 @@ class ToolService:
                 'tool_visibility_grants_permission':False}
 
     def descriptors(self):
+        from copy import deepcopy
         from .tool_outputs import metadata
+        from .tool_output_agent_skills import input_property
         result = []
         for name, (method, description) in self.tools.items():
             properties, required = {}, []
             for key, param in inspect.signature(method).parameters.items():
-                if key == 'session': continue
-                if name=='cache_evidence_span_get' and key in ('start','end'):
+                if key == 'session' or name == 'get_skill' and key == 'scope_id': continue
+                skill_property = input_property(name, key)
+                if skill_property is not None:
+                    properties[key] = deepcopy(skill_property)
+                elif name=='cache_evidence_span_get' and key in ('start','end'):
                     properties[key]={'type':'integer','minimum':0 if key=='start' else 1,'description':'Unicode code-point offset in the exact source revision; end is exclusive.'}
                 elif name=='memory_cache_append' and key=='fragment':
                     properties[key]={'type':'string','minLength':1,'description':'Exact suffix, including any desired separator. Combined cache text must fit the native source UTF-8 byte budget; no trimming or implicit newline.'}
@@ -1147,7 +1177,8 @@ class ToolService:
                 if key == 'target_revision' and name == 'skill_restore_draft': properties[key]['minimum'] = 0
                 if key == 'expected_revision' and name in ('evidence_append_policy_configure','lexical_policy_configure','resident_policy_configure','context_pins_set','predicate_policy_configure','automation_policy_configure','model_configuration_configure','skill_save_draft','skill_restore_draft','skill_git_import','git_repository_configure','gateway_upstream_configure','gateway_route_apply','gateway_call_reconciliation_apply','plugin_configure','plugin_review_apply','promotion_policy_configure','trilium_connection_configure','graph_tags_set','graph_tags_append','entity_aliases_set','entity_aliases_append','graph_view_set','scope_maintenance_configure'): properties[key]['minimum'] = 0
                 if key=='expected_approval_revision': properties[key]['minimum']=0
-                if key in ('skill_revision','expected_processing_revision','expected_model_revision') or key=='expected_revision' and name in ('cache_processing_set','cache_compression_policy_configure','adjustment_policy_configure','knowledge_lock_set'): properties[key]['minimum'] = 0
+                if key == 'skill_revision' and name in ('agent_skill_version_get', 'agent_skill_feedback'): properties[key]['minimum'] = 1
+                elif key in ('skill_revision','expected_processing_revision','expected_model_revision') or key=='expected_revision' and name in ('cache_processing_set','cache_compression_policy_configure','adjustment_policy_configure','knowledge_lock_set'): properties[key]['minimum'] = 0
                 if key == 'expected_revision' and name=='profile_selection_set': properties[key]['minimum']=0
                 if key == 'load_order': properties[key]={'type':'integer','minimum':0,'maximum':999}
                 if key == 'visibility': properties[key]={'type':'string','enum':['shared','private']}
@@ -1187,10 +1218,14 @@ class ToolService:
             fail('INPUT_INVALID', 'Unknown tool or invalid arguments.')
         from .agent_memory import MEMORY_PREFIX, channel_context
         agent_memory = name.startswith(MEMORY_PREFIX)
-        if agent_memory != (credential.agent_memory_channel is not None):
+        if not credential.admits_native_tool(name):
             fail('FORBIDDEN', 'This credential is not admitted to the requested tool.')
-        if agent_memory:
+        if credential.agent_only:
             self._recheck_credential(credential)
+        if name == 'get_skill':
+            if set(arguments) - {'name', 'file'}:
+                fail('INPUT_INVALID', 'Magpie skill reads accept only name and file.')
+            arguments = {**arguments, 'scope_id': next(iter(credential.scope_ids))}
         method = self.tools[name][0]
         signature = inspect.signature(method)
         if 'session' in arguments or 'principal_id' in arguments:
@@ -1466,7 +1501,8 @@ def load_credentials(path):
     records = []
     base_fields = {'sha256', 'principal_id', 'scope_ids', 'expires_at'}
     for record in data['credentials']:
-        if not isinstance(record, dict) or set(record) not in (base_fields, base_fields | {'permissions', 'agent_memory_channel'}):
+        if not isinstance(record, dict) or set(record) not in (base_fields, base_fields | {'permissions', 'agent_memory_channel'},
+                                                               base_fields | {'permissions', 'agent_skill_tools'}):
             raise ValueError('Invalid credential record')
         scopes = record['scope_ids']
         permissions = record.get('permissions')
@@ -1476,9 +1512,16 @@ def load_credentials(path):
         if 'agent_memory_channel' in record and (not isinstance(channel, str) or not isinstance(permissions, list)
                                                  or not all(isinstance(p, str) for p in permissions)):
             raise ValueError('Invalid Agent memory channel or permissions')
+        skill_tools = record.get('agent_skill_tools')
+        if 'agent_skill_tools' in record and (not isinstance(skill_tools, list)
+                or not all(isinstance(tool, str) for tool in skill_tools)
+                or len(set(skill_tools)) != len(skill_tools) or not isinstance(permissions, list)
+                or not all(isinstance(p, str) for p in permissions)):
+            raise ValueError('Invalid Agent skill tool allowlist or permissions')
         records.append(Credential(record['sha256'], record['principal_id'], frozenset(scopes), record['expires_at'],
                                   permissions=None if permissions is None else frozenset(permissions),
-                                  agent_memory_channel=channel))
+                                  agent_memory_channel=channel,
+                                  agent_skill_tools=None if skill_tools is None else frozenset(skill_tools)))
     if not records: raise ValueError('At least one explicit credential is required')
     return records
 
